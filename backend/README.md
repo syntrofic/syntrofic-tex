@@ -143,6 +143,10 @@ export SYNTROFIC_TEX_PNG2PDF_IMAGE="$(docker image inspect --format '{{.Id}}' sy
 
 公开的 `/devs` 保留原版开发者页面和可运行示例。`GET /docs` 接收链接参数，`POST /docs` 接收表单或 JSON。可传入 LaTeX 片段、一个或多个文件地址或 ZIP 地址，并指定项目名称、编译器和主文档。URL 导入共享项目 ZIP 的文件体积上限和图片存储。跨站表单提交后在本站确认，再创建项目。登录续接使用十分钟内一次有效的链接。
 
+### LaTeX 帮助文档
+
+设置 `SYNTROFIC_TEX_ENABLE_LEARN=true` 和可写的 `SYNTROFIC_TEX_LEARN_CACHE_DIR`，可启用原版 Documentation 导航与 `/learn` 页面。`SYNTROFIC_TEX_LEARN_URL` 默认为 `https://learnwiki.overleaf.com`。页面按访问写入本地缓存，五分钟后重新获取，可用 `SYNTROFIC_TEX_LEARN_CACHE_AGE` 修改。远端暂时不可用时继续显示已有页面。
+
 ### 文档转换
 
 给 Go 主服务和 worker 同时设置 `SYNTROFIC_TEX_ENABLE_PANDOC=true`。启动 worker 前，在本地 Docker 中准备固定的 Pandoc 镜像。

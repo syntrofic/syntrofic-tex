@@ -18,6 +18,7 @@ import (
 type productIntegrationClients struct {
 	openInFetch     func(context.Context, string, int64) ([]byte, error)
 	linkedFileFetch func(context.Context, string, int64) ([]byte, error)
+	learnFetch      func(context.Context, string, int64) ([]byte, error)
 	references      *http.Client
 	dropbox         *http.Client
 }

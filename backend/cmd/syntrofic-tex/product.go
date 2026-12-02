@@ -264,6 +264,9 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		if err := pages.RegisterOpenInOverleaf(router, prefill); err != nil {
 			return nil, fmt.Errorf("configure original project import pages: %w", err)
 		}
+		if err := registerLearnPages(router, pages, clients.learnFetch); err != nil {
+			return nil, fmt.Errorf("configure original documentation pages: %w", err)
+		}
 		maintenancePage, err = pages.MaintenancePage()
 		if err != nil {
 			return nil, fmt.Errorf("configure the maintenance page: %w", err)

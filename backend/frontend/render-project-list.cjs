@@ -137,12 +137,15 @@ function renderLocalizedPages(lang, translate, manifest, output) {
 
   let runtimeEmitted = false
   const navLink = { text: 'templates', url: '/templates/all', class: 'subdued', translatedText: translate('templates') }
+  const documentationLink = { text: 'Documentation', url: '/learn', class: 'subdued', translatedText: 'Documentation' }
+  const navigation = { ...settings.nav, header_extras: [...settings.nav.header_extras, documentationLink] }
   const remoteGitURLs = {
     githubUrl: 'SYNTR0FIC_GITHUB_URL_MARKER',
     gitlabUrl: 'SYNTR0FIC_GITLAB_URL_MARKER',
     giteaUrl: 'SYNTR0FIC_GITEA_URL_MARKER',
   }
   const navMarker = pugRuntime.escape((settings.nav.header_extras.length > 0 ? ',' : '') + JSON.stringify(navLink))
+  const documentationMarker = pugRuntime.escape(',' + JSON.stringify(documentationLink))
   const locals = {
     settings: {
       ...settings,
@@ -155,7 +158,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
         ])),
       },
     },
-    nav: settings.nav,
+    nav: navigation,
     currentLngCode: lang,
     currentUrl: '/project',
     csrfToken: csrf,
@@ -192,8 +195,9 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     canRedirectToAdminDomain: () => false,
     translate,
     cloneAndTranslateText: items => {
+      if (items === navigation.header_extras) items = settings.nav.header_extras
       const result = (items || []).map(item => ({ ...item, translatedText: translate(item.text) }))
-      if (items === settings.nav.header_extras) result.push(navLink)
+      if (items === settings.nav.header_extras) result.push(navLink, documentationLink)
       return result
     },
     buildCssPath: () => asset('main-style.css'),
@@ -225,7 +229,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       validRootDocExtensions: settings.validRootDocExtensions,
       fileIgnorePattern: settings.fileIgnorePattern,
       templateLinks: templateCategories,
-      wikiEnabled: Boolean(settings.proxyLearn),
+      wikiEnabled: 'SYNTROFIC_WIKI_ENABLED',
       dropboxAppName,
       aiAvailable,
       ...remoteGitURLs,
@@ -249,9 +253,13 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     const glob = pugRuntime.escape(JSON.stringify(settings.fileIgnorePattern))
     page = page.replaceAll('&quot;canDisplayAdminMenu&quot;:false',
       '&quot;canDisplayAdminMenu&quot;:{{ if .IsAdmin }}true{{ else }}false{{ end }}')
+    page = page.replaceAll(/<li\b[^>]*>\s*<a\b[^>]*href="\/learn"[^>]*>[^<]*<\/a>\s*<\/li>/g,
+      item => '{{ if .WikiEnabled }}' + item + '{{ end }}')
     page = page.replaceAll(glob, glob.replaceAll('{{', '\\u007b\\u007b'))
     const common = {
       [navMarker]: '{{ if .TemplateCategories }}' + navMarker + '{{ end }}',
+      [documentationMarker]: '{{ if .WikiEnabled }}' + (settings.nav.header_extras.length > 0 ? ',' : '{{ if .TemplateCategories }},{{ end }}') +
+        documentationMarker.slice(1) + '{{ end }}',
       [csrf]: '{{ .CSRFToken }}',
       [user]: '{{ json .User }}',
       [email]: '{{ .User.Email }}',
@@ -269,13 +277,14 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       [pugRuntime.escape(JSON.stringify(pandocEnabled))]: '{{ if .PandocConversions }}true{{ else }}false{{ end }}',
       [pugRuntime.escape(JSON.stringify(aiAvailable))]: '{{ if .AIAvailable }}true{{ else }}false{{ end }}',
       [pugRuntime.escape(JSON.stringify(pythonEnabled))]: '{{ if .PythonEnabled }}true{{ else }}false{{ end }}',
+      [pugRuntime.escape(JSON.stringify('SYNTROFIC_WIKI_ENABLED'))]: '{{ if .WikiEnabled }}true{{ else }}false{{ end }}',
       [pugRuntime.escape(JSON.stringify('SYNTROFIC_LINK_URL'))]: '{{ if .LinkedFiles.URL }}true{{ else }}false{{ end }}',
       [pugRuntime.escape(JSON.stringify('SYNTROFIC_LINK_PROJECT_FILE'))]: '{{ if .LinkedFiles.ProjectFile }}true{{ else }}false{{ end }}',
       [pugRuntime.escape(JSON.stringify('SYNTROFIC_LINK_PROJECT_OUTPUT'))]: '{{ if .LinkedFiles.ProjectOutput }}true{{ else }}false{{ end }}',
     }
     for (const [marker, expression] of Object.entries({ ...common, ...replacements })) {
       if (!page.includes(marker)) {
-        if (marker === navMarker || (optionalCommonMarkers && Object.hasOwn(common, marker))) continue
+        if (marker === navMarker || marker === documentationMarker || (optionalCommonMarkers && Object.hasOwn(common, marker))) continue
         throw new Error('Upstream page no longer renders expected data: ' + source + ' ' + marker)
       }
       page = page.replaceAll(marker, expression)
@@ -559,6 +568,17 @@ function renderLocalizedPages(lang, translate, manifest, output) {
   const closedPage = render('app/views/general/closed.pug', closedLocals, {}, true)
   const closedGuestPage = render('app/views/general/closed.pug', { ...closedLocals, ...guestLocals, user: null }, {}, true)
 
+  const learnSource = 'modules/learn/app/views/learn.pug'
+  const learnLocals = {
+    title: 'SYNTROFIC_WIKI_TITLE', pageTitle: 'SYNTROFIC_WIKI_TITLE',
+    sidebarHtml: 'SYNTROFIC_WIKI_SIDEBAR', pageHtml: 'SYNTROFIC_WIKI_ARTICLE', currentUrl: '/learn', projectDashboardReact: false,
+  }
+  const learnMarkers = {
+    SYNTROFIC_WIKI_TITLE: '{{ .Article.Title }}', SYNTROFIC_WIKI_SIDEBAR: '{{ .Article.Sidebar }}', SYNTROFIC_WIKI_ARTICLE: '{{ .Article.Body }}',
+  }
+  const learnPage = render(learnSource, learnLocals, learnMarkers, true)
+  const learnGuestPage = render(learnSource, { ...learnLocals, ...guestLocals, user: null }, learnMarkers, true)
+
   mkdirSync(output, { recursive: true })
   writeFileSync(path.join(output, 'project-list.gohtml'), projectList)
   writeFileSync(path.join(output, 'editor.gohtml'), editor)
@@ -584,6 +604,8 @@ function renderLocalizedPages(lang, translate, manifest, output) {
   }
   writeFileSync(path.join(output, 'closed.gohtml'), closedPage)
   writeFileSync(path.join(output, 'closed-guest.gohtml'), closedGuestPage)
+  writeFileSync(path.join(output, 'learn.gohtml'), learnPage)
+  writeFileSync(path.join(output, 'learn-guest.gohtml'), learnGuestPage)
 }
 
 main().catch(error => {

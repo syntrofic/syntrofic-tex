@@ -58,7 +58,7 @@ AI 和远端存储集成在第四阶段按上游协议、数据格式和实例�
 - 真实 Pandoc 3.9 和 gVisor 通过了 Word 与 Markdown 导入、Word/Markdown/HTML 导出、中文与内嵌图片往返。Chrome 从原版菜单导入 Markdown 并下载了 Word 文件。
 - 本机运行 Ayakaleaf Pro 6.3.4 ARM64 镜像作为对照。普通账号、同一示例项目、Chrome 浅色模式与 1400×900 视口下，项目列表和编辑器首屏的截图逐像素一致。浏览器另行验证了系统主题切换和原版符号面板的插入操作。 [上游镜像](https://github.com/ayaka-notes/ayakaleaf-pro/pkgs/container/overleaf-pro)
 - 已迁移模板发布、公开浏览、模板版本 PDF 和 ZIP、复制为项目以及管理操作。Chrome 已从原版编辑器走通编译、发布、浏览、下载、复制、修改及删除，并由真实 TeX Live 和 Poppler 沙箱生成 PDF 和预览。
-- Python Runner 的 Go API 和 River worker 已通过本地 PostgreSQL 与 gVisor 验证。固定 Jupyter SciPy 镜像通过科学计算依赖、实时输出和停止运行测试。Chrome 已在原版面板验证即时编辑、运行、实时输出、停止和嵌套文件回写。镜像预装科学计算依赖，Pyodide 的浏览器专用 JavaScript API 和完整的内置包覆盖仍待对照。
+- Python Runner 的 Go API 和 River worker 已通过本地 PostgreSQL 与 gVisor 验证。Chrome 已在原版面板验证即时编辑、运行、实时输出、停止和嵌套文件回写。沙箱已对齐常见末尾表达式的显示，并在长输出时保留最终异常。可选固定依赖镜像补齐 Shapely、Biopython、Astropy、XGBoost、OpenCV、lxml 和 PyMuPDF。Pyodide 的浏览器专用 JavaScript API 和完整内置包覆盖仍待处理。
 - 已用固定版本的 Ayakaleaf MongoDB 快照验证迁移预检、正式写入与重复执行，并用独立的 PostgreSQL 源、目标库验证旧版数字历史 ID 和已确认历史分片。导入器保留项目和文件 ID、成员、附件、快照、作者、标签、聊天及批注和修订。历史元数据可来自 MongoDB 或旧 PostgreSQL，同批导出的历史对象与附件都从本地磁盘读取。
 - Git Bridge 已通过标准 Git 客户端、生效的个人令牌及 PostgreSQL 集成测试，验证克隆、推送、拉取在线编辑和即时撤销令牌。并发在线编辑时拒绝覆盖，并保留浏览器已有的文档 ID。
 - 项目 MCP 复用同一 Git 令牌，保留原版 33 个工具的入口。文件、新建目录、项目设置、聊天、评论、修订、历史和编译均从 Go 使用同一项目数据与权限。编译输出签名链接有效期为五分钟，使用本地 PostgreSQL、River 和官方 MCP 客户端验证。
@@ -70,7 +70,9 @@ AI 和远端存储集成在第四阶段按上游协议、数据格式和实例�
 - 原版回收站和多项目 ZIP 通过本地 Chrome 验证。移入与恢复仍按成员分别处理，已确认永久删除的项目保留受限数据，并断开现有协作连接。管理后台的用户、项目列表和详情已用 Chrome 打开，普通账号无法取得页面数据或入口。PostgreSQL 测试验证了 AI 权限与配额、会话撤销、管理审计以及回收站项目的管理员恢复。
 - 管理后台已接入模板管理、从项目历史恢复已删除正文、管理员永久清除和按保留期过期。本地 PostgreSQL 验证了管理员权限、恢复后的新文档 ID、审计及图片服务失败后的重试。保留期可按实例配置。
 - 原版站点管理页已接入公告、维护模式和断开编辑器。Chrome 与本地 PostgreSQL 验证了公告发布及清除、关闭和重开、管理员重新登录入口，以及两个 Go 进程之间的断开命令。
-- 原版 `/devs` 与 `/docs` 接收 LaTeX 片段、URL 文件和 ZIP，支持指定编译器与主文档。跨站导入在本站确认后创建项目。可选的编辑器链接文件支持来自公开 URL、其他项目文件和编译产物的创建及刷新，刷新时复核源项目权限。
+- 原版 Open Sockets 列表显示当前 Go 进程的入站 HTTP、编辑器 WebSocket 和已接入统计的出站客户端连接数。Chrome 验证列表只包含分组和计数。
+- 原版 `/devs` 与 `/docs` 接收 LaTeX 片段、URL 文件和 ZIP，支持指定编译器与主文档。跨站导入在本站确认后创建项目。可选的编辑器链接文件支持来自公开 URL、其他项目文件和编译产物的创建及刷新，刷新时复核源项目权限。旧版 MongoDB 导入已验证这三类链接及 Zotero、Mendeley 的来源数据，已保存的历史修订按源记录保留对应元数据。
+- 可选的 `/learn` 复用原版导航、侧栏和文档页面。Go 访问 MediaWiki API 并按页面缓存，过滤远端 HTML 的可执行内容。本地模拟 MediaWiki 验证了路由、页面缺失和回退到缓存，Chrome 验证了原版页面和站内链接。
 - 两个固定摘要的 TeX Live 配置已用 Chrome 与实际 gVisor 编译验证。透明 PNG 转成 PDF 后保留透明度及排版宽度。旧版数据导入已用 MongoDB 和 PostgreSQL 验证账户偏好、字典、标签、教程和映射后的分享链接，并在撤销后重跑导入确认链接继续失效。
 - 仍在逐项比对上游完整操作流程。跨年份 TeX Live、多主题和不同视口的截图、真实外部服务授权及 Pyodide 专有行为需要独立验收。
 

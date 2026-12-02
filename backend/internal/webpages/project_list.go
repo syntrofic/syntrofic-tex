@@ -60,6 +60,7 @@ type Service struct {
 	preferences       preferenceLoader
 	referenceAccounts func(context.Context, string) (map[string]bool, error)
 	linkedFiles       LinkedFileFeatures
+	wikiEnabled       bool
 	templateGallery   *templates.Service
 }
 
@@ -195,6 +196,8 @@ type pageData struct {
 	TemplateCategories []templates.Category
 	TemplateManager    bool
 	LinkedFiles        LinkedFileFeatures
+	WikiEnabled        bool
+	WikiMediaOrigin    string
 }
 
 func (p pageData) UserSettings() any {
@@ -266,7 +269,7 @@ func (s *Service) sessionPage(w http.ResponseWriter, r *http.Request) (pageData,
 		User: user, CSRFToken: csrf, ScriptNonce: nonce, PandocConversions: s.pandocConversions,
 		Preferences: state, PythonEnabled: s.pythonEnabled, GitBridgeEnabled: s.gitBridgeEnabled,
 		DropboxAppName: s.dropboxAppName, RemoteGitURLs: s.remoteGitURLs,
-		LinkedFiles: s.linkedFiles,
+		LinkedFiles: s.linkedFiles, WikiEnabled: s.wikiEnabled,
 	}
 	if s.isAdmin != nil {
 		page.IsAdmin = s.isAdmin(user.ID)
@@ -301,6 +304,10 @@ func renderPageResponse(w http.ResponseWriter, tmpl *template.Template, page pag
 			"default-src 'self'; script-src 'self' 'nonce-%s' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
 			page.ScriptNonce,
 		)
+	}
+	if page.WikiMediaOrigin != "" {
+		policy = strings.Replace(policy, "img-src 'self' data:;", "img-src 'self' data: "+page.WikiMediaOrigin+";", 1)
+		policy += "; media-src 'self' " + page.WikiMediaOrigin + "; frame-src https://www.youtube.com https://www.youtube-nocookie.com"
 	}
 	w.Header().Set("Content-Security-Policy", policy)
 	w.WriteHeader(status)
