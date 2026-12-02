@@ -76,11 +76,12 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 		}
 	}
 	handle("GET /project/{projectID}/entities", s.getEntities)
+	metadataAccess := accountsOnly
 	if s.sharing.guest.edit {
-		register("GET /project/{projectID}/metadata", guestReadAccess, s.getMetadata)
-	} else {
-		handle("GET /project/{projectID}/metadata", s.getMetadata)
+		metadataAccess = guestReadAccess
 	}
+	register("GET /project/{projectID}/metadata", metadataAccess, s.getMetadata)
+	register("POST /project/{projectID}/doc/{entityID}/metadata", metadataAccess, s.refreshDocumentMetadata)
 	s.registerSharing(handle)
 	s.registerGuestLinkRoutes(mux, userID)
 	register("GET /project/{projectID}/tokens", guestReadAccess, s.legacyTokensHTTP)

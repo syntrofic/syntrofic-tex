@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	_ "embed"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"regexp"
 	"strings"
 	"sync"
@@ -106,4 +108,57 @@ func (s *Service) metadata(ctx context.Context, userID, projectID string) (map[s
 		return nil, err
 	}
 	return result, tx.Commit()
+}
+
+type docMetadataResponse struct {
+	DocID string           `json:"docId"`
+	Meta  documentMetadata `json:"meta"`
+}
+
+func (s *Service) refreshDocumentMetadata(w http.ResponseWriter, r *http.Request, userID string) error {
+	var input struct {
+		Broadcast *bool `json:"broadcast"`
+	}
+	if r.ContentLength != 0 {
+		if err := readJSON(w, r, &input); err != nil {
+			return err
+		}
+	}
+	projectID, docID := r.PathValue("projectID"), r.PathValue("entityID")
+	broadcast := input.Broadcast == nil || *input.Broadcast
+	if broadcast {
+		defer s.lockTree(projectID)()
+	}
+	meta, err := s.documentMetadata(r.Context(), userID, projectID, docID)
+	if err != nil {
+		return err
+	}
+	result := docMetadataResponse{DocID: docID, Meta: meta}
+	if !broadcast {
+		return writeJSON(w, result)
+	}
+	s.publishTree(r.Context(), projectID, "broadcastDocMeta", result)
+	w.WriteHeader(http.StatusOK)
+	return nil
+}
+
+func (s *Service) documentMetadata(ctx context.Context, userID, projectID, docID string) (documentMetadata, error) {
+	var body string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT e.body FROM syntrofic_tex.project_entries e
+		  JOIN syntrofic_tex.project_members m ON m.project_id = e.project_id
+		 WHERE e.project_id = $1 AND e.id = $2 AND e.kind = 'doc' AND m.user_id = $3
+		   AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)`,
+		projectID, docID, userID).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return documentMetadata{}, ErrNotFound
+	}
+	if err != nil {
+		return documentMetadata{}, err
+	}
+	catalog, err := metadataCatalog()
+	if err != nil {
+		return documentMetadata{}, err
+	}
+	return extractMetadata(body, catalog), nil
 }
