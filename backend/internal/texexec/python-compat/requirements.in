@@ -2,19 +2,33 @@
 # Pyodide 0.29.3 pins except Matplotlib 3.9.2, the native CPython 3.13 wheel.
 # CPU XGBoost and headless OpenCV expose the expected Python module names.
 astropy==7.0.1
+beautifulsoup4==4.13.3
 biopython==1.85
+cftime==1.6.4.post1
+geopandas==1.1.1
+h5py==3.13.0
 lxml==6.0.2
 matplotlib==3.9.2
+netcdf4==1.7.2
 networkx==3.4.2
 numpy==2.2.5
 opencv-python-headless==4.11.0.86
+orjson==3.10.16
 pandas==2.3.3
 pillow==11.3.0
 pyarrow==22.0.0
 pymupdf==1.26.3
+pyproj==3.7.2
+pywavelets==1.8.0
+pyyaml==6.0.2
+scikit-image==0.25.2
 scikit-learn==1.7.0
 scipy==1.14.1
 shapely==2.0.7
 statsmodels==0.14.4
 sympy==1.13.3
+tomli==2.2.1
+xarray==2025.12.0
 xgboost-cpu==2.1.4
+xlrd==2.0.1
+xxhash==3.5.0

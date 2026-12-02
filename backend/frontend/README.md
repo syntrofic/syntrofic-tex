@@ -34,3 +34,33 @@ SYNTROFIC_TEX_CHROME='/Applications/Google Chrome.app/Contents/MacOS/Google Chro
 ```
 
 浏览器用例验证原版项目列表挂载、项目链接、样式加载和请求携带 CSRF。编辑器用例先使用测试 Socket.IO 验证 CodeMirror 打开文件。产品集成用例使用实际 Go 会话、PostgreSQL 和两个标签页，验证并发、撤销重做、断线和页面重载后原版界面与服务器保存结果一致。
+
+### 与固定版本并排截图
+
+在本机回环地址启动固定的 Ayakaleaf Pro 6.3.4。使用独立普通账号，名字设为 `TeX Local`，外观使用系统主题，语言使用英语。用 Blank Project 创建唯一的项目，保留生成的 `main.tex`，再添加 `sections/intro.tex`。两个环境使用相同的产品名称和可选集成配置。
+
+将参考账号的 Playwright `storageState` 保存到本机文件。另建下列夹具 JSON，`lastUpdated` 取登录后 `POST /api/project` 返回的项目时间，`storageState` 路径相对于夹具 JSON。会话文件只用于本机，勿提交到仓库。
+
+```json
+{
+  "baseURL": "http://127.0.0.1:55834",
+  "storageState": "reference-session.json",
+  "projectID": "reference-project-id",
+  "projectName": "Visual parity example",
+  "email": "visual-matrix@example.invalid",
+  "lastUpdated": "2026-12-02T12:00:00Z"
+}
+```
+
+在 `backend` 目录运行，使用可丢弃的 PostgreSQL 数据库、同一台机器的 Chrome 和已构建的前端。启动连接夹具数据库的 Go 编译工作进程，使两端都能自动生成示例项目的 PDF 预览，然后采集已渲染的桌面编辑器。
+
+```sh
+SYNTROFIC_TEX_VISUAL_DATABASE_URL="$VISUAL_TEST_DSN" \
+SYNTROFIC_TEX_CHROME='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' \
+SYNTROFIC_TEX_FRONTEND_DIR="$PWD/frontend/dist" \
+SYNTROFIC_TEX_VISUAL_REFERENCE=/tmp/visual-reference.json \
+SYNTROFIC_TEX_VISUAL_OUTPUT=/tmp/tex-visual-report \
+  go test -run '^TestProductVisualParity$' -count=1 -v ./cmd/syntrofic-tex
+```
+
+矩阵覆盖 1400×900 和 390×844、系统浅色和深色的项目列表、编辑器与展开目录，也涵盖桌面上的新建文件、共享和外观设置。程序保留两端的原始 PNG、逐像素差异、可见 DOM 的文字和位置，并记录变动像素数与边界。报告保留环境配置造成的差异，便于逐项验收。
