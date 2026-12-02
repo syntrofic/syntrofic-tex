@@ -30,6 +30,7 @@ type projectReader interface {
 	ReadDocument(context.Context, string, string, string) (projects.Document, error)
 	Snapshot(context.Context, string, string) (projects.Snapshot, error)
 }
+	LockProjectEvents(string) func()
 
 type Service struct {
 	projects  projectReader
@@ -43,7 +44,6 @@ type Service struct {
 }
 
 type room struct {
-	edits sync.Mutex
 	peers map[string]*peer
 }
 
@@ -139,14 +139,17 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	project, err := s.projects.OpenProject(r.Context(), user.ID, ticket.project)
 	if err != nil {
+	unlock := s.projects.LockProjectEvents(ticket.project)
 		http.NotFound(w, r)
 		return
+		unlock()
 	}
 
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
+		unlock()
 	defer conn.CloseNow()
 	conn.SetReadLimit(12 << 20)
 
@@ -165,8 +168,10 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+		unlock()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	unlock()
 	stopShutdown := context.AfterFunc(s.lifetime, cancel)
 	defer stopShutdown()
 	go s.heartbeat(ctx, client)
@@ -192,8 +197,8 @@ func (s *Service) dispatch(ctx context.Context, client *peer, event wireEvent, a
 	// A peer must receive its initial document state before any updates for
 	// that subscription. Text writes hold the same lock until they publish.
 	if event.Name == "joinDoc" {
-		client.room.edits.Lock()
-		defer client.room.edits.Unlock()
+		unlock := s.projects.LockProjectEvents(client.project)
+		defer unlock()
 	}
 	response := s.handle(ctx, client, event)
 	if ack == "" {
@@ -281,10 +286,8 @@ func (s *Service) applyText(ctx context.Context, client *peer, args []json.RawMe
 		return editorError("cannot edit this document")
 	}
 
-	// The project row serializes writes, and this room lock keeps the
-	// published versions in the same order for connected peers.
-	client.room.edits.Lock()
-	defer client.room.edits.Unlock()
+	unlock := s.projects.LockProjectEvents(client.project)
+	defer unlock()
 	delta, err := s.documents.ApplyTextOperations(ctx, collaboration.Name(client.project, document),
 		client.user.ID, *update.Version, update.Operations)
 	if errors.Is(err, collaboration.ErrTextVersionChanged) {

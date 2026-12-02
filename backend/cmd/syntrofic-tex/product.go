@@ -53,6 +53,7 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 	projectService.ConfigureTreeEvents(liveEditor.PublishProjectEvent)
 	mailConfig := projects.InvitationMailConfig{
 		SiteURL:  os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"),
+	projectService.ConfigureUploadDocumentWriter(documents.ReplaceDocumentInTx)
 		Address:  os.Getenv("SYNTROFIC_TEX_SMTP_ADDRESS"),
 		Username: os.Getenv("SYNTROFIC_TEX_SMTP_USERNAME"),
 		Password: os.Getenv("SYNTROFIC_TEX_SMTP_PASSWORD"),

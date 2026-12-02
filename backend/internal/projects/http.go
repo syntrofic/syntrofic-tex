@@ -67,6 +67,7 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 		handle("DELETE /project/{projectID}/"+kind+"/{entityID}", s.deleteEntityHTTP(kind))
 	}
 	for _, prefix := range []string{"/project", "/Project"} {
+		handle("POST "+prefix+"/{projectID}/upload", s.uploadEditorFile)
 		handle("GET "+prefix+"/{projectID}/doc/{entityID}/download", s.downloadDocument)
 		handle("GET "+prefix+"/{projectID}/file/{entityID}", s.downloadFile)
 		handle("GET "+prefix+"/{projectID}/download/zip", s.downloadZIP)

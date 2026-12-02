@@ -3,11 +3,19 @@ package realtime
 import (
 	"context"
 	"time"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 // PublishProjectEvent forwards committed changes to authorized editors.
 func (s *Service) PublishProjectEvent(ctx context.Context, project, event string, args ...any) {
 	switch event {
+	case "documentReplaced":
+		if len(args) == 1 {
+			if document, ok := args[0].(projects.UploadedDocument); ok {
+				s.publishUploadedDocument(ctx, project, document)
+			}
+		}
 	case "new-chat-message", "edit-global-message", "delete-global-message":
 		s.publishProjectEvent(ctx, project, event, false, args...)
 	default:

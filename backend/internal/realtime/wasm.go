@@ -84,8 +84,8 @@ func (s *Service) applyWasm(ctx context.Context, client *peer, args []json.RawMe
 	if err != nil || len(update) > 8<<20 {
 		return editorError("invalid document update")
 	}
-	client.room.edits.Lock()
-	defer client.room.edits.Unlock()
+	unlock := s.projects.LockProjectEvents(client.project)
+	defer unlock()
 	result, err := s.documents.CommitUpdate(ctx, collaboration.Name(client.project, document), client.user.ID, update)
 	if err != nil {
 		return editorError("document update was not saved")

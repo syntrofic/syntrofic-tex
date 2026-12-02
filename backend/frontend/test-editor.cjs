@@ -283,6 +283,7 @@ async function main() {
           await waitForMarkers(peer, [project.saveMarker])
         }
         await verifyFileTreeSync(page, peer, path)
+        await require('./test-editor-upload.cjs')(page, peer, path, project.rootDoc_id)
         await peer.close()
       }
     } catch (error) {

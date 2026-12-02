@@ -2,20 +2,33 @@ package projects
 
 import (
 	"context"
+	"database/sql"
 	"hash/fnv"
 	"sync"
 	"time"
 )
 
 type treeEvents struct {
-	publish func(context.Context, string, string, ...any)
-	locks   [64]sync.Mutex
+	publish    func(context.Context, string, string, ...any)
+	replaceDoc func(context.Context, *sql.Tx, string, string, string, string) (UploadedDocument, error)
+	locks      [64]sync.Mutex
 }
 
 // ConfigureTreeEvents connects committed project mutations to the editor room.
 // Configure it before serving project requests.
 func (s *Service) ConfigureTreeEvents(publish func(context.Context, string, string, ...any)) {
 	s.tree.publish = publish
+}
+
+// ConfigureUploadDocumentWriter makes editor uploads join the same CRDT
+// transaction as live document edits. Configure it before serving requests.
+func (s *Service) ConfigureUploadDocumentWriter(replace func(context.Context, *sql.Tx, string, string, string, string) (UploadedDocument, error)) {
+	s.tree.replaceDoc = replace
+}
+
+// LockProjectEvents shares upload and WebSocket commit ordering.
+func (s *Service) LockProjectEvents(projectID string) func() {
+	return s.lockTree(projectID)
 }
 
 // Lock across commit and publish so one process sends dependent tree mutations
