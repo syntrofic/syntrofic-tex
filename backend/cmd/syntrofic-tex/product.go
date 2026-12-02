@@ -124,6 +124,19 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	if err != nil {
 		return nil, fmt.Errorf("configure Dropbox: %w", err)
 	}
+	ai, err := newWorkbench(db)
+	if err != nil {
+		return nil, fmt.Errorf("configure AI workbench: %w", err)
+	}
+	ai.Register(router)
+	registerErrorAssistant(router, projectService, ai)
+	canUseWorkbench := func(ctx context.Context, user string) (bool, error) {
+		if !ai.Configured() {
+			return false, nil
+		}
+		access, err := ai.Access(ctx, user)
+		return access.Allowed, err
+	}
 	features := map[string]bool{
 		"ai": false, "githubSync": false, "gitlabSync": false, "giteaSync": false, "dropbox": dropbox != nil,
 		"zotero": referenceService.Enabled(references.Zotero), "mendeley": referenceService.Enabled(references.Mendeley),
@@ -141,7 +154,7 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	if dropbox != nil {
 		dropbox.Register(router)
 	}
-	registerMessages(router, db, userID, features)
+	registerMessages(router, db, userID, features, canUseWorkbench)
 	collaboration.Register(router, documents, projectService, userID)
 	review := annotations.New(db, liveEditor.PublishReviewEvent)
 	review.SetTrackedChanges(documents, projectService.LockProjectEvents, liveEditor.PublishTrackedChanges)
@@ -189,6 +202,7 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		pages.SetGitBridgeEnabled(gitBridgeEnabled)
 		pages.SetReferenceAccounts(referenceService.Linked)
 		pages.SetProjectTags(projectService.ListTags)
+		pages.SetWorkbenchAccess(canUseWorkbench)
 		pages.SetRemoteGitURLs(remoteGitURLs)
 		if dropbox != nil {
 			pages.SetDropboxSettings(dropbox.AppName(), dropbox.TakeFlash)

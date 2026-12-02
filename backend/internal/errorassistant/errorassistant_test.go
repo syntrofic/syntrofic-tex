@@ -1,0 +1,97 @@
+package errorassistant
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+)
+
+func TestFixErrorStreamsOnlyMatchingSuggestions(t *testing.T) {
+	snapshot := projects.Snapshot{Files: []projects.SnapshotFile{
+		{Path: "论文/main.tex", Kind: "doc", Content: []byte("\\documentclass{article}\r\n\\begni{document}\r\n\\end{document}\r\n")},
+		{Path: "附件.tex", Kind: "doc", Content: []byte("A separate file")},
+	}}
+	source := func(_ context.Context, user, project string) (projects.Snapshot, error) {
+		if user != "reader" || project != "current" {
+			return projects.Snapshot{}, projects.ErrForbidden
+		}
+		return snapshot, nil
+	}
+	gateway := Gateway{
+		Configured: func() bool { return true },
+		CanUse:     func(context.Context, string) (bool, error) { return true, nil },
+		Remaining:  func(context.Context, string) (int64, int, bool, error) { return 30, 60, true, nil },
+		Stream: func(_ context.Context, user, system, prompt string, tool Tool, emit func(string, json.RawMessage) error) error {
+			if user != "reader" || tool.Name != "propose_fix" || system == "" ||
+				!strings.Contains(prompt, "2: \\begni{document}") || strings.Contains(prompt, "A separate file") {
+				t.Fatal("gateway did not get the specific project source and log")
+			}
+			_ = emit("Fix the misspelled environment command.", nil)
+			_ = emit("", json.RawMessage(`{"path":"附件.tex","startLine":1,"oldText":"A separate file","newText":"wrong file"}`))
+			_ = emit("", json.RawMessage(`{"path":"论文/main.tex","startLine":2,"oldText":"unstable line","newText":"wrong version"}`))
+			return emit("", json.RawMessage(`{"path":"./论文/main.tex","startLine":2,"oldText":"\\begni{document}","newText":"\\begin{document}"}`))
+		},
+	}
+	service := New(source, gateway)
+	request := httptest.NewRequest("POST", "/project/current/ai/fix-error",
+		strings.NewReader(`{"entry":{"file":"compile/论文/main.tex","line":2,"level":"error","raw":"Undefined control sequence"}}`))
+	request.SetPathValue("projectID", "current")
+	response := httptest.NewRecorder()
+	service.fix(response, request, "reader")
+	events := strings.Split(strings.TrimSpace(response.Body.String()), "\n")
+	if response.Code != 200 || response.Header().Get("Content-Type") != "application/x-ndjson" ||
+		response.Header().Get("Token-RateLimit-Remaining") != "30" || !response.Flushed || len(events) != 3 {
+		t.Fatalf("unexpected stream: %d %s", response.Code, response.Body.String())
+	}
+	var fixed struct {
+		Type string     `json:"type"`
+		Fix  suggestion `json:"fix"`
+	}
+	if err := json.Unmarshal([]byte(events[1]), &fixed); err != nil || fixed.Type != "fix" ||
+		fixed.Fix.Path != "论文/main.tex" || fixed.Fix.NewText != "\\begin{document}" {
+		t.Fatalf("wrong accepted suggestion: %s (%v)", events[1], err)
+	}
+	if events[2] != `{"type":"done"}` {
+		t.Fatalf("missing terminal event: %q", events[2])
+	}
+}
+
+func TestFixErrorStopsBeforeGatewayForInvalidAccessAndQuota(t *testing.T) {
+	service := New(func(_ context.Context, user, project string) (projects.Snapshot, error) {
+		if user == "owner" {
+			return projects.Snapshot{Files: []projects.SnapshotFile{{Path: "main.tex", Kind: "doc"}}}, nil
+		}
+		return projects.Snapshot{}, projects.ErrForbidden
+	}, Gateway{
+		Configured: func() bool { return true },
+		CanUse:     func(context.Context, string) (bool, error) { return true, nil },
+		Remaining:  func(context.Context, string) (int64, int, bool, error) { return 0, 20, true, nil },
+		Stream: func(context.Context, string, string, string, Tool, func(string, json.RawMessage) error) error {
+			t.Fatal("invalid request reached the model")
+			return nil
+		},
+	})
+	for _, test := range []struct {
+		user, filename string
+		status         int
+	}{
+		{"outsider", "main.tex", http.StatusForbidden},
+		{"owner", "../main.tex", http.StatusBadRequest},
+		{"owner", "missing.tex", http.StatusNotFound},
+		{"owner", "main.tex", http.StatusTooManyRequests},
+	} {
+		response := httptest.NewRecorder()
+		body := `{"entry":{"file":"` + test.filename + `"}}`
+		request := httptest.NewRequest("POST", "/project/project/ai/fix-error", strings.NewReader(body))
+		request.SetPathValue("projectID", "project")
+		service.fix(response, request, test.user)
+		if response.Code != test.status {
+			t.Errorf("%s %s returned %d, want %d", test.user, test.filename, response.Code, test.status)
+		}
+	}
+}

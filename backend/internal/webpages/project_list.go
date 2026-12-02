@@ -48,6 +48,7 @@ type Service struct {
 	dropboxAppName    string
 	remoteGitURLs     map[string]string
 	projectTags       func(context.Context, string) ([]projects.Tag, error)
+	workbenchAccess   func(context.Context, string) (bool, error)
 	dropboxFlash      dropboxFlashLoader
 	preferences       preferenceLoader
 	referenceAccounts func(context.Context, string) (map[string]bool, error)
@@ -64,6 +65,10 @@ func (s *Service) SetPythonEnabled(enabled bool) {
 
 func (s *Service) SetReferenceAccounts(load func(context.Context, string) (map[string]bool, error)) {
 	s.referenceAccounts = load
+}
+
+func (s *Service) SetWorkbenchAccess(check func(context.Context, string) (bool, error)) {
+	s.workbenchAccess = check
 }
 
 func (s *Service) SetProjectTags(load func(context.Context, string) ([]projects.Tag, error)) {
@@ -173,6 +178,7 @@ type pageData struct {
 	DropboxAppName     string
 	RemoteGitURLs      map[string]string
 	ProjectTags        []projects.Tag
+	AIAvailable        bool
 	DropboxFlash       dropboxsync.Flash
 	Preferences        preferences.State
 	TemplateCategories []templates.Category

@@ -85,6 +85,13 @@ func (s *Service) RegisterEditor(
 				}
 			}
 		}
+		if !anonymous && s.workbenchAccess != nil {
+			page.AIAvailable, err = s.workbenchAccess(r.Context(), principal)
+			if err != nil {
+				http.Error(w, "AI settings are unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		renderPage(w, templates, page, editorPageData{pageData: page, Project: project}, true)
 	})
 	return nil

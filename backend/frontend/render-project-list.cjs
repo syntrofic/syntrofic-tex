@@ -31,10 +31,12 @@ const dropboxSuccess = 'SYNTROFIC_DROPBOX_LINK_SUCCESS'
 const dropboxError = 'SYNTROFIC_DROPBOX_LINK_ERROR'
 const gitBridgeEnabled = 'SYNTROFIC_GIT_BRIDGE_ENABLED'
 const pythonEnabled = 'SYNTROFIC_PYTHON_RUNTIME_PLACEHOLDER'
+const aiAvailable = 'SYNTROFIC_AI_AVAILABLE_PLACEHOLDER'
 const pythonVariant = 'SYNTROFIC_PYTHON_VARIANT_PLACEHOLDER'
 const preferenceSettings = 'SYNTROFIC_USER_SETTINGS_PLACEHOLDER'
 const preferenceTheme = 'SYNTROFIC_INITIAL_THEME_PLACEHOLDER'
 const learnedWords = 'SYNTROFIC_LEARNED_WORDS_PLACEHOLDER'
+const inactiveTutorials = 'SYNTROFIC_INACTIVE_TUTORIALS_PLACEHOLDER'
 const projectTags = 'SYNTROFIC_PROJECT_TAGS_PLACEHOLDER'
 const templateCategories = 'SYNTROFIC_TEMPLATE_CATEGORIES'
 const templateEnabled = 'SYNTROFIC_TEMPLATE_ENABLED'
@@ -165,7 +167,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     allInReconfirmNotificationPeriods: [],
     userAffiliations: [],
     userEmails: [],
-    inactiveTutorials: [],
+    inactiveTutorials,
     groupSubscriptionsPendingEnrollment: [],
     portalTemplates: [],
     moduleIncludes: () => '',
@@ -215,6 +217,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       templateLinks: templateCategories,
       wikiEnabled: Boolean(settings.proxyLearn),
       dropboxAppName,
+      aiAvailable,
       ...remoteGitURLs,
       templatesEnabled: templateEnabled,
       enablePandocConversions: pandocEnabled,
@@ -249,6 +252,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       ])),
       [pugRuntime.escape(JSON.stringify(dropboxAppName))]: '{{ if .DropboxAppName }}{{ json .DropboxAppName }}{{ else }}&quot;Syntrofic TeX&quot;{{ end }}',
       [pugRuntime.escape(JSON.stringify(pandocEnabled))]: '{{ if .PandocConversions }}true{{ else }}false{{ end }}',
+      [pugRuntime.escape(JSON.stringify(aiAvailable))]: '{{ if .AIAvailable }}true{{ else }}false{{ end }}',
       [pugRuntime.escape(JSON.stringify(pythonEnabled))]: '{{ if .PythonEnabled }}true{{ else }}false{{ end }}',
     }
     for (const [marker, expression] of Object.entries({ ...common, ...replacements })) {
@@ -278,6 +282,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
   }, {
     [preferenceSettings]: '{{ json .UserSettings }}',
     [projectTags]: '{{ if .ProjectTags }}{{ json .ProjectTags }}{{ else }}[]{{ end }}',
+    [inactiveTutorials]: '{{ if .Preferences.InactiveTutorials }}{{ json .Preferences.InactiveTutorials }}{{ else }}[]{{ end }}',
   })
   const controller = readFileSync(path.join(webDirectory, 'app/src/Features/Project/ProjectController.mjs'), 'utf8')
   const editorSource = 'app/views/project/ide-react.pug'
@@ -290,7 +295,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     initialLoadingScreenTheme: preferenceTheme,
     project_id: projectId,
     projectName,
-    user: { inactiveTutorials: [], toJSON: () => user },
+    user: { inactiveTutorials, toJSON: () => user },
     capabilities: ['SYNTROFIC_TOKEN_CAPABILITIES_PLACEHOLDER'],
     isTokenMember: restrictedTokenVariant,
     isRestrictedTokenMember: restrictedTokenVariant,
@@ -332,6 +337,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     [projectName]: '{{ .Project.Name }}',
     [preferenceSettings]: '{{ json .UserSettings }}',
     [projectTags]: '{{ if .ProjectTags }}{{ json .ProjectTags }}{{ else }}[]{{ end }}',
+    [inactiveTutorials]: '{{ if .Preferences.InactiveTutorials }}{{ json .Preferences.InactiveTutorials }}{{ else }}[]{{ end }}',
     [learnedWords]: '{{ json .LearnedWords }}',
     [compileSettings]: '{&quot;compileTimeout&quot;:{{ .Project.Features.CompileTimeout }}}',
     [sharingLinkVariant]: '{{ if .Project.SharingLinksEnabled }}enabled{{ else }}disabled{{ end }}',

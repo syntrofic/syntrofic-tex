@@ -19,6 +19,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /user/settings/locale", authenticated(s.updateLocaleForm))
 	mux.HandleFunc("POST /spelling/learn", authenticated(s.learn))
 	mux.HandleFunc("POST /spelling/unlearn", authenticated(s.unlearn))
+	mux.HandleFunc("POST /tutorial/{tutorialKey}/complete", authenticated(s.updateTutorial(true)))
+	mux.HandleFunc("POST /tutorial/{tutorialKey}/postpone", authenticated(s.updateTutorial(false)))
 }
 
 func (s *Service) updateLocaleForm(w http.ResponseWriter, r *http.Request, user string) {

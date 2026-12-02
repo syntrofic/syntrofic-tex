@@ -20,9 +20,10 @@ func New(db *sql.DB) *Service {
 type settings map[string]json.RawMessage
 
 type State struct {
-	Settings     settings
-	Locale       string
-	LearnedWords []string
+	Settings          settings
+	Locale            string
+	LearnedWords      []string
+	InactiveTutorials []string
 }
 
 const defaultEditorSettings = `{
@@ -37,7 +38,7 @@ func Default() State {
 	var defaults settings
 	// Static, valid JSON using the upstream editor metadata names.
 	_ = json.Unmarshal([]byte(defaultEditorSettings), &defaults)
-	return State{Settings: defaults, LearnedWords: []string{}}
+	return State{Settings: defaults, LearnedWords: []string{}, InactiveTutorials: []string{}}
 }
 
 // InitialTheme is the value used by the original HTML theme bootstrap,
@@ -55,14 +56,14 @@ func (s State) InitialTheme() string {
 
 func (s *Service) Load(ctx context.Context, user string) (State, error) {
 	state := Default()
-	var persistedJSON, learnedWordsJSON []byte
+	var persistedJSON, learnedWordsJSON, tutorialsJSON []byte
 	err := s.db.QueryRowContext(ctx, `
-		SELECT settings, locale, learned_words
-		FROM syntrofic_tex.user_preferences WHERE user_id = $1`, user).
-		Scan(&persistedJSON, &state.Locale, &learnedWordsJSON)
-	if errors.Is(err, sql.ErrNoRows) {
-		return state, nil
-	}
+		SELECT coalesce(p.settings,'{}'), coalesce(p.locale,''), coalesce(p.learned_words,'[]'),
+		       coalesce((SELECT jsonb_agg(t.tutorial_key ORDER BY t.tutorial_key)
+		  FROM syntrofic_tex.user_tutorials t WHERE t.user_id=$1 AND (t.completed OR t.postponed_until>now())), '[]')
+		  FROM (SELECT $1::text AS user_id) current_user_id
+		  LEFT JOIN syntrofic_tex.user_preferences p USING (user_id)`, user).
+		Scan(&persistedJSON, &state.Locale, &learnedWordsJSON, &tutorialsJSON)
 	if err != nil {
 		return State{}, err
 	}
@@ -72,6 +73,9 @@ func (s *Service) Load(ctx context.Context, user string) (State, error) {
 	}
 	maps.Copy(state.Settings, persisted)
 	if err := json.Unmarshal(learnedWordsJSON, &state.LearnedWords); err != nil {
+		return State{}, err
+	}
+	if err := json.Unmarshal(tutorialsJSON, &state.InactiveTutorials); err != nil {
 		return State{}, err
 	}
 	return state, nil

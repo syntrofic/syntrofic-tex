@@ -98,6 +98,14 @@ Zotero 和 Mendeley 各自设置客户端 ID 和密钥，主服务会在账户�
 
 编辑器通过上游的项目同步面板显示待同步提交。只有项目所有者可导出或解除项目关联，有写权限且在远端可推送的成员可同步。冲突会保留在独立远端分支，合并后可从原面板继续同步。
 
+## AI 助手与编译修复
+
+设置 `SYNTROFIC_TEX_AI_ENABLED=true`、`SYNTROFIC_TEX_AI_BASE_URL`、`SYNTROFIC_TEX_AI_API_KEY` 和 `SYNTROFIC_TEX_AI_MODEL` 启用原版编辑器中的 AI 助手和编译修复建议。服务端复用 OpenAI Go SDK，可用 `SYNTROFIC_TEX_AI_API_MODE=responses` 切换到 Responses API。默认使用 Chat Completions。项目内的代码修改仍由编辑器显示为建议，再由用户确认。
+
+可设置 `SYNTROFIC_TEX_AI_IMAGE_MODEL`、`SYNTROFIC_TEX_AI_PDF_MODEL` 选择附件模型，设置 `SYNTROFIC_TEX_AI_MAX_STEPS`、`SYNTROFIC_TEX_AI_TOKEN_QUOTA` 和 `SYNTROFIC_TEX_AI_TOKEN_QUOTA_PERIOD` 控制工具调用和每位用户的用量。配额周期支持 `month` 或 `week`。网页搜索、文档 MCP 和网页读取代理通过 `SYNTROFIC_TEX_AI_WEB_SEARCH_URL`、`SYNTROFIC_TEX_AI_WEB_SEARCH_KEY`、`SYNTROFIC_TEX_AI_DOCS_MCP_URL`、`SYNTROFIC_TEX_AI_WEB_FETCH_PROXY_URL` 分别配置。
+
+设置 `SYNTROFIC_TEX_WORKBENCH_TEST_DATABASE_URL` 可运行 `TestProductOriginalAIEndpoints`。测试使用本地模拟模型服务，配合前端产物和 Chrome 可执行原版助手交互。
+
 ## 编译 worker
 
 在本地 Linux 或 Linux 虚拟机配置 Docker 与 gVisor `runsc`，提前拉取 [固定 TeX Live 镜像](../prototypes/compile-sandbox/README.md)。使用与主服务相同的 PostgreSQL 数据库，通过 `go run ./cmd/syntrofic-tex worker` 启动编译进程。默认 Docker socket 为 `/var/run/docker.sock`，可以通过 `SYNTROFIC_TEX_DOCKER_SOCKET` 指定本地 Unix socket。使用 `SYNTROFIC_TEX_COMPILE_CONCURRENCY` 调整并行任务数，默认 2。
