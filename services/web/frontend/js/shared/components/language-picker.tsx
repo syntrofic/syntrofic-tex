@@ -9,6 +9,8 @@ import {
 import { useTranslation } from 'react-i18next'
 import getMeta from '@/utils/meta'
 import MaterialIcon from '@/shared/components/material-icon'
+import { postJSON } from '@/infrastructure/fetch-json'
+import { debugConsole } from '@/utils/debugging'
 
 function LanguagePicker({ showHeader } = { showHeader: false }) {
   const { t } = useTranslation()
@@ -17,6 +19,7 @@ function LanguagePicker({ showHeader } = { showHeader: false }) {
   const translatedLanguages = getMeta('ol-footer').translatedLanguages
   const subdomainLang = getMeta('ol-footer').subdomainLang
   const currentUrlWithQueryParams = window.location.pathname
+  const userID = getMeta('ol-user_id')
 
   return (
     <OLDropdown drop="up">
@@ -50,10 +53,25 @@ function LanguagePicker({ showHeader } = { showHeader: false }) {
             )
               return null
             const isActive = subdomainDetails.lngCode === currentLangCode
+            const savedLocale = subdomainDetails.url === '/user/settings'
+            if (savedLocale && !userID) return null
+            const destination = savedLocale
+              ? {
+                  as: 'button' as const,
+                  onClick: () => {
+                    if (isActive) return
+                    postJSON(subdomainDetails.url, {
+                      body: { locale: subdomainDetails.lngCode },
+                    })
+                      .then(() => window.location.reload())
+                      .catch(debugConsole.error)
+                  },
+                }
+              : { href: `${subdomainDetails.url}${currentUrlWithQueryParams}` }
             return (
               <li role="none" key={subdomain} translate="no">
                 <OLDropdownItem
-                  href={`${subdomainDetails.url}${currentUrlWithQueryParams}`}
+                  {...destination}
                   active={isActive}
                   aria-current={isActive ? 'true' : false}
                   trailingIcon={isActive ? 'check' : null}

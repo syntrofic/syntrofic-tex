@@ -62,7 +62,7 @@ block body
 	block content
 
 	if typeof suppressFooter === 'undefined'
-		if showThinFooter
+		if showThinFooter && !settings.i18n.persistLocale
 			include layout/thin-footer
 		else
 			include layout/fat-footer-react

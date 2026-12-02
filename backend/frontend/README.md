@@ -12,7 +12,7 @@
 
 构建为上游依赖和生成文件使用临时目录。Yarn 按上游发布流程在临时目录解析工作区依赖，前端构建省略 Node 文件服务使用的原生校验和扩展。Webpack 使用上游生产配置打包项目列表和编辑器入口。
 
-Go 进程使用 `SYNTROFIC_TEX_FRONTEND_DIR` 指向已生成的目录。页面名称默认使用 Syntrofic TeX，可在构建时用 `OVERLEAF_APP_NAME` 覆盖。通过 `SYNTROFIC_TEX_UI_LOCALE` 选择上游语言。运行阶段只需要 Go 应用和这份构建产物。
+Go 进程使用 `SYNTROFIC_TEX_FRONTEND_DIR` 指向生成的目录。页面名称默认使用 Syntrofic TeX，可在构建时用 `OVERLEAF_APP_NAME` 覆盖。`SYNTROFIC_TEX_UI_LOCALE` 设置初始语言。原版语言菜单选择的语言保存在账户中，账户设置、项目列表和编辑器均使用该语言。运行阶段只需要 Go 应用和这份构建产物。
 
 ```sh
 cd backend

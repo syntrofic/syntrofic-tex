@@ -12,8 +12,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
 )
 
 type User struct {
@@ -30,6 +33,7 @@ type Service struct {
 	user              func(*http.Request) (User, bool)
 	csrf              func(*http.Request) string
 	pandocConversions bool
+	preferences       preferenceLoader
 }
 
 func (s *Service) SetPandocConversions(enabled bool) {
@@ -58,7 +62,7 @@ func New(artifactDir string, user func(*http.Request) (User, bool), csrf func(*h
 }
 
 func loadTemplate(artifacts fs.FS, name string, data any) (*template.Template, error) {
-	page, err := template.New(name).Funcs(template.FuncMap{
+	page, err := template.New(path.Base(name)).Funcs(template.FuncMap{
 		"json": func(value any) (string, error) {
 			data, err := json.Marshal(value)
 			return string(data), err
@@ -67,9 +71,28 @@ func loadTemplate(artifacts fs.FS, name string, data any) (*template.Template, e
 	if err != nil {
 		return nil, fmt.Errorf("load %s: %w", name, err)
 	}
+	localized, err := fs.Glob(artifacts, path.Join("locales", "*", name))
+	if err != nil {
+		return nil, err
+	}
+	for _, filename := range localized {
+		locale := path.Base(path.Dir(filename))
+		if !preferences.SupportedLocale(locale) {
+			continue
+		}
+		source, err := fs.ReadFile(artifacts, filename)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := page.New(locale).Parse(string(source)); err != nil {
+			return nil, fmt.Errorf("load %s: %w", filename, err)
+		}
+	}
 	// html/template checks markup contexts the first time it renders.
-	if err := page.Execute(&bytes.Buffer{}, data); err != nil {
-		return nil, fmt.Errorf("validate %s: %w", name, err)
+	for _, translated := range page.Templates() {
+		if err := page.ExecuteTemplate(&bytes.Buffer{}, translated.Name(), data); err != nil {
+			return nil, fmt.Errorf("validate %s (%s): %w", name, translated.Name(), err)
+		}
 	}
 	return page, nil
 }
@@ -107,6 +130,21 @@ type pageData struct {
 	CSRFToken         string
 	ScriptNonce       string
 	PandocConversions bool
+	Preferences       preferences.State
+}
+
+func (p pageData) UserSettings() any {
+	if p.Preferences.Settings == nil {
+		return preferences.Default().Settings
+	}
+	return p.Preferences.Settings
+}
+
+func (p pageData) LearnedWords() []string {
+	if p.Preferences.LearnedWords == nil {
+		return []string{}
+	}
+	return p.Preferences.LearnedWords
 }
 
 func (s *Service) showProjectList(w http.ResponseWriter, r *http.Request) {
@@ -130,10 +168,22 @@ func (s *Service) sessionPage(w http.ResponseWriter, r *http.Request) (pageData,
 		return pageData{}, false
 	}
 
+	state := preferences.Default()
+	if s.preferences != nil {
+		var err error
+		state, err = s.preferences(r.Context(), user.ID)
+		if err != nil {
+			http.Error(w, "User settings are unavailable", http.StatusServiceUnavailable)
+			return pageData{}, false
+		}
+	}
 	var nonceBytes [24]byte
 	rand.Read(nonceBytes[:])
 	nonce := base64.StdEncoding.EncodeToString(nonceBytes[:])
-	return pageData{User: user, CSRFToken: csrf, ScriptNonce: nonce, PandocConversions: s.pandocConversions}, true
+	return pageData{
+		User: user, CSRFToken: csrf, ScriptNonce: nonce, PandocConversions: s.pandocConversions,
+		Preferences: state,
+	}, true
 }
 
 func renderPage(w http.ResponseWriter, tmpl *template.Template, page pageData, data any, editor bool) {
@@ -141,6 +191,9 @@ func renderPage(w http.ResponseWriter, tmpl *template.Template, page pageData, d
 }
 
 func renderPageResponse(w http.ResponseWriter, tmpl *template.Template, page pageData, data any, editor bool, status int) {
+	if translated := tmpl.Lookup(page.Preferences.Locale); translated != nil {
+		tmpl = translated
+	}
 	var body bytes.Buffer
 	if err := tmpl.Execute(&body, data); err != nil {
 		http.Error(w, "Project page is unavailable", http.StatusInternalServerError)

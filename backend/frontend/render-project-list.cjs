@@ -26,6 +26,11 @@ const restrictedTokenVariant = 'SYNTROFIC_RESTRICTED_TOKEN_VARIANT_PLACEHOLDER'
 const tokenCapabilities = '[&quot;SYNTROFIC_TOKEN_CAPABILITIES_PLACEHOLDER&quot;]'
 const tokenPostURL = 'SYNTROFIC_TOKEN_POST_URL_PLACEHOLDER'
 const pandocEnabled = 'SYNTROFIC_PANDOC_ENABLED_PLACEHOLDER'
+const preferenceSettings = 'SYNTROFIC_USER_SETTINGS_PLACEHOLDER'
+const preferenceTheme = 'SYNTROFIC_INITIAL_THEME_PLACEHOLDER'
+const learnedWords = 'SYNTROFIC_LEARNED_WORDS_PLACEHOLDER'
+const currentSessionTime = 'SYNTROFIC_CURRENT_SESSION_TIME_PLACEHOLDER'
+const otherSessionTime = 'SYNTROFIC_OTHER_SESSION_TIME_PLACEHOLDER'
 
 function editorThemes(controller, name) {
   const begin = 'const ' + name + ' = ['
@@ -43,11 +48,12 @@ function editorThemes(controller, name) {
 async function main() {
   const publicDirectory = path.join(webDirectory, 'public')
   const manifest = JSON.parse(readFileSync(path.join(publicDirectory, 'manifest.json'), 'utf8'))
-  const lang = process.env.SYNTROFIC_TEX_UI_LOCALE || settings.i18n.defaultLng || 'en'
-  if (!Object.hasOwn(settings.translatedLanguages, lang)) {
-    throw new Error('Unsupported upstream translation: ' + lang)
+  const defaultLocale = process.env.SYNTROFIC_TEX_UI_LOCALE || settings.i18n.defaultLng || 'en'
+  if (!Object.hasOwn(settings.translatedLanguages, defaultLocale)) {
+    throw new Error('Unsupported upstream translation: ' + defaultLocale)
   }
-  const resources = Object.fromEntries([...new Set(['en', lang])].map(code => [
+  const languages = Object.keys(settings.translatedLanguages)
+  const resources = Object.fromEntries(languages.map(code => [
     code,
     {
       translation: JSON.parse(readFileSync(path.join(webDirectory, 'locales', code + '.json'), 'utf8')),
@@ -55,7 +61,7 @@ async function main() {
   ]))
   const translations = i18next.createInstance()
   await translations.init({
-    lng: lang,
+    lng: defaultLocale,
     resources,
     fallbackLng: 'en',
     compatibilityJSON: 'v3',
@@ -66,7 +72,25 @@ async function main() {
       defaultVariables: { appName: settings.appName },
     },
   })
-  const translate = translations.getFixedT(lang)
+  for (const locale of languages) {
+    const output = locale === defaultLocale ? destination : path.join(destination, 'locales', locale)
+    renderLocalizedPages(locale, translations.getFixedT(locale), manifest, output)
+  }
+
+  const assets = path.join(destination, 'public')
+  cpSync(publicDirectory, assets, {
+    recursive: true,
+    filter: file => !file.endsWith('.map'),
+  })
+  const socketAssets = path.join(assets, 'socket.io')
+  mkdirSync(socketAssets, { recursive: true })
+  writeFileSync(
+    path.join(socketAssets, 'socket.io.js'),
+    readFileSync(fromWeb.resolve('socket.io-client/dist/socket.io.min.js'))
+  )
+}
+
+function renderLocalizedPages(lang, translate, manifest, output) {
 
   function asset(key) {
     const filename = manifest[key]
@@ -78,7 +102,17 @@ async function main() {
 
   let runtimeEmitted = false
   const locals = {
-    settings,
+    settings: {
+      ...settings,
+      i18n: {
+        ...settings.i18n,
+        persistLocale: true,
+        subdomainLang: Object.fromEntries(Object.keys(settings.translatedLanguages).map(code => [
+          code,
+          { lngCode: code, url: '/user/settings' },
+        ])),
+      },
+    },
     nav: settings.nav,
     currentLngCode: lang,
     currentUrl: '/project',
@@ -88,8 +122,8 @@ async function main() {
     title: 'your_projects',
     projectDashboardReact: true,
     showThinFooter: true,
-    initialTheme: 'system',
-    userSettings: { overallTheme: 'system' },
+    initialTheme: preferenceTheme,
+    userSettings: preferenceSettings,
     overallThemes: [
       { name: 'Dark', val: '' },
       { name: 'Light', val: 'light-' },
@@ -154,7 +188,11 @@ async function main() {
 
   function render(source, pageLocals, replacements, optionalCommonMarkers = false) {
     runtimeEmitted = false
-    let page = pug.renderFile(path.join(webDirectory, source), { ...locals, ...pageLocals })
+    const values = { ...locals, ...pageLocals }
+    if (!values.getLoggedInUserId()) values.settings = settings
+    let page = pug.renderFile(path.join(webDirectory, source), {
+      cache: true, ...values, currentUrlWithQueryParams: values.currentUrl,
+    })
     // Preserve the glob's consecutive braces without opening a Go template action.
     const glob = pugRuntime.escape(JSON.stringify(settings.fileIgnorePattern))
     page = page.replaceAll(glob, glob.replaceAll('{{', '\\u007b\\u007b'))
@@ -165,6 +203,7 @@ async function main() {
       [userId]: '{{ .User.ID }}',
       [pugRuntime.escape(JSON.stringify(sessionEmail))]: '{{ json .User.Email }}',
       [nonce]: '{{ .ScriptNonce }}',
+      [preferenceTheme]: '{{ .Preferences.InitialTheme }}',
       [pugRuntime.escape(JSON.stringify(pandocEnabled))]: '{{ if .PandocConversions }}true{{ else }}false{{ end }}',
     }
     for (const [marker, expression] of Object.entries({ ...common, ...replacements })) {
@@ -177,39 +216,35 @@ async function main() {
     return page
   }
 
-  const projectList = render('app/views/project/list-react.pug', {})
+  const guestLocals = {
+    getSessionUser: () => null,
+    getLoggedInUserId: () => null,
+    getUserEmail: () => '',
+    translate: (key, options) => key === 'log_in'
+      ? lang === 'zh-CN' || lang === 'zh' ? '登录或注册' : 'Sign in or Sign up'
+      : translate(key, options),
+  }
+
+  const projectList = render('app/views/project/list-react.pug', {
+    splitTestVariants: {
+      'import-docx': settings.splitTestOverrides['import-docx'],
+      'import-markdown': settings.splitTestOverrides['import-markdown'],
+    },
+  }, {
+    [preferenceSettings]: '{{ json .UserSettings }}',
+  })
   const controller = readFileSync(path.join(webDirectory, 'app/src/Features/Project/ProjectController.mjs'), 'utf8')
-  const editor = render('app/views/project/ide-react.pug', {
+  const editorSource = 'app/views/project/ide-react.pug'
+  const editorLocals = {
     title: projectName,
     currentUrl: '/project/' + projectId,
     fixedSizeDocument: true,
     metadata: { viewport: false },
     showThinFooter: true,
-    initialLoadingScreenTheme: 'system',
+    initialLoadingScreenTheme: preferenceTheme,
     project_id: projectId,
     projectName,
     user: { inactiveTutorials: [], toJSON: () => user },
-    userSettings: {
-      mode: 'none',
-      editorTheme: 'textmate',
-      editorLightTheme: 'textmate',
-      editorDarkTheme: 'overleaf_dark',
-      overallTheme: 'system',
-      fontSize: 12,
-      autoComplete: true,
-      autoPairDelimiters: true,
-      pdfViewer: 'pdfjs',
-      previewTabs: false,
-      fontFamily: 'lucida',
-      lineHeight: 'normal',
-      mathPreview: true,
-      breadcrumbs: false,
-      editorTabs: true,
-      nonBlinkingCursor: false,
-      referencesSearchMode: 'advanced',
-      darkModePdf: false,
-      floatingMenu: true,
-    },
     capabilities: ['SYNTROFIC_TOKEN_CAPABILITIES_PLACEHOLDER'],
     isTokenMember: restrictedTokenVariant,
     isRestrictedTokenMember: restrictedTokenVariant,
@@ -223,7 +258,7 @@ async function main() {
       'export-markdown': settings.splitTestOverrides['export-markdown'],
       'export-html': settings.splitTestOverrides['export-html'],
     },
-    learnedWords: [],
+    learnedWords,
     projectTags: [],
     showSymbolPalette: true,
     symbolPaletteAvailable: true,
@@ -240,55 +275,98 @@ async function main() {
     editorThemes: editorThemes(controller, 'THEME_LIST'),
     legacyEditorThemes: editorThemes(controller, 'LEGACY_THEME_LIST'),
     otMigrationStage: 0,
-  }, {
+  }
+  const editorReplacements = {
     [projectId]: '{{ .Project.ID }}',
     [projectName]: '{{ .Project.Name }}',
+    [preferenceSettings]: '{{ json .UserSettings }}',
+    [learnedWords]: '{{ json .LearnedWords }}',
     [compileSettings]: '{&quot;compileTimeout&quot;:{{ .Project.Features.CompileTimeout }}}',
     [sharingLinkVariant]: '{{ if .Project.SharingLinksEnabled }}enabled{{ else }}disabled{{ end }}',
     [`content="${restrictedTokenVariant}"`]: '{{ if .Project.RestrictedTokenMember }}content=""{{ end }}',
     [tokenCapabilities]: '[{{ if not .Project.RestrictedTokenMember }}&quot;chat&quot;{{ if .Project.SharingLinksEnabled }},{{ end }}{{ end }}' +
       '{{ if .Project.SharingLinksEnabled }}&quot;link-sharing&quot;{{ end }}]',
-  })
+  }
+  const editor = render(editorSource, editorLocals, editorReplacements)
+  const guestEditor = render(editorSource, { ...editorLocals, ...guestLocals, anonymous: true }, editorReplacements, true)
 
-  const invite = render('app/views/project/invite/show.pug', {
+  const inviteSource = 'app/views/project/invite/show.pug'
+  const inviteLocals = {
     title: 'Project Invite',
     showThinFooter: true,
     token: invitationToken,
     projectName,
     projectId,
-  }, {
+  }
+  const inviteReplacements = {
     [invitationToken]: '{{ .Token }}',
     [projectId]: '{{ .ProjectID }}',
     [projectName]: '{{ .ProjectName }}',
-  }, true)
+  }
+  const invite = render(inviteSource, inviteLocals, inviteReplacements, true)
+  const guestInvite = render(inviteSource, { ...inviteLocals, ...guestLocals, user: null }, inviteReplacements, true)
   const invalidInvite = render('app/views/project/invite/not-valid.pug', {
     title: 'Invalid Invite',
     showThinFooter: true,
   }, {}, true)
-  const tokenAccess = render('app/views/project/token/access-react.pug', {
+  const tokenSource = 'app/views/project/token/access-react.pug'
+  const tokenLocals = {
     title: 'Project Invite',
     showThinFooter: true,
     postUrl: tokenPostURL,
     splitTestVariants: { 'sharing-updates': 'enabled' },
-  }, { [tokenPostURL]: '{{ .PostURL }}' }, true)
+  }
+  const tokenReplacements = { [tokenPostURL]: '{{ .PostURL }}' }
+  const tokenAccess = render(tokenSource, tokenLocals, tokenReplacements, true)
+  const guestTokenAccess = render(tokenSource, { ...tokenLocals, ...guestLocals, user: null }, tokenReplacements, true)
 
-  mkdirSync(destination, { recursive: true })
-  const assets = path.join(destination, 'public')
-  cpSync(publicDirectory, assets, {
-    recursive: true,
-    filter: file => !file.endsWith('.map'),
-  })
-  const socketAssets = path.join(assets, 'socket.io')
-  mkdirSync(socketAssets, { recursive: true })
-  writeFileSync(
-    path.join(socketAssets, 'socket.io.js'),
-    readFileSync(fromWeb.resolve('socket.io-client/dist/socket.io.min.js'))
-  )
-  writeFileSync(path.join(destination, 'project-list.gohtml'), projectList)
-  writeFileSync(path.join(destination, 'editor.gohtml'), editor)
-  writeFileSync(path.join(destination, 'project-invite.gohtml'), invite)
-  writeFileSync(path.join(destination, 'project-invite-not-valid.gohtml'), invalidInvite)
-  writeFileSync(path.join(destination, 'token-access.gohtml'), tokenAccess)
+  const accountSettings = render('app/views/user/settings.pug', {
+    title: 'account_settings',
+    currentUrl: '/user/settings',
+    projectDashboardReact: false,
+    externalAuthenticationSystemUsed: () => true,
+    shouldAllowEditingDetails: false,
+    hasPassword: false,
+    oauthProviders: [],
+    thirdPartyIds: {},
+    labsExperiments: [],
+    personalAccessTokens: [],
+    memberOfSSOEnabledGroups: [],
+    capabilities: [],
+  }, {}, true)
+
+  const sessionLocals = {
+    title: 'your_sessions',
+    currentUrl: '/user/sessions',
+    projectDashboardReact: false,
+    currentSession: { ip_address: '—', session_created: currentSessionTime },
+    moment: value => ({ utc: () => ({ format: () => value }) }),
+  }
+  const noOtherSessions = render('app/views/user/sessions.pug', {
+    ...sessionLocals,
+    sessions: [],
+  }, { [currentSessionTime]: '{{ .CurrentSession }}' }, true)
+  const otherSessionRow = '<tr><td>—</td><td>' + otherSessionTime + ' UTC</td></tr>'
+  const sessions = render('app/views/user/sessions.pug', {
+    ...sessionLocals,
+    sessions: [{ ip_address: '—', session_created: otherSessionTime }],
+  }, {
+    [currentSessionTime]: '{{ .CurrentSession }}',
+    [otherSessionRow]: '{{ range .OtherSessions }}<tr><td>—</td><td>{{ . }} UTC</td></tr>{{ end }}',
+  }, true)
+
+  mkdirSync(output, { recursive: true })
+  writeFileSync(path.join(output, 'project-list.gohtml'), projectList)
+  writeFileSync(path.join(output, 'editor.gohtml'), editor)
+  writeFileSync(path.join(output, 'editor-guest.gohtml'), guestEditor)
+  writeFileSync(path.join(output, 'project-invite.gohtml'), invite)
+  writeFileSync(path.join(output, 'project-invite-guest.gohtml'), guestInvite)
+  writeFileSync(path.join(output, 'project-invite-not-valid.gohtml'), invalidInvite)
+  writeFileSync(path.join(output, 'token-access.gohtml'), tokenAccess)
+  writeFileSync(path.join(output, 'token-access-guest.gohtml'), guestTokenAccess)
+  writeFileSync(path.join(output, 'settings.gohtml'), accountSettings)
+  writeFileSync(path.join(output, 'sessions.gohtml'), sessions)
+  writeFileSync(path.join(output, 'sessions-empty.gohtml'), noOtherSessions)
 }
 
 main().catch(error => {

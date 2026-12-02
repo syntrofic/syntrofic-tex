@@ -7,6 +7,7 @@ destination=${SYNTROFIC_TEX_FRONTEND_BUILD_DIR:-$here/dist}
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/syntrofic-tex-frontend.XXXXXX")
 scratch=$(cd -- "$scratch" && pwd -P)
 trap 'rm -rf -- "$scratch"' EXIT
+cp -- "$here/webpack-project-list.cjs" "$here/render-project-list.cjs" "$scratch/"
 yarn=(npm exec --yes --package=@yarnpkg/cli-dist@4.18.0 -- yarn)
 export CYPRESS_INSTALL_BINARY=0
 export YARN_ENABLE_SCRIPTS=false
@@ -39,8 +40,8 @@ YARN_ENABLE_IMMUTABLE_INSTALLS=false "${yarn[@]}" workspaces focus @overleaf/web
 export OVERLEAF_CONFIG="$scratch/server-ce/config/settings.js"
 cd "$scratch/services/web"
 "${yarn[@]}" run extract-translations
-"${yarn[@]}" exec webpack --config "$here/webpack-project-list.cjs"
-"${yarn[@]}" node "$here/render-project-list.cjs" "$PWD" "$scratch/dist"
+"${yarn[@]}" exec webpack --config "$scratch/webpack-project-list.cjs"
+"${yarn[@]}" node "$scratch/render-project-list.cjs" "$PWD" "$scratch/dist"
 
 # Build the shared Go collaboration runtime beside the original browser assets.
 wasm_assets="$scratch/dist/public/static/syntrofic-tex"
