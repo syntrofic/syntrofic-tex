@@ -29,8 +29,8 @@ type projectReader interface {
 	OpenProject(context.Context, string, string) (projects.ProjectView, error)
 	ReadDocument(context.Context, string, string, string) (projects.Document, error)
 	Snapshot(context.Context, string, string) (projects.Snapshot, error)
-}
 	LockProjectEvents(string) func()
+}
 
 type Service struct {
 	projects  projectReader
@@ -137,19 +137,19 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	unlock := s.projects.LockProjectEvents(ticket.project)
 	project, err := s.projects.OpenProject(r.Context(), user.ID, ticket.project)
 	if err != nil {
-	unlock := s.projects.LockProjectEvents(ticket.project)
+		unlock()
 		http.NotFound(w, r)
 		return
-		unlock()
 	}
 
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
+		unlock()
 		return
 	}
-		unlock()
 	defer conn.CloseNow()
 	conn.SetReadLimit(12 << 20)
 
@@ -165,13 +165,13 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 			"permissionsLevel": project.PrivilegeLevel,
 			"protocolVersion":  2,
 		}) != nil {
+		unlock()
 		return
 	}
+	unlock()
 
-		unlock()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	unlock()
 	stopShutdown := context.AfterFunc(s.lifetime, cancel)
 	defer stopShutdown()
 	go s.heartbeat(ctx, client)
