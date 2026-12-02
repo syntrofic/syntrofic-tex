@@ -13,6 +13,11 @@ type siteMessage struct {
 
 // The upstream project list polls this route even on sites without messages.
 func registerMessages(mux *http.ServeMux, db *sql.DB, userID func(*http.Request) (string, bool)) {
+	mux.HandleFunc("POST /error/client", func(w http.ResponseWriter, r *http.Request) {
+		// Client diagnostics can contain source and file names. The local
+		// service acknowledges the upstream report without retaining its body.
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("PUT /editingSession/{projectID}", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 	})

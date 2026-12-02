@@ -12,6 +12,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/realtime"
@@ -47,11 +48,23 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+	documents := collaboration.NewStore(db)
+	liveEditor := realtime.New(ctx, projectService, documents, identity)
+	mailConfig := projects.InvitationMailConfig{
+		SiteURL:  os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"),
+		Address:  os.Getenv("SYNTROFIC_TEX_SMTP_ADDRESS"),
+		Username: os.Getenv("SYNTROFIC_TEX_SMTP_USERNAME"),
+		Password: os.Getenv("SYNTROFIC_TEX_SMTP_PASSWORD"),
+		From:     os.Getenv("SYNTROFIC_TEX_SMTP_FROM"),
+	}
+	if err := projectService.ConfigureSharing(os.Getenv("SYNTROFIC_TEX_SHARING_KEY"), mailConfig, liveEditor.PublishMembership); err != nil {
+		return nil, fmt.Errorf("configure project sharing: %w", err)
+	}
 	projectService.Register(router, userID)
 	registerMessages(router, db, userID)
-	documents := collaboration.NewStore(db)
 	collaboration.Register(router, documents, projectService, userID)
-	realtime.New(ctx, projectService, documents, identity).Register(router)
+	liveEditor.Register(router)
+	history.New(db, projectService, liveEditor.PublishProjectEvent).Register(router)
 	compilations, err := compilejobs.New(db, projectService)
 	if err != nil {
 		return nil, fmt.Errorf("configure compile service: %w", err)
@@ -72,6 +85,9 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 		pages.Register(router)
 		if err := pages.RegisterEditor(router, projectService.OpenProject); err != nil {
 			return nil, fmt.Errorf("configure upstream editor: %w", err)
+		}
+		if err := pages.RegisterInvitations(router, projectService); err != nil {
+			return nil, fmt.Errorf("configure upstream invitation pages: %w", err)
 		}
 	}
 

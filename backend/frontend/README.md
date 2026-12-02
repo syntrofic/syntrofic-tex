@@ -1,10 +1,10 @@
 # 原版前端本地构建
 
-项目列表和编辑器沿用 Ayakaleaf Pro 的 `project/list-react.pug`、`project/ide-react.pug`、React 入口和生产 Webpack 配置。构建把页面模板、静态资源和上游锁定的 Socket.IO 客户端写入 `backend/frontend/dist`。Go 使用会话数据渲染用户、CSRF 和脚本 nonce。项目列表通过 `POST /api/project` 读取项目，编辑器通过 Go 路由鉴权后获取项目信息，再通过原版的 Socket.IO 协议读取文件内容。
+项目列表、编辑器和邀请页沿用 Ayakaleaf Pro 的 Pug 模板、React 入口和生产 Webpack 配置。构建把页面模板、静态资源、Socket.IO 客户端和 Go/Wasm 协作模块写入 `backend/frontend/dist`。Go 使用会话数据渲染用户、CSRF 和脚本 nonce。项目列表通过 `POST /api/project` 读取项目。编辑器在原有界面中通过 Go/Wasm 合并正文，并通过已认证的 Socket.IO 连接同步。
 
 ## 构建与运行
 
-在仓库根目录运行以下命令。使用独立安装的 Node.js 24 和 npm。当前上游版本的构建基线是 Node.js 24.18.1。
+在仓库根目录运行以下命令。Go 用于构建 Wasm，独立安装的 Node.js 24 和 npm 用于上游静态资源。当前上游版本的构建基线是 Node.js 24.18.1。
 
 ```sh
 ./backend/frontend/build.sh
@@ -33,4 +33,4 @@ SYNTROFIC_TEX_CHROME='/Applications/Google Chrome.app/Contents/MacOS/Google Chro
   go test -run 'TestBuilt(ProjectList|Editor)InBrowser' -v ./internal/webpages
 ```
 
-浏览器用例使用本地测试会话和项目数据，验证原版项目列表挂载、项目链接、样式加载和请求携带 CSRF。编辑器用例使用测试用 Socket.IO 和历史接口，验证进入有权限的项目后，原版编辑器能打开文件并在 CodeMirror 中显示源文件。产品集成用例将实际 Go 会话传入同一个浏览器脚本，从本地产品读取文件，也可在 CodeMirror 输入文本后检查下载接口已返回变更。
+浏览器用例验证原版项目列表挂载、项目链接、样式加载和请求携带 CSRF。编辑器用例先使用测试 Socket.IO 验证 CodeMirror 打开文件。产品集成用例使用实际 Go 会话、PostgreSQL 和两个标签页，验证并发、撤销重做、断线和页面重载后原版界面与服务器保存结果一致。
