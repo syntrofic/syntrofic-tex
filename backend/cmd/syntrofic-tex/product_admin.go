@@ -23,8 +23,13 @@ func newAdmin(db *sql.DB, projectService *projects.Service, ai *workbench.Servic
 	if strings.TrimSpace(ids) == "" {
 		return nil, nil
 	}
+	profiles := projectService.CompileProfiles().Options()
+	images := make([]admin.ImageName, 0, len(profiles))
+	for _, profile := range profiles {
+		images = append(images, admin.ImageName{ImageName: profile.Name, ImageDesc: profile.Description})
+	}
 	return admin.New(db, admin.Config{
-		IDs: ids, Projects: projectService, Workbench: ai, Gallery: gallery, History: projectHistory,
+		IDs: ids, Projects: projectService, Workbench: ai, Gallery: gallery, History: projectHistory, ImageNames: images,
 	})
 }
 
