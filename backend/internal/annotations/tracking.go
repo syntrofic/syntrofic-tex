@@ -105,22 +105,27 @@ func (s *Service) resolveChanges(reject bool) handler {
 		// ResolveChanges checks the role again under the document's write lock.
 		// Release the read transaction so the write can reuse its connection.
 		_ = authTx.Rollback()
-		document := r.PathValue("documentID")
-		result, err := s.documents.ResolveChanges(r.Context(), collaboration.Name(caller.project, document),
-			caller.user, input.IDs, reject)
-		if errors.Is(err, persist.ErrUnknownDocument) {
-			return projects.ErrNotFound
-		}
-		if err != nil {
+		if err := s.applyTrackedChanges(r.Context(), caller, r.PathValue("documentID"), input.IDs, reject); err != nil {
 			return err
 		}
-		if result.TrackedChanged && s.publishChanges != nil {
-			s.publishChanges(r.Context(), caller.project, document, caller.user, result)
-		}
-		s.emit(r.Context(), caller.project, "accept-changes", document, input.IDs)
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	}
+}
+
+func (s *Service) applyTrackedChanges(ctx context.Context, caller access, document string, ids []string, reject bool) error {
+	result, err := s.documents.ResolveChanges(ctx, collaboration.Name(caller.project, document), caller.user, ids, reject)
+	if errors.Is(err, persist.ErrUnknownDocument) {
+		return projects.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if result.TrackedChanged && s.publishChanges != nil {
+		s.publishChanges(ctx, caller.project, document, caller.user, result)
+	}
+	s.emit(ctx, caller.project, "accept-changes", document, ids)
+	return nil
 }
 
 func readTrackedDocuments(ctx context.Context, tx *sql.Tx, project string, documents map[string]struct{}) error {

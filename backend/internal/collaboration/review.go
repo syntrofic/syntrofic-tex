@@ -13,6 +13,7 @@ import (
 	"github.com/Deln0r/ygo"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/reviewhistory"
 )
 
@@ -31,6 +32,14 @@ func (store *Store) ResolveChanges(ctx context.Context, name, actor string, ids 
 	err = store.write(ctx, name, func(tx *sql.Tx, key documentKey) error {
 		if err := lockEditor(ctx, tx, key, actor); err != nil {
 			return err
+		}
+		var restricted bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members
+			WHERE project_id=$1 AND user_id=$2)`, key.project, actor).Scan(&restricted); err != nil {
+			return err
+		}
+		if restricted {
+			return projects.ErrForbidden
 		}
 		if err := tx.QueryRowContext(ctx, `
 			SELECT version, body FROM syntrofic_tex.project_entries

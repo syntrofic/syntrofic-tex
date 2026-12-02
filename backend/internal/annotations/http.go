@@ -134,12 +134,15 @@ func readMessage(w http.ResponseWriter, r *http.Request) (commentInput, error) {
 	var result commentInput
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*maxMessageBytes))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&result); err != nil || decoder.Decode(new(any)) != io.EOF ||
-		len(result.Content) > maxMessageBytes || strings.TrimSpace(result.Content) == "" || strings.ContainsRune(result.Content, 0) ||
+	if err := decoder.Decode(&result); err != nil || decoder.Decode(new(any)) != io.EOF || !validMessage(result.Content) ||
 		(result.Document != "" && !objectID.MatchString(result.Document)) || (result.Document != "") != (result.Anchor != nil) {
 		return result, projects.ErrInvalid
 	}
 	return result, nil
+}
+
+func validMessage(content string) bool {
+	return len(content) <= maxMessageBytes && strings.TrimSpace(content) != "" && !strings.ContainsRune(content, 0)
 }
 
 func (s *Service) emit(ctx context.Context, project, event string, data ...any) {
@@ -153,8 +156,14 @@ func (s *Service) addMessage(w http.ResponseWriter, r *http.Request, tx *sql.Tx,
 	if err != nil {
 		return err
 	}
-	ctx := r.Context()
-	id := r.PathValue("threadID")
+	if err := s.writeMessage(r.Context(), tx, caller, r.PathValue("threadID"), input); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Service) writeMessage(ctx context.Context, tx *sql.Tx, caller access, id string, input commentInput) error {
 	document, _, err := findThread(ctx, tx, caller.project, id)
 	if errors.Is(err, projects.ErrNotFound) {
 		if input.Anchor == nil {
@@ -171,7 +180,6 @@ func (s *Service) addMessage(w http.ResponseWriter, r *http.Request, tx *sql.Tx,
 		if document != input.Document {
 			return projects.ErrConflict
 		}
-		w.WriteHeader(http.StatusNoContent)
 		return nil
 	}
 	person, err := loadUser(ctx, tx, caller.user)
@@ -199,7 +207,6 @@ func (s *Service) addMessage(w http.ResponseWriter, r *http.Request, tx *sql.Tx,
 	if input.Anchor != nil {
 		s.emit(ctx, caller.project, "syntrofic-comment-anchor", document, id, input.Anchor)
 	}
-	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
@@ -234,84 +241,97 @@ func (s *Service) editMessage(w http.ResponseWriter, r *http.Request, tx *sql.Tx
 	if err != nil || input.Anchor != nil {
 		return projects.ErrInvalid
 	}
-	ctx := r.Context()
-	thread, id := r.PathValue("threadID"), r.PathValue("messageID")
+	if err := s.updateMessage(r.Context(), tx, caller, r.PathValue("threadID"), r.PathValue("messageID"), input.Content); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Service) updateMessage(ctx context.Context, tx *sql.Tx, caller access, thread, id, content string) error {
 	if _, _, err := findThread(ctx, tx, caller.project, thread); err != nil {
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE syntrofic_tex.review_messages SET content = $5, edited_at = CURRENT_TIMESTAMP
-		 WHERE (project_id,thread_id,id,author_id) = ($1,$2,$3,$4)`, caller.project, thread, id, caller.user, input.Content)
+		 WHERE (project_id,thread_id,id,author_id) = ($1,$2,$3,$4)`, caller.project, thread, id, caller.user, content)
 	if err := affected(result, err); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.emit(ctx, caller.project, "edit-message", thread, id, input.Content)
-	w.WriteHeader(http.StatusNoContent)
+	s.emit(ctx, caller.project, "edit-message", thread, id, content)
 	return nil
 }
 
 func (s *Service) deleteMessage(own bool) handler {
 	return func(w http.ResponseWriter, r *http.Request, tx *sql.Tx, caller access) error {
-		ctx := r.Context()
-		thread, id := r.PathValue("threadID"), r.PathValue("messageID")
-		if _, _, err := findThread(ctx, tx, caller.project, thread); err != nil {
+		if err := s.removeMessage(r.Context(), tx, caller, r.PathValue("threadID"), r.PathValue("messageID"), own); err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `
-			DELETE FROM syntrofic_tex.review_messages
-			 WHERE (project_id,thread_id,id) = ($1,$2,$3) AND (author_id = $4 OR $5)`,
-			caller.project, thread, id, caller.user, !own && caller.role != "review")
-		if err := affected(result, err); err != nil {
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		s.emit(ctx, caller.project, "delete-message", thread, id)
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	}
 }
 
+func (s *Service) removeMessage(ctx context.Context, tx *sql.Tx, caller access, thread, id string, own bool) error {
+	if _, _, err := findThread(ctx, tx, caller.project, thread); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.review_messages
+		WHERE (project_id,thread_id,id) = ($1,$2,$3) AND (author_id = $4 OR $5)`,
+		caller.project, thread, id, caller.user, !own && caller.role != "review")
+	if err := affected(result, err); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.emit(ctx, caller.project, "delete-message", thread, id)
+	return nil
+}
+
 func (s *Service) setResolved(resolved bool) handler {
 	return func(w http.ResponseWriter, r *http.Request, tx *sql.Tx, caller access) error {
-		ctx := r.Context()
-		id := r.PathValue("threadID")
-		if err := requireThreadAction(ctx, tx, caller, r.PathValue("documentID"), id); err != nil {
+		if err := s.resolveThread(r.Context(), tx, caller, r.PathValue("documentID"), r.PathValue("threadID"), resolved); err != nil {
 			return err
-		}
-		var resolver *string
-		if resolved {
-			resolver = &caller.user
-		}
-		result, err := tx.ExecContext(ctx, `
-			UPDATE syntrofic_tex.review_threads
-			   SET resolved_at = CASE WHEN $3::text IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END, resolver_id = $3
-			 WHERE (project_id, id) = ($1, $2)`, caller.project, id, resolver)
-		if err := affected(result, err); err != nil {
-			return err
-		}
-		person, err := loadUser(ctx, tx, caller.user)
-		if err != nil {
-			return err
-		}
-		if err := reviewhistory.RecordRevision(ctx, tx, caller.project, caller.user); err != nil {
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		if resolved {
-			s.emit(ctx, caller.project, "resolve-thread", id, person)
-		} else {
-			s.emit(ctx, caller.project, "reopen-thread", id)
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	}
+}
+
+func (s *Service) resolveThread(ctx context.Context, tx *sql.Tx, caller access, document, id string, resolved bool) error {
+	if err := requireThreadAction(ctx, tx, caller, document, id); err != nil {
+		return err
+	}
+	var resolver *string
+	if resolved {
+		resolver = &caller.user
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE syntrofic_tex.review_threads
+		SET resolved_at = CASE WHEN $3::text IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END, resolver_id = $3
+		WHERE (project_id, id) = ($1, $2)`, caller.project, id, resolver)
+	if err := affected(result, err); err != nil {
+		return err
+	}
+	person, err := loadUser(ctx, tx, caller.user)
+	if err != nil {
+		return err
+	}
+	if err := reviewhistory.RecordRevision(ctx, tx, caller.project, caller.user); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if resolved {
+		s.emit(ctx, caller.project, "resolve-thread", id, person)
+	} else {
+		s.emit(ctx, caller.project, "reopen-thread", id)
+	}
+	return nil
 }
 
 func requireThreadAction(ctx context.Context, tx *sql.Tx, caller access, document, id string) error {
@@ -329,8 +349,14 @@ func requireThreadAction(ctx context.Context, tx *sql.Tx, caller access, documen
 }
 
 func (s *Service) deleteThread(w http.ResponseWriter, r *http.Request, tx *sql.Tx, caller access) error {
-	ctx := r.Context()
-	id, document := r.PathValue("threadID"), r.PathValue("documentID")
+	if err := s.removeThread(r.Context(), tx, caller, r.PathValue("documentID"), r.PathValue("threadID")); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Service) removeThread(ctx context.Context, tx *sql.Tx, caller access, document, id string) error {
 	if err := requireThreadAction(ctx, tx, caller, document, id); err != nil {
 		return err
 	}
@@ -346,7 +372,6 @@ func (s *Service) deleteThread(w http.ResponseWriter, r *http.Request, tx *sql.T
 	}
 	s.emit(ctx, caller.project, "delete-thread", id)
 	s.emit(ctx, caller.project, "syntrofic-comment-anchor", document, id, nil)
-	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
@@ -365,28 +390,35 @@ func affected(result sql.Result, err error) error {
 }
 
 func (s *Service) ranges(w http.ResponseWriter, r *http.Request, tx *sql.Tx, caller access) error {
-	ctx := r.Context()
-	annotations, err := readAnnotations(ctx, tx, caller.project, "")
+	result, err := readDocumentRanges(r.Context(), tx, caller.project)
 	if err != nil {
 		return err
+	}
+	encode(w, result)
+	return nil
+}
+
+func readDocumentRanges(ctx context.Context, tx *sql.Tx, project string) ([]documentRanges, error) {
+	annotations, err := readAnnotations(ctx, tx, project, "")
+	if err != nil {
+		return nil, err
 	}
 	documents := map[string]struct{}{}
 	for _, annotation := range annotations {
 		documents[annotation.Document] = struct{}{}
 	}
-	if err := readTrackedDocuments(ctx, tx, caller.project, documents); err != nil {
-		return err
+	if err := readTrackedDocuments(ctx, tx, project, documents); err != nil {
+		return nil, err
 	}
 	result := make([]documentRanges, 0, len(documents))
 	for _, document := range slices.Sorted(maps.Keys(documents)) {
-		ranges, err := resolveRanges(ctx, tx, caller.project, document, nil)
+		ranges, err := resolveRanges(ctx, tx, project, document, nil)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		result = append(result, documentRanges{ID: document, Ranges: ranges})
 	}
-	encode(w, result)
-	return nil
+	return result, nil
 }
 
 func (s *Service) threads(w http.ResponseWriter, r *http.Request, tx *sql.Tx, caller access) error {

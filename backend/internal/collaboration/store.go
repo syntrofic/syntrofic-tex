@@ -62,26 +62,39 @@ func NewStore(db *sql.DB) *Store {
 // with the same item identifiers.
 func (store *Store) Seed(ctx context.Context, name string) error {
 	return store.write(ctx, name, func(tx *sql.Tx, key documentKey) error {
-		exists, err := documentExists(ctx, tx, key)
-		if err != nil || exists {
-			return err
-		}
-		var content string
-		if err := tx.QueryRowContext(ctx, `
-			SELECT body FROM syntrofic_tex.project_entries
-			WHERE project_id = $1 AND id = $2`, key.project, key.document).Scan(&content); err != nil {
-			return err
-		}
-		doc := ygo.NewDoc()
-		text := ygo.NewText(doc, "latex")
-		change := doc.WriteTxn()
-		err = text.Insert(change, 0, content)
-		change.Commit()
-		if err != nil {
-			return err
-		}
-		return insertUpdate(ctx, tx, key, ygo.EncodeStateAsUpdate(doc))
+		return seedDocument(ctx, tx, key)
 	})
+}
+
+// SeedInTx initializes a document for a caller that has already locked and
+// authorized the containing project in the same transaction.
+func (store *Store) SeedInTx(ctx context.Context, tx *sql.Tx, name string) error {
+	key, err := parseName(name)
+	if err != nil {
+		return err
+	}
+	return seedDocument(ctx, tx, key)
+}
+
+func seedDocument(ctx context.Context, tx *sql.Tx, key documentKey) error {
+	exists, err := documentExists(ctx, tx, key)
+	if err != nil || exists {
+		return err
+	}
+	var content string
+	if err := tx.QueryRowContext(ctx, `SELECT body FROM syntrofic_tex.project_entries
+		WHERE project_id = $1 AND id = $2 AND kind='doc'`, key.project, key.document).Scan(&content); err != nil {
+		return err
+	}
+	doc := ygo.NewDoc()
+	text := ygo.NewText(doc, "latex")
+	change := doc.WriteTxn()
+	err = text.Insert(change, 0, content)
+	change.Commit()
+	if err != nil {
+		return err
+	}
+	return insertUpdate(ctx, tx, key, ygo.EncodeStateAsUpdate(doc))
 }
 
 var errCannotEdit = errors.New("user cannot edit document")
