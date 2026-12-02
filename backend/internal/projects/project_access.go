@@ -223,6 +223,9 @@ func changeMemberRole(ctx context.Context, tx *sql.Tx, projectID, member, role s
 	if _, err := tx.ExecContext(ctx, `UPDATE syntrofic_tex.project_members SET role=$3 WHERE project_id=$1 AND user_id=$2`, projectID, member, role); err != nil {
 		return err
 	}
+	if _, err := makeLegacyMemberDirect(ctx, tx, projectID, member); err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.project_access_requests WHERE project_id=$1 AND user_id=$2
 		AND (role=$3 OR $3='readAndWrite')`, projectID, member, role)
 	return err
@@ -273,7 +276,9 @@ func (s *Service) transferOwnership(ctx context.Context, owner, projectID, membe
 	err := s.modify(ctx, owner, projectID, ownerRole, func(tx *sql.Tx) error {
 		var collaborator string
 		err := tx.QueryRowContext(ctx, `SELECT user_id FROM syntrofic_tex.project_members
-			WHERE project_id=$1 AND user_id=$2 AND role<>'owner' FOR UPDATE`, projectID, member).Scan(&collaborator)
+			WHERE project_id=$1 AND user_id=$2 AND role<>'owner'
+			AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members WHERE project_id=$1 AND user_id=$2)
+			FOR UPDATE`, projectID, member).Scan(&collaborator)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrForbidden
 		}

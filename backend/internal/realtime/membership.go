@@ -34,7 +34,7 @@ func (s *Service) PublishMembership(projectID string, change projects.Membership
 				continue
 			}
 			_, err := s.projects.OpenProject(ctx, client.user.ID, projectID)
-			if client.user.ID == change.RevokedUser && errors.Is(err, projects.ErrForbidden) {
+			if (client.user.ID == change.RevokedUser || change.PublicAccess == "private") && errors.Is(err, projects.ErrForbidden) {
 				_ = sendEvent(ctx, client.socket, "project:access:revoked")
 				_ = client.socket.Close(websocket.StatusPolicyViolation, "project access ended")
 				continue
@@ -46,7 +46,12 @@ func (s *Service) PublishMembership(projectID string, change projects.Membership
 				_ = sendEvent(ctx, client.socket, "reconnectGracefully")
 				continue
 			}
-			_ = sendEvent(ctx, client.socket, "project:membership:changed", change)
+			if change.PublicAccess != "" {
+				_ = sendEvent(ctx, client.socket, "project:publicAccessLevel:changed", map[string]string{"newAccessLevel": change.PublicAccess})
+			}
+			if !client.restricted && (change.Members || change.Invites || change.AccessRequests) {
+				_ = sendEvent(ctx, client.socket, "project:membership:changed", change)
+			}
 		}
 	}()
 }

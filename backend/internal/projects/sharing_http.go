@@ -21,6 +21,10 @@ func (s *Service) registerSharing(handle func(string, endpoint)) {
 	handle("POST /project/{projectID}/invite/token/{token}/accept", s.acceptInviteHTTP(false))
 	handle("GET /project/{projectID}/sharing-link", s.sharingLinkHTTP)
 	handle("POST /project/{projectID}/sharing-link", s.setSharingLinkHTTP)
+	handle("GET /project/{projectID}/tokens", s.legacyTokensHTTP)
+	handle("POST /project/{projectID}/settings/admin", s.setLegacySharingHTTP)
+	handle("POST /read/{legacyToken}/grant", s.grantLegacyHTTP(true))
+	handle("POST /{legacyToken}/grant", s.grantLegacyHTTP(false))
 	handle("POST /project/{projectID}/share/validate", s.validateLinkHTTP)
 	handle("POST /project/{projectID}/share", s.acceptInviteHTTP(true))
 	handle("POST /project/{projectID}/request-access", s.requestAccessHTTP)
@@ -33,6 +37,14 @@ func (s *Service) membersHTTP(w http.ResponseWriter, r *http.Request, userID str
 	projectID := r.PathValue("projectID")
 	var members []EditorUser
 	err := s.sharingView(r.Context(), userID, projectID, false, func(tx *sql.Tx) error {
+		var restricted bool
+		if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members
+			WHERE project_id=$1 AND user_id=$2)`, projectID, userID).Scan(&restricted); err != nil {
+			return err
+		}
+		if restricted {
+			return ErrForbidden
+		}
 		var err error
 		members, err = readMembers(r.Context(), tx, projectID)
 		return err
@@ -205,6 +217,41 @@ func (s *Service) validateLinkHTTP(w http.ResponseWriter, r *http.Request, userI
 	return writeJSON(w, validation)
 }
 
+func (s *Service) legacyTokensHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
+	tokens, err := s.legacyTokens(r.Context(), userID, r.PathValue("projectID"))
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, tokens)
+}
+
+func (s *Service) setLegacySharingHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
+	var input struct {
+		PublicAccessLevel string `json:"publicAccessLevel"`
+	}
+	if err := readJSON(w, r, &input); err != nil {
+		return err
+	}
+	return noContent(w, s.setLegacySharing(r.Context(), userID, r.PathValue("projectID"), input.PublicAccessLevel))
+}
+
+func (s *Service) grantLegacyHTTP(readOnly bool) endpoint {
+	return func(w http.ResponseWriter, r *http.Request, userID string) error {
+		var input struct {
+			Confirmed       bool   `json:"confirmedByUser"`
+			TokenHashPrefix string `json:"tokenHashPrefix"`
+		}
+		if err := readJSON(w, r, &input); err != nil {
+			return err
+		}
+		result, err := s.grantLegacy(r.Context(), userID, r.PathValue("legacyToken"), readOnly, input.Confirmed)
+		if err != nil {
+			return err
+		}
+		return writeJSON(w, result)
+	}
+}
+
 func (s *Service) requestAccessHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
 	var input privilegeInput
 	if err := readJSON(w, r, &input); err != nil {
@@ -260,7 +307,9 @@ func (s *Service) contactsHTTP(w http.ResponseWriter, r *http.Request, userID st
 		FROM syntrofic_tex.project_members own
 		JOIN syntrofic_tex.project_members other ON other.project_id=own.project_id AND other.user_id<>$1
 		JOIN syntrofic_tex.users u ON u.id=other.user_id
-		WHERE own.user_id=$1 AND u.email<>'' ORDER BY u.email,u.id LIMIT 100`, userID)
+		WHERE own.user_id=$1 AND u.email<>''
+		AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE l.project_id=own.project_id AND l.user_id IN (own.user_id,other.user_id))
+		ORDER BY u.email,u.id LIMIT 100`, userID)
 	if err != nil {
 		return err
 	}

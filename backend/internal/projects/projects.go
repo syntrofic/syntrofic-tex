@@ -84,6 +84,7 @@ type CreatedProject struct {
 type projectRecord struct {
 	id, name, rootDocID, mainBibliographyDocID, compiler, imageName, spellCheckLanguage, referenceFormat, role string
 	png2pdf                                                                                                    bool
+	legacyLinkEnabled, legacyMember                                                                            bool
 	revision                                                                                                   int64
 	owner                                                                                                      UserRef
 }
@@ -137,6 +138,7 @@ type ProjectView struct {
 	EditAccessRequests          []AccessRequest `json:"editAccessRequests,omitempty"`
 	MyAccessRequest             *RequestView    `json:"myAccessRequest"`
 	SharingLinksEnabled         bool            `json:"-"`
+	RestrictedTokenMember       bool            `json:"-"`
 	Features                    ProjectFeatures `json:"features"`
 	DropboxEnabled              bool            `json:"dropboxEnabled"`
 	DeletedByExternalDataSource bool            `json:"deletedByExternalDataSource"`
@@ -313,13 +315,17 @@ func readRecord(ctx context.Context, tx *sql.Tx, userID, projectID string) (proj
 	err := tx.QueryRowContext(ctx, `
 		SELECT p.id, p.name, coalesce(p.root_doc_id, ''), coalesce(p.main_bibliography_doc_id, ''),
 		       p.compiler, p.image_name, p.spell_check_language, p.reference_format, p.png2pdf, p.revision,
-		       coalesce(m.role, ''), u.id, u.email, u.first_name, u.last_name
+		       coalesce(m.role, ''), u.id, u.email, u.first_name, u.last_name,
+		       coalesce(l.enabled,false), lm.user_id IS NOT NULL
 		  FROM syntrofic_tex.projects p
 		  LEFT JOIN syntrofic_tex.project_members m ON m.project_id = p.id AND m.user_id = $2
+		  LEFT JOIN syntrofic_tex.project_legacy_links l ON l.project_id=p.id
+		  LEFT JOIN syntrofic_tex.project_legacy_members lm ON lm.project_id=p.id AND lm.user_id=$2
 		  JOIN syntrofic_tex.users u ON u.id = p.owner_id
 		 WHERE p.id = $1`, projectID, userID).Scan(
 		&p.id, &p.name, &p.rootDocID, &p.mainBibliographyDocID, &p.compiler, &p.imageName, &p.spellCheckLanguage,
 		&p.referenceFormat, &p.png2pdf, &p.revision, &p.role, &p.owner.ID, &p.owner.Email, &p.owner.FirstName, &p.owner.LastName,
+		&p.legacyLinkEnabled, &p.legacyMember,
 	)
 	if err != nil {
 		return projectRecord{}, notFound(err)
@@ -433,9 +439,15 @@ func (s *Service) OpenProject(ctx context.Context, userID, projectID string) (Pr
 	if err != nil {
 		return ProjectView{}, err
 	}
-	members, err := readMembers(ctx, tx, projectID)
-	if err != nil {
-		return ProjectView{}, err
+	owner := p.owner.editorUser("owner")
+	members := []EditorUser{}
+	if p.legacyMember {
+		owner = EditorUser{ID: owner.ID}
+	} else {
+		members, err = readMembers(ctx, tx, projectID)
+		if err != nil {
+			return ProjectView{}, err
+		}
 	}
 	invites := []ProjectInvite{}
 	var accessRequests []AccessRequest
@@ -451,14 +463,19 @@ func (s *Service) OpenProject(ctx context.Context, userID, projectID string) (Pr
 	if err != nil {
 		return ProjectView{}, err
 	}
+	access := "private"
+	if p.legacyLinkEnabled {
+		access = "tokenBased"
+	}
 	return ProjectView{
 		ID: p.id, Name: p.name, RootDocID: stringPointer(p.rootDocID),
 		MainBibliographyDocID: stringPointer(p.mainBibliographyDocID), RootFolder: []Folder{folder},
-		PublicAccessLevel: "private", Compiler: p.compiler, ImageName: imageBaseName(p.imageName),
+		PublicAccessLevel: access, Compiler: p.compiler, ImageName: imageBaseName(p.imageName),
 		SpellCheckLanguage: p.spellCheckLanguage, ReferenceFormat: p.referenceFormat, Png2PDF: p.png2pdf,
-		Owner: p.owner.editorUser("owner"), Members: members, Invites: invites, PrivilegeLevel: p.role,
+		Owner: owner, Members: members, Invites: invites, PrivilegeLevel: p.role,
 		EditAccessRequests: accessRequests, MyAccessRequest: myRequest, SharingLinksEnabled: s.sharing.linkKey != nil,
-		Features: ProjectFeatures{Collaborators: -1, CompileTimeout: 60, CompileGroup: "standard"},
+		RestrictedTokenMember: p.legacyMember,
+		Features:              ProjectFeatures{Collaborators: -1, CompileTimeout: 60, CompileGroup: "standard"},
 	}, tx.Commit()
 }
 
@@ -468,6 +485,7 @@ func readMembers(ctx context.Context, tx *sql.Tx, projectID string) ([]EditorUse
 		  FROM syntrofic_tex.project_members m
 		  JOIN syntrofic_tex.users u ON u.id = m.user_id
 		 WHERE m.project_id = $1 AND m.role <> 'owner'
+		   AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE l.project_id=m.project_id AND l.user_id=m.user_id)
 		 ORDER BY u.id`, projectID)
 	if err != nil {
 		return nil, err

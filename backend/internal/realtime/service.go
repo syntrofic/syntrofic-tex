@@ -66,6 +66,7 @@ type peer struct {
 	room        *room
 	request     *http.Request
 	wasmDocs    map[string]bool
+	restricted  bool
 }
 
 func New(ctx context.Context, projects projectReader, documents *collaboration.Store, identity *auth.Service) *Service {
@@ -150,7 +151,7 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(12 << 20)
 
 	client := &peer{id: session, project: ticket.project, user: user, socket: conn, request: r,
-		wasmDocs: make(map[string]bool)}
+		wasmDocs: make(map[string]bool), restricted: project.RestrictedTokenMember}
 	s.join(client)
 	defer s.leave(client)
 
@@ -230,8 +231,14 @@ func (s *Service) handle(ctx context.Context, client *peer, event wireEvent) []a
 	case "applyWasmUpdate":
 		return s.applyWasm(ctx, client, event.Args)
 	case "clientTracking.getConnectedUsers":
+		if client.restricted {
+			return []any{nil, []any{}}
+		}
 		return []any{nil, s.users(client.project)}
 	case "clientTracking.updatePosition":
+		if client.restricted {
+			return nil
+		}
 		var position cursor
 		if len(event.Args) != 1 || json.Unmarshal(event.Args[0], &position) != nil || position.Row < 0 || position.Column < 0 {
 			return editorError("invalid position")
@@ -299,13 +306,14 @@ func (s *Service) applyText(ctx context.Context, client *peer, args []json.RawMe
 		if _, err := s.projects.ReadDocument(ctx, other.user.ID, other.project, document); err != nil {
 			continue
 		}
+		author := other.visibleAuthor(client.user.ID)
 		if s.isWasmPeer(other, document) {
-			s.sendWasmUpdate(ctx, other, document, *update.Version+1, delta, client.user.ID)
+			s.sendWasmUpdate(ctx, other, document, *update.Version+1, delta, author)
 			continue
 		}
 		_ = sendEvent(ctx, other.socket, "otUpdateApplied", map[string]any{
 			"v": *update.Version, "doc": document, "op": update.Operations,
-			"meta": map[string]string{"source": client.id, "user_id": client.user.ID},
+			"meta": map[string]string{"source": client.id, "user_id": author},
 		})
 	}
 	return nil
@@ -330,7 +338,9 @@ func (s *Service) leave(client *peer) {
 	others := s.audience(client)
 	s.mu.Unlock()
 	for _, other := range others {
-		_ = sendEvent(context.Background(), other.socket, "clientTracking.clientDisconnected", client.id)
+		if !client.restricted && !other.restricted {
+			_ = sendEvent(context.Background(), other.socket, "clientTracking.clientDisconnected", client.id)
+		}
 	}
 }
 
@@ -349,6 +359,9 @@ func (s *Service) users(project string) []map[string]any {
 	defer s.mu.Unlock()
 	online := make([]map[string]any, 0, len(s.rooms[project].peers))
 	for _, person := range s.rooms[project].peers {
+		if person.restricted {
+			continue
+		}
 		online = append(online, map[string]any{
 			"client_id":  person.id,
 			"user_id":    person.user.ID,
@@ -372,8 +385,17 @@ func (s *Service) setPosition(ctx context.Context, client *peer, position cursor
 		"doc_id": position.DocumentID, "row": position.Row, "column": position.Column,
 	}
 	for _, other := range others {
-		_ = sendEvent(ctx, other.socket, "clientTracking.clientUpdated", entry)
+		if !other.restricted {
+			_ = sendEvent(ctx, other.socket, "clientTracking.clientUpdated", entry)
+		}
 	}
+}
+
+func (client *peer) visibleAuthor(id string) string {
+	if client.restricted {
+		return ""
+	}
+	return id
 }
 
 func sendPacket(ctx context.Context, conn *websocket.Conn, frame string) error {

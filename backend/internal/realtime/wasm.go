@@ -108,8 +108,9 @@ func (s *Service) publishWasm(ctx context.Context, client *peer, document string
 		if _, err := s.projects.ReadDocument(ctx, other.user.ID, other.project, document); err != nil {
 			continue
 		}
+		author := other.visibleAuthor(client.user.ID)
 		if s.isWasmPeer(other, document) {
-			s.sendWasmUpdate(ctx, other, document, result.Version, update, client.user.ID)
+			s.sendWasmUpdate(ctx, other, document, result.Version, update, author)
 			continue
 		}
 		if legacy == nil {
@@ -117,7 +118,7 @@ func (s *Service) publishWasm(ctx context.Context, client *peer, document string
 		}
 		_ = sendEvent(ctx, other.socket, "otUpdateApplied", map[string]any{
 			"v": result.Version - 1, "doc": document, "op": legacy,
-			"meta": map[string]string{"source": client.id, "user_id": client.user.ID},
+			"meta": map[string]string{"source": client.id, "user_id": author},
 		})
 	}
 }

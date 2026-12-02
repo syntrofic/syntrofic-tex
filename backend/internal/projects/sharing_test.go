@@ -175,7 +175,53 @@ func TestProjectSharing(t *testing.T) {
 	request(owner, "POST", base+"/sharing-link", `{"privileges":false}`, 200, nil)
 	request(newcomer, "POST", base+"/share", string(linkBody), 404, nil)
 	request(viewer, "GET", base+"/entities", "", 200, nil)
-	request(owner, "POST", base+"/transfer-ownership", `{"user_id":"`+newcomer+`"}`, 403, nil)
+
+	request(owner, "POST", base+"/settings/admin", `{"publicAccessLevel":"tokenBased"}`, 204, nil)
+	var tokens legacyTokens
+	request(owner, "GET", base+"/tokens", "", 200, &tokens)
+	if !ValidLegacyShareToken(tokens.ReadOnly, true) || !ValidLegacyShareToken(tokens.ReadAndWrite, false) ||
+		tokens.ReadOnlyHash != tokenHashPrefix(tokens.ReadOnly) || tokens.ReadAndWriteHash != tokenHashPrefix(tokens.ReadAndWrite) {
+		t.Fatal("the original token paths or hash fragments are invalid")
+	}
+	var visible legacyTokens
+	request(viewer, "GET", base+"/tokens", "", 200, &visible)
+	if visible.ReadOnly != "" || visible.ReadAndWrite != "" {
+		t.Fatal("direct members could see the legacy links")
+	}
+	readPath, editPath := "/read/"+tokens.ReadOnly+"/grant", "/"+tokens.ReadAndWrite+"/grant"
+	var previewLegacy legacyGrant
+	request(invited, "POST", readPath, `{"confirmedByUser":false}`, 200, &previewLegacy)
+	if previewLegacy.RequireAccept == nil || previewLegacy.RequireAccept.ProjectName != "共享 TeX 项目" {
+		t.Fatal("read-only link skipped the original confirmation screen")
+	}
+	request(invited, "GET", base+"/entities", "", 403, nil)
+	var confirmed legacyGrant
+	request(invited, "POST", readPath, `{"confirmedByUser":true}`, 200, &confirmed)
+	if confirmed.TokenAccessGranted != "readOnly" || confirmed.Redirect != base {
+		t.Fatal("original read-only link confirmation did not redirect")
+	}
+	view, err = service.OpenProject(ctx, invited, project.ID)
+	if err != nil || !view.RestrictedTokenMember || view.PublicAccessLevel != "tokenBased" || view.Owner.Email != "" || len(view.Members) != 0 {
+		t.Fatalf("restricted project data exposed collaborator details: %+v, %v", view.Owner, err)
+	}
+	request(invited, "GET", base+"/members", "", 403, nil)
+	request(invited, "GET", base+"/tokens", "", 200, &visible)
+	if visible.ReadOnly != tokens.ReadOnly || visible.ReadAndWrite != "" {
+		t.Fatal("token viewer did not get only the original read-only link")
+	}
+	projects, err := service.dashboard(ctx, invited, dashboardQuery{})
+	if err != nil || len(projects) != 1 || projects[0].Source != "token" || projects[0].Owner.Email != "" {
+		t.Fatalf("restricted token dashboard did not redact project owner: %+v, %v", projects, err)
+	}
+	request(newcomer, "POST", editPath, `{"confirmedByUser":true}`, 200, nil)
+	request(newcomer, "POST", base+"/doc", `{"name":"legacy-editor.tex"}`, 200, nil)
+	request(owner, "POST", base+"/settings/admin", `{"publicAccessLevel":"private"}`, 204, nil)
+	request(invited, "GET", base+"/entities", "", 403, nil)
+	request(invited, "POST", readPath, `{"confirmedByUser":true}`, 404, nil)
+	request(newcomer, "GET", base+"/entities", "", 200, nil)
+	request(viewer, "GET", base+"/entities", "", 200, nil)
+
+	request(owner, "POST", base+"/transfer-ownership", `{"user_id":"`+impostor+`"}`, 403, nil)
 	request(owner, "POST", base+"/transfer-ownership", `{"user_id":"`+viewer+`"}`, 204, nil)
 	request(owner, "GET", base+"/invites", "", 403, nil)
 	request(viewer, "GET", base+"/invites", "", 200, nil)

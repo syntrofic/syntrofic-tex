@@ -52,11 +52,13 @@ func (s *Service) dashboard(ctx context.Context, userID string, q dashboardQuery
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT p.id, p.name, p.last_updated, m.role, m.archived, m.trashed,
 		       o.id, o.email, o.first_name, o.last_name,
-		       u.id, coalesce(u.email, ''), coalesce(u.first_name, ''), coalesce(u.last_name, '')
+		       u.id, coalesce(u.email, ''), coalesce(u.first_name, ''), coalesce(u.last_name, ''),
+		       l.user_id IS NOT NULL
 		  FROM syntrofic_tex.project_members m
 		  JOIN syntrofic_tex.projects p ON p.id = m.project_id
 		  JOIN syntrofic_tex.users o ON o.id = p.owner_id
 		  LEFT JOIN syntrofic_tex.users u ON u.id = p.last_updated_by
+		  LEFT JOIN syntrofic_tex.project_legacy_members l ON l.project_id=p.id AND l.user_id=m.user_id
 		 WHERE m.user_id = $1
 		   AND ($2='' OR EXISTS (
 		       SELECT 1 FROM syntrofic_tex.project_tag_members tm
@@ -76,10 +78,12 @@ func (s *Service) dashboard(ctx context.Context, userID string, q dashboardQuery
 		var updatedBy UserRef
 		var updateID sql.NullString
 		var updated time.Time
+		var legacyMember bool
 		if err := rows.Scan(
 			&p.ID, &p.Name, &updated, &p.AccessLevel, &p.Archived, &p.Trashed,
 			&p.Owner.ID, &p.Owner.Email, &p.Owner.FirstName, &p.Owner.LastName,
 			&updateID, &updatedBy.Email, &updatedBy.FirstName, &updatedBy.LastName,
+			&legacyMember,
 		); err != nil {
 			return nil, err
 		}
@@ -95,6 +99,11 @@ func (s *Service) dashboard(ctx context.Context, userID string, q dashboardQuery
 			p.Source = "owner"
 		case "readAndWrite":
 			p.AccessLevel = "readWrite"
+		}
+		if legacyMember {
+			p.Source = "token"
+			p.Owner = UserRef{}
+			p.LastUpdatedBy = nil
 		}
 		if q.Filters.OwnedByUser && p.AccessLevel != "owner" || q.Filters.SharedWithUser && p.AccessLevel == "owner" ||
 			q.Filters.Archived && !p.Archived || q.Filters.Trashed && !p.Trashed ||

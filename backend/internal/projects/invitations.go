@@ -23,6 +23,7 @@ type MembershipChange struct {
 	AccessRequests bool     `json:"accessRequests,omitempty"`
 	RevokedUser    string   `json:"-"`
 	ReconnectUsers []string `json:"-"`
+	PublicAccess   string   `json:"-"`
 }
 
 type sharingSettings struct {
@@ -275,6 +276,16 @@ func (s *Service) acceptInvite(ctx context.Context, userID, projectID, token str
 		return err
 	}
 	change := MembershipChange{Invites: !reusable}
+	if roleRank(role) >= roleRank(currentRole) && currentRole == "readOnly" {
+		converted, err := makeLegacyMemberDirect(ctx, tx, projectID, userID)
+		if err != nil {
+			return err
+		}
+		if converted {
+			change.Members = true
+			change.ReconnectUsers = []string{userID}
+		}
+	}
 	if roleRank(role) > roleRank(currentRole) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_members (project_id,user_id,role) VALUES ($1,$2,$3)
 			ON CONFLICT (project_id,user_id) DO UPDATE SET role=EXCLUDED.role`, projectID, userID, role); err != nil {
