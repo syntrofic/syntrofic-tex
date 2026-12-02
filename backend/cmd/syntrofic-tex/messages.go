@@ -13,6 +13,23 @@ type siteMessage struct {
 
 // The upstream project list polls this route even on sites without messages.
 func registerMessages(mux *http.ServeMux, db *sql.DB, userID func(*http.Request) (string, bool)) {
+	mux.HandleFunc("PUT /editingSession/{projectID}", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	})
+	mux.HandleFunc("GET /system/features", func(w http.ResponseWriter, r *http.Request) {
+		if _, signedIn := userID(r); !signedIn {
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
+		// Features with their own backends become available as those
+		// integrations are registered and configured for the instance.
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "private, no-store")
+		_ = json.NewEncoder(w).Encode(map[string]bool{
+			"ai": false, "githubSync": false, "gitlabSync": false, "giteaSync": false,
+			"dropbox": false, "zotero": false, "mendeley": false, "gitBridge": false,
+		})
+	})
 	mux.HandleFunc("GET /system/messages", func(w http.ResponseWriter, r *http.Request) {
 		messages := make([]siteMessage, 0)
 		_, signedIn := userID(r)

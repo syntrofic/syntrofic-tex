@@ -21,7 +21,7 @@ func NewWithImageStore(db *sql.DB, images *ImageStore) *Service {
 	return &Service{db: db, images: images}
 }
 
-func gitBlobHash(data []byte) string {
+func GitBlobHash(data []byte) string {
 	// The upstream file tree exposes Git's blob identity. Authorization and
 	// transport security do not rely on this compatibility hash.
 	digest := sha1.New()
@@ -70,7 +70,7 @@ func (s *Service) insertImportedAttachment(ctx context.Context, tx *sql.Tx, proj
 	}
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO syntrofic_tex.project_attachments (project_id,entry_id,git_hash,content_type,content,image_object_id)
-		VALUES ($1,$2,$3,$4,$5,$6)`, projectID, entryID, gitBlobHash(data), contentType, raw, stringPointer(objectID))
+		VALUES ($1,$2,$3,$4,$5,$6)`, projectID, entryID, GitBlobHash(data), contentType, raw, stringPointer(objectID))
 	return objectID, err
 }
 
@@ -102,7 +102,7 @@ func (s *Service) attachmentBytes(ctx context.Context, item entry) ([]byte, erro
 		return nil, ErrImageStoreUnavailable
 	}
 	data, err := s.images.ReadPrivate(ctx, item.imageObjectID)
-	if err != nil || gitBlobHash(data) != item.hash {
+	if err != nil || GitBlobHash(data) != item.hash {
 		return nil, ErrImageStoreUnavailable
 	}
 	return data, nil

@@ -28,4 +28,4 @@ go run . -parallel 2
 
 2026-12-02 在 Apple Silicon 的 Ubuntu 26.04 本地虚拟机上，gVisor `release-20261123.2` 通过 rootful Docker 的最小容器测试。测试启用了断网、只读根文件系统、低权限用户和 CPU、内存及 PID 限制。相同虚拟机里，rootless Docker 在创建 `runsc` 容器时遇到 systemd 权限错误。
 
-中文论文样例通过原生 TinyTeX 2026 验证，生成了带参考文献的单页 PDF，SyncTeX 可在源码第 9 行与第 1 页之间双向定位。固定摘要的 Ayakaleaf 镜像与 `runsc` 组合仍待完整验收。
+中文论文样例通过原生 TinyTeX 2026 验证，生成了带参考文献的单页 PDF，SyncTeX 可在源码第 9 行与第 1 页之间双向定位。随后在同架构的本地 Ubuntu 虚拟机使用固定摘要的 Ayakaleaf 镜像、rootful Docker 和 `runsc`，通过了两次并行中文样例编译、产物完整性和双向 SyncTeX 校验。正式 Go 执行器也通过了普通与草稿编译。

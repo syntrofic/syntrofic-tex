@@ -26,7 +26,7 @@ go run ./cmd/syntrofic-tex serve
 go run ./cmd/syntrofic-tex migrate
 ```
 
-迁移角色需要创建 schema 和 Goose 版本表的权限。Goose 使用 PostgreSQL 会话级锁串行执行迁移。应用进程只读检查连接状态，发布流程用迁移命令管理 schema。
+迁移角色需要创建 schema 和 Goose 版本表的权限。Goose 使用 PostgreSQL 会话级锁串行执行应用迁移。随后在同一 schema 中按顺序应用 River 迁移。应用进程只读检查连接状态。
 
 ## 本机启动产品路由
 
@@ -40,7 +40,13 @@ go run ./cmd/syntrofic-tex migrate
 | `SYNTROFIC_TEX_OIDC_REDIRECT_URL` | 指向 Go 服务的回调 URL。本机默认路径为 `/auth/callback`。 |
 | `SYNTROFIC_TEX_FRONTEND_DIR` | 前端构建的产物目录，如 `frontend/dist` 的绝对路径。 |
 
-使用 `go run ./cmd/syntrofic-tex serve` 启动，访问 `/project` 进入上游项目列表。项目列表、创建、文件树操作、设置、元数据、下载和公告已经走 Go API。协作后端以 PostgreSQL 事务确认正文和文档版本，并同步更新供项目导出及编译读取的快照。原版编辑器的协作连接、邀请和编译入口在后续迁移接入。
+使用 `go run ./cmd/syntrofic-tex serve` 启动。通过 `/project` 进入原版项目列表，再打开项目进入原版编辑器。项目管理、ZIP 导入导出、标签、编辑器连接与保存均由 Go 提供。当前的上游 Socket.IO 适配层按文档版本提交编辑，接受后通知其他已打开该项目的连接。过期版本会拒绝覆盖，Go/Wasm 端接入中的并发合并属于下一阶段。
+
+图片保持在内部图片服务。需要本地验收包含图片的导入时，向服务与 worker 同时注入 `SYNTROFIC_TEX_IMAGE_SERVICE_URL`、`SYNTROFIC_TEX_IMAGE_SERVICE_NAME` 和 `SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD`，使用本地图片 API。编译快照只保存图片的不可变引用及校验信息。
+
+## 编译 worker
+
+在本地 Linux 或 Linux 虚拟机配置 Docker 与 gVisor `runsc`，提前拉取 [固定 TeX Live 镜像](../prototypes/compile-sandbox/README.md)。使用与主服务相同的 PostgreSQL 数据库，通过 `go run ./cmd/syntrofic-tex worker` 启动编译进程。默认 Docker socket 为 `/var/run/docker.sock`，可以通过 `SYNTROFIC_TEX_DOCKER_SOCKET` 指定本地 Unix socket。使用 `SYNTROFIC_TEX_COMPILE_CONCURRENCY` 调整并行任务数，默认 2。
 
 ## 本地集成测试
 
@@ -51,4 +57,8 @@ go run ./cmd/syntrofic-tex migrate
 | `SYNTROFIC_TEX_TEST_DATABASE_URL` | 本地模拟 OIDC 签发方和持久会话。 |
 | `SYNTROFIC_TEX_TEST_PROJECTS_DATABASE_URL` | 项目创建、角色、文件操作、设置与导出。 |
 | `SYNTROFIC_TEX_COLLAB_TEST_DATABASE_URL` | 并发 ygo 更新、只读权限、重复提交和快照持久化。 |
-| `SYNTROFIC_TEX_PRODUCT_TEST_DATABASE_URL` | 带 PostgreSQL 会话的原版项目页、CSRF 和项目接口。该组还需 `SYNTROFIC_TEX_FRONTEND_DIR`。 |
+| `SYNTROFIC_TEX_PRODUCT_TEST_DATABASE_URL` | 带 PostgreSQL 会话的原版项目页、CSRF 和项目接口。该组还需 `SYNTROFIC_TEX_FRONTEND_DIR`。提供 `SYNTROFIC_TEX_CHROME` 可验证原版编辑器打开、Unicode 保存和第二标签页同步。 |
+| `SYNTROFIC_TEX_COMPILE_TEST_DATABASE_URL` | River 提交、不可变快照、停止和产物权限。 |
+| `SYNTROFIC_TEX_TEST_DOCKER_SOCKET` | 在本地 Linux 运行固定 TeX Live 镜像编译验收。 |
+
+在产品测试使用的数据库上运行真实 worker 后，给该测试设置 `SYNTROFIC_TEX_PRODUCT_TEST_REAL_COMPILE=1`，验证浏览器所用的编译 API、River、gVisor 和授权 PDF 下载。

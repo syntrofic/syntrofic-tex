@@ -57,6 +57,19 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /logout", s.logout)
 }
 
+// SessionActive checks a long-lived connection against the persisted login
+// session instead of trusting the user context captured at upgrade time.
+func (s *Service) SessionActive(ctx context.Context, r *http.Request, userID string) bool {
+	token := s.readCookie(r, sessionCookie)
+	if token == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	user, err := s.sessionUser(ctx, token)
+	return err == nil && user.ID == userID
+}
+
 func (s *Service) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := s.readCookie(r, sessionCookie)

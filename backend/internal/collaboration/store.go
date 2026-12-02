@@ -91,14 +91,7 @@ func (store *Store) Commit(ctx context.Context, name, userID string, update []by
 		return 0, errUnusableUpdate
 	}
 	err = store.write(ctx, name, func(tx *sql.Tx, key documentKey) error {
-		var role string
-		err := tx.QueryRowContext(ctx, `
-			SELECT role FROM syntrofic_tex.project_members
-			WHERE project_id = $1 AND user_id = $2 FOR SHARE`, key.project, userID).Scan(&role)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && role != "owner" && role != "readAndWrite") {
-			return errCannotEdit
-		}
-		if err != nil {
+		if err := lockEditor(ctx, tx, key, userID); err != nil {
 			return err
 		}
 		updates, err := loadUpdates(ctx, tx, key)
@@ -119,27 +112,48 @@ func (store *Store) Commit(ctx context.Context, name, userID string, update []by
 			return errUnusableUpdate
 		}
 		content := ygo.NewText(doc, "latex").String()
-		if strings.ContainsRune(content, 0) {
-			return errUnusableUpdate
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE syntrofic_tex.project_entries SET body = $3, version = version + 1
-			WHERE project_id = $1 AND id = $2`, key.project, key.document, content); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE syntrofic_tex.projects
-			SET revision = revision + 1, last_updated = CURRENT_TIMESTAMP, last_updated_by = $2
-			WHERE id = $1`, key.project, userID); err != nil {
-			return err
-		}
-		if err := deleteUpdates(ctx, tx, key); err != nil {
-			return err
-		}
-		return tx.QueryRowContext(ctx, `
-			INSERT INTO syntrofic_tex.document_updates (project_id, document_id, payload)
-			VALUES ($1, $2, $3) RETURNING sequence`, key.project, key.document, merged).Scan(&sequence)
+		sequence, err = saveMaterialized(ctx, tx, key, userID, content, merged)
+		return err
 	})
+	return sequence, err
+}
+
+func lockEditor(ctx context.Context, tx *sql.Tx, key documentKey, userID string) error {
+	var role string
+	err := tx.QueryRowContext(ctx, `
+		SELECT role FROM syntrofic_tex.project_members
+		WHERE project_id = $1 AND user_id = $2 FOR SHARE`, key.project, userID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && role != "owner" && role != "readAndWrite") {
+		return errCannotEdit
+	}
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func saveMaterialized(ctx context.Context, tx *sql.Tx, key documentKey, userID, content string, merged []byte) (int64, error) {
+	if strings.ContainsRune(content, 0) {
+		return 0, errUnusableUpdate
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE syntrofic_tex.project_entries SET body = $3, version = version + 1
+		WHERE project_id = $1 AND id = $2`, key.project, key.document, content); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE syntrofic_tex.projects
+		SET revision = revision + 1, last_updated = CURRENT_TIMESTAMP, last_updated_by = $2
+		WHERE id = $1`, key.project, userID); err != nil {
+		return 0, err
+	}
+	if err := deleteUpdates(ctx, tx, key); err != nil {
+		return 0, err
+	}
+	var sequence int64
+	err := tx.QueryRowContext(ctx, `
+		INSERT INTO syntrofic_tex.document_updates (project_id, document_id, payload)
+		VALUES ($1, $2, $3) RETURNING sequence`, key.project, key.document, merged).Scan(&sequence)
 	return sequence, err
 }
 

@@ -11,8 +11,10 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/realtime"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/webpages"
 )
 
@@ -41,10 +43,20 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 	router := http.NewServeMux()
 	identity.Register(router)
 	userID := func(r *http.Request) (string, bool) { return auth.UserID(r.Context()) }
-	projectService := projects.New(db)
+	projectService, err := newProjects(db)
+	if err != nil {
+		return nil, err
+	}
 	projectService.Register(router, userID)
 	registerMessages(router, db, userID)
-	collaboration.Register(router, collaboration.NewStore(db), projectService, userID)
+	documents := collaboration.NewStore(db)
+	collaboration.Register(router, documents, projectService, userID)
+	realtime.New(ctx, projectService, documents, identity).Register(router)
+	compilations, err := compilejobs.New(db, projectService)
+	if err != nil {
+		return nil, fmt.Errorf("configure compile service: %w", err)
+	}
+	compilations.Register(router)
 
 	csrf := func(r *http.Request) string { return auth.CSRFToken(r.Context()) }
 	if frontendDir != "" {
@@ -58,7 +70,24 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 			return nil, fmt.Errorf("configure upstream pages: %w", err)
 		}
 		pages.Register(router)
+		if err := pages.RegisterEditor(router, projectService.OpenProject); err != nil {
+			return nil, fmt.Errorf("configure upstream editor: %w", err)
+		}
 	}
 
 	return identity.Middleware(httpapp.ProtectSessionWrites(csrf, router)), nil
+}
+
+func newProjects(db *sql.DB) (*projects.Service, error) {
+	url := os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_URL")
+	name := os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_NAME")
+	password := os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD")
+	if url == "" && name == "" && password == "" {
+		return projects.New(db), nil
+	}
+	images, err := projects.NewImageStore(url, name, password)
+	if err != nil {
+		return nil, fmt.Errorf("configure the project image service: %w", err)
+	}
+	return projects.NewWithImageStore(db, images), nil
 }

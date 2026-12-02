@@ -101,6 +101,7 @@ async function main() {
     const consoleErrors = []
     const unexpected = []
     const events = []
+    let peer
     page.on('pageerror', error => pageErrors.push(error.stack))
     page.on('console', message => {
       if (message.type() === 'error') consoleErrors.push(message.text())
@@ -119,9 +120,24 @@ async function main() {
     assert.equal(await page.locator('#main-stylesheet').evaluate(link => Boolean(link.sheet)), true)
     try {
       await page.locator('.cm-content').getByText(expectedLine, { exact: true }).waitFor({ timeout: 15000 })
-      if (session && project.saveMarker) await verifyEditorSave(page, path)
+      if (session && project.saveMarker) {
+        peer = await context.newPage()
+        peer.on('pageerror', error => pageErrors.push(error.stack))
+        peer.on('console', message => {
+          if (message.type() === 'error') consoleErrors.push(message.text())
+        })
+        await peer.goto(baseURL + path)
+        await peer.locator('.cm-content').getByText(expectedLine, { exact: true }).waitFor({ timeout: 15000 })
+        await verifyEditorSave(page, path)
+        await peer.locator('.cm-content').getByText(project.saveMarker, { exact: true }).waitFor({ timeout: 15000 })
+        await peer.close()
+      }
     } catch (error) {
-      throw new Error(error.message + '\nPage Errors: ' + pageErrors + '\nConsole Errors: ' + consoleErrors + '\nEvents: ' + events + '\nResponses: ' + unexpected + '\nDOM: ' + (await page.locator('body').innerText()).slice(0, 1600))
+      const editorText = await page.locator('.cm-content').textContent({ timeout: 1000 }).catch(() => '')
+      const peerText = peer && !peer.isClosed()
+        ? await peer.locator('.cm-content').textContent({ timeout: 1000 }).catch(() => '')
+        : ''
+      throw new Error(error.message + '\nPage Errors: ' + pageErrors + '\nConsole Errors: ' + consoleErrors + '\nEvents: ' + events + '\nResponses: ' + unexpected + '\nEditor: ' + editorText.slice(0, 1600) + '\nPeer: ' + peerText.slice(0, 1600))
     }
     if (!session) assert.ok(events.includes('joinDoc'))
     assert.deepEqual(pageErrors, [])

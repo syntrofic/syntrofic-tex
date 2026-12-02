@@ -16,8 +16,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 func TestProductProjectListUsesPostgreSQLSession(t *testing.T) {
@@ -33,6 +35,9 @@ func TestProductProjectListUsesPostgreSQLSession(t *testing.T) {
 	defer db.Close()
 	ctx := t.Context()
 	if err := postgres.Migrate(ctx, db, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	if err := compilejobs.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	discovery := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,6 +130,35 @@ func TestProductProjectListUsesPostgreSQLSession(t *testing.T) {
 		t.Fatalf("created project missing from the upstream project list contract: %s", list.Body)
 	}
 	checkStatus(request("GET", "/system/messages", "", "", true), 200)
+	checkStatus(request("GET", "/project/"+result.ID+"/metadata", "", "", true), 200)
+	if os.Getenv("SYNTROFIC_TEX_PRODUCT_TEST_REAL_COMPILE") == "1" {
+		compiled := request("POST", "/project/"+result.ID+"/compile", `{"stopOnFirstError":true}`, meta[1], true)
+		checkStatus(compiled, 200)
+		var build struct {
+			Status      string `json:"status"`
+			OutputFiles []struct {
+				Path string `json:"path"`
+				URL  string `json:"url"`
+			} `json:"outputFiles"`
+		}
+		if err := json.Unmarshal(compiled.Body.Bytes(), &build); err != nil || build.Status != "success" {
+			t.Fatalf("local gVisor compilation failed: %s", compiled.Body)
+		}
+		for _, artifact := range build.OutputFiles {
+			if artifact.Path == "output.pdf" {
+				pdf := request("GET", artifact.URL, "", "", true)
+				checkStatus(pdf, 200)
+				if !strings.HasPrefix(pdf.Body.String(), "%PDF-") {
+					t.Fatal("compile artifact was missing its PDF header")
+				}
+				build.Status = "verified"
+				break
+			}
+		}
+		if build.Status != "verified" {
+			t.Fatal("upstream compile response omitted the PDF")
+		}
+	}
 
 	if chrome := os.Getenv("SYNTROFIC_TEX_CHROME"); chrome != "" {
 		server := httptest.NewServer(handler)
@@ -140,6 +174,27 @@ func TestProductProjectListUsesPostgreSQLSession(t *testing.T) {
 		command.Env = append(os.Environ(), "SYNTROFIC_TEX_BROWSER_TEST_SESSION="+token)
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("original project list failed against the product handler: %v\n%s", err, output)
+		}
+
+		projectView, err := projects.New(db).OpenProject(ctx, user, result.ID)
+		if err != nil || projectView.RootDocID == nil {
+			t.Fatalf("open created project: %v", err)
+		}
+		editorMetadata, err := json.Marshal(map[string]string{
+			"_id": result.ID, "name": "Go backed upstream project",
+			"rootDoc_id": *projectView.RootDocID, "saveMarker": "% 从原版编辑器保存",
+			"expectedLine": `\section{Introduction}`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		editor := exec.CommandContext(ctx, "node",
+			filepath.Join(repo, "backend", "frontend", "test-editor.cjs"),
+			filepath.Join(repo, "prototypes", "collaboration", "node_modules", "playwright-core"),
+			chrome, server.URL, string(editorMetadata))
+		editor.Env = append(os.Environ(), "SYNTROFIC_TEX_BROWSER_TEST_SESSION="+token)
+		if output, err := editor.CombinedOutput(); err != nil {
+			t.Fatalf("original editor failed against the product handler: %v\n%s", err, output)
 		}
 	}
 }

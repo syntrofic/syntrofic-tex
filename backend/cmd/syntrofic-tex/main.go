@@ -11,11 +11,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
-const usage = "usage: syntrofic-tex [serve|migrate]"
+const usage = "usage: syntrofic-tex [serve|migrate|worker]"
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -41,14 +42,14 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	case "help", "-h", "--help":
 		fmt.Println(usage)
 		return nil
-	case "serve", "migrate":
+	case "serve", "migrate", "worker":
 	default:
 		return errors.New(usage)
 	}
 
 	databaseURL := os.Getenv("SYNTROFIC_TEX_DATABASE_URL")
-	if command == "migrate" && databaseURL == "" {
-		return errors.New("migrate requires SYNTROFIC_TEX_DATABASE_URL")
+	if command != "serve" && databaseURL == "" {
+		return fmt.Errorf("%s requires SYNTROFIC_TEX_DATABASE_URL", command)
 	}
 
 	var db *sql.DB
@@ -64,7 +65,13 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	if command == "migrate" {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
-		return postgres.Migrate(ctx, db, logger)
+		if err := postgres.Migrate(ctx, db, logger); err != nil {
+			return err
+		}
+		return compilejobs.Migrate(ctx, db)
+	}
+	if command == "worker" {
+		return runWorker(ctx, db, logger)
 	}
 
 	address := os.Getenv("SYNTROFIC_TEX_ADDR")
