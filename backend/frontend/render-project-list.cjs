@@ -220,6 +220,8 @@ async function main() {
     },
     learnedWords: [],
     projectTags: [],
+    showSymbolPalette: true,
+    symbolPaletteAvailable: true,
     compileSettings: { toJSON: () => compileSettings },
     defaultLatexCompiler: settings.defaultLatexCompiler,
     maxDocLength: settings.max_doc_length,

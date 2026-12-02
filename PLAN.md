@@ -47,7 +47,8 @@ Syntrofic TeX 基于 [Ayakaleaf Pro `pro-v6.3.4`](https://github.com/ayaka-notes
 - Chrome 已验证文件树的新建、改名、移动和删除会同步到另一标签页，原版 Uppy 能上传多文件及嵌套目录。覆盖正文时保留文档 ID 并同步到打开中的协作副本。
 - 已迁移历史时间线、作者、标签、文本及文件树差异、历史 ZIP、文件和项目恢复。Chrome 在原版历史面板验证了查看中文差异和恢复版本。
 - 已迁移实时聊天及批注。Chrome 验证了聊天收发、编辑、删除，及批注在另一页收到、随正文移动并在刷新后恢复。批注支持回复、解决、重开和删除。
-- 仍待完成修订追踪及历史批注回放、匿名分享、模板、Git、文献管理、Python、Pandoc、AI、上游数据导入和完整体验对照。
+- 本机运行 Ayakaleaf Pro 6.3.4 ARM64 镜像作为对照。普通账号、同一示例项目、Chrome 浅色模式与 1400×900 视口下，项目列表和编辑器首屏的截图逐像素一致。浏览器另行验证了系统主题切换和原版符号面板的插入操作。 [上游镜像](https://github.com/ayaka-notes/ayakaleaf-pro/pkgs/container/overleaf-pro)
+- 仍待完成修订追踪及历史批注回放、匿名分享、个人偏好持久化、模板、Git、文献管理、Python、Pandoc、AI、上游数据导入和完整体验对照。
 
 ## 实施与验收
 

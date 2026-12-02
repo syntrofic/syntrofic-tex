@@ -119,6 +119,18 @@ async function verifyPDFTools(page, projectPath) {
   await modal.getByRole('button', { name: 'Close', exact: true }).last().click()
 }
 
+async function verifySymbolPalette(page) {
+  await page.locator('.cm-content').getByText(expectedLine, { exact: true }).click()
+  await page.keyboard.press('End')
+  await page.getByRole('button', { name: 'Insert symbol', exact: true }).click()
+  const palette = page.locator('.symbol-palette')
+  await palette.getByRole('option', { name: 'Lowercase Greek letter alpha', exact: true }).click()
+  await waitForMarkers(page, ['\\alpha'])
+  await palette.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.keyboard.press('ControlOrMeta+z')
+  await waitForMarkers(page, [], ['\\alpha'])
+}
+
 async function verifyEditorSave(page, path, markers, removed = []) {
   await page.waitForFunction(async ({ download, markers, removed }) => {
     const response = await fetch(download, { cache: 'no-store' })
@@ -226,6 +238,7 @@ async function main() {
         if (process.env.SYNTROFIC_TEX_PRODUCT_TEST_REAL_COMPILE === '1') {
           await verifyPDFTools(page, path)
         }
+        await verifySymbolPalette(page)
         peer = await context.newPage()
         monitor(peer)
         await peer.goto(editorURL)
