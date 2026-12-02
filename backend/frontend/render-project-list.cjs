@@ -215,6 +215,7 @@ async function main() {
       'sharing-updates-new-link': sharingLinkVariant,
       'revert-file': settings.splitTestOverrides['revert-file'],
       'revert-project': settings.splitTestOverrides['revert-project'],
+      'chat-edit-delete': 'enabled',
     },
     learnedWords: [],
     projectTags: [],
@@ -237,7 +238,8 @@ async function main() {
     [compileSettings]: '{&quot;compileTimeout&quot;:{{ .Project.Features.CompileTimeout }}}',
     [sharingLinkVariant]: '{{ if .Project.SharingLinksEnabled }}enabled{{ else }}disabled{{ end }}',
     [restrictedTokenVariant]: '{{ .Project.RestrictedTokenMember }}',
-    [tokenCapabilities]: '{{ if .Project.SharingLinksEnabled }}[&quot;link-sharing&quot;]{{ else }}[]{{ end }}',
+    [tokenCapabilities]: '[{{ if not .Project.RestrictedTokenMember }}&quot;chat&quot;{{ if .Project.SharingLinksEnabled }},{{ end }}{{ end }}' +
+      '{{ if .Project.SharingLinksEnabled }}&quot;link-sharing&quot;{{ end }}]',
   })
 
   const invite = render('app/views/project/invite/show.pug', {
