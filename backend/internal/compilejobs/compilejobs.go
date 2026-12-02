@@ -1,0 +1,146 @@
+package compilejobs
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverdatabasesql"
+	"github.com/riverqueue/river/rivermigrate"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+)
+
+const (
+	StatusSuccess             = "success"
+	StatusFailure             = "failure"
+	StatusStoppedOnFirstError = "stopped-on-first-error"
+	StatusTimedOut            = "timedout"
+	StatusTerminated          = "terminated"
+	StatusError               = "error"
+
+	statusQueued  = "queued"
+	statusRunning = "running"
+	queueName     = "tex_compile"
+	queueSchema   = "syntrofic_tex"
+	maxInputSize  = 64 << 20
+	maxOutputSize = 64 << 20
+	workerTimeout = 2 * time.Minute
+)
+
+// Input contains the exact project revision and options captured on submission.
+type Input struct {
+	BuildID          string
+	Snapshot         projects.Snapshot
+	Draft            bool
+	StopOnFirstError bool
+	FileLineErrors   bool
+}
+
+// Result describes a terminal compilation. Files use the upstream output names.
+// TeX failures return a status and, when present, logs. Infrastructure errors
+// should be returned separately so River can retry without persisting the error text.
+type Result struct {
+	Status string
+	Files  map[string][]byte
+}
+
+type Executor interface {
+	Compile(ctx context.Context, input Input) (Result, error)
+}
+
+type Service struct {
+	db       *sql.DB
+	projects *projects.Service
+	queue    *river.Client[*sql.Tx]
+}
+
+func New(db *sql.DB, projectService *projects.Service) (*Service, error) {
+	if db == nil || projectService == nil {
+		return nil, errors.New("compile service requires PostgreSQL and a project service")
+	}
+	client, err := river.NewClient(riverdatabasesql.New(db), &river.Config{Schema: queueSchema})
+	if err != nil {
+		return nil, err
+	}
+	return &Service{db: db, projects: projectService, queue: client}, nil
+}
+
+// Migrate installs River's tables after the application migrations create the schema.
+func Migrate(ctx context.Context, db *sql.DB) error {
+	migrator, err := rivermigrate.New(riverdatabasesql.New(db), &rivermigrate.Config{Schema: queueSchema})
+	if err != nil {
+		return err
+	}
+	for {
+		applied, err := migrateOne(ctx, db, migrator)
+		if err != nil || !applied {
+			return err
+		}
+	}
+}
+
+func migrateOne(ctx context.Context, db *sql.DB, migrator *rivermigrate.Migrator[*sql.Tx]) (bool, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(758630531493614660)`); err != nil {
+		return false, err
+	}
+	// River adds an enum value in one migration and reads it in the next.
+	// PostgreSQL requires the first migration to commit before the second.
+	result, err := migrator.MigrateTx(ctx, tx, rivermigrate.DirectionUp, &rivermigrate.MigrateOpts{MaxSteps: 1})
+	if err != nil {
+		return false, err
+	}
+	return len(result.Versions) > 0, tx.Commit()
+}
+
+type compileArgs struct {
+	BuildID string `json:"build_id"`
+}
+
+func (compileArgs) Kind() string { return "compile_project" }
+
+func (s *Service) RunWorker(ctx context.Context, executor Executor, concurrency int) error {
+	if executor == nil || concurrency < 1 {
+		return errors.New("compile worker requires an executor and positive concurrency")
+	}
+	workers := river.NewWorkers()
+	river.AddWorker(workers, &compileWorker{service: s, executor: executor})
+	worker, err := river.NewClient(riverdatabasesql.New(s.db), &river.Config{
+		Schema: queueSchema, Workers: workers,
+		Queues:               map[string]river.QueueConfig{queueName: {MaxWorkers: concurrency}},
+		JobTimeout:           workerTimeout,
+		RescueStuckJobsAfter: 3 * time.Minute,
+	})
+	if err != nil {
+		return err
+	}
+	if err := worker.Start(ctx); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return worker.StopAndCancel(shutdownCtx)
+}
+
+func validRelativePath(name string) bool {
+	if !utf8.ValidString(name) || len(name) > 4096 || strings.Contains(name, "\\") ||
+		strings.IndexFunc(name, unicode.IsControl) != -1 {
+		return false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || part == "." || part == ".." || len(part) > 255 {
+			return false
+		}
+	}
+	return true
+}
