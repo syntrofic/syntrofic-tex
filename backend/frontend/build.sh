@@ -23,6 +23,35 @@ cd "$scratch"
 # isolated build graph so Yarn does not attempt a Server CE native rebuild.
 node <<'NODE'
 const fs = require('node:fs')
+const path = require('node:path')
+
+// Apply the pinned upstream locale overlays in the isolated source tree.
+// develop/bin/i18n replaces each locale from the newest version before
+// applying the added strings, matching the Ayakaleaf Pro image build.
+const localeDir = path.join('services', 'web', 'locales')
+const patches = path.join(localeDir, 'locales_patches')
+const versions = fs.readdirSync(patches, { withFileTypes: true })
+  .filter(entry => entry.isDirectory() && /^v[0-9]+(?:\.[0-9]+)*$/.test(entry.name))
+  .map(entry => entry.name)
+  .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+const latestVersion = versions.at(-1)
+if (latestVersion) {
+  const versionDir = path.join(patches, latestVersion)
+  for (const locale of fs.readdirSync(versionDir)) {
+    if (locale.endsWith('.json')) {
+      fs.copyFileSync(path.join(versionDir, locale), path.join(localeDir, locale))
+    }
+  }
+}
+const addedDir = path.join(patches, 'added')
+for (const locale of fs.readdirSync(addedDir)) {
+  if (!locale.endsWith('.json') || locale === 'added-translations.json') continue
+  const original = path.join(localeDir, locale)
+  const base = JSON.parse(fs.readFileSync(original, 'utf8'))
+  const added = JSON.parse(fs.readFileSync(path.join(addedDir, locale), 'utf8'))
+  fs.writeFileSync(original, JSON.stringify({ ...base, ...added }, null, 2) + '\n')
+}
+
 const filename = 'libraries/object-persistor/package.json'
 const manifest = JSON.parse(fs.readFileSync(filename, 'utf8'))
 delete manifest.dependencies['fast-crc32c']

@@ -87,14 +87,8 @@ type remoteRepo struct {
 	Branch      string `json:"default_branch"`
 	Empty       bool   `json:"empty"`
 	Permissions struct {
-		Push          bool `json:"push"`
-		Admin         bool `json:"admin"`
-		ProjectAccess struct {
-			Access int `json:"access_level"`
-		} `json:"project_access"`
-		GroupAccess struct {
-			Access int `json:"access_level"`
-		} `json:"group_access"`
+		Push  bool `json:"push"`
+		Admin bool `json:"admin"`
 	} `json:"permissions"`
 }
 
@@ -261,7 +255,7 @@ func (s *Service) orgs(ctx context.Context, p *provider, token string) (identity
 func (s *Service) repos(ctx context.Context, p *provider, token string) ([]repository, error) {
 	endpoint := "/user/repos?"
 	if p.name == GitLab {
-		endpoint = "/projects?membership=true&"
+		endpoint = "/projects?membership=true&simple=true&order_by=last_activity_at&"
 	}
 	result := []repository{}
 	for page := 1; page <= 50; page++ {

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	git "github.com/go-git/go-git/v6"
+	gitconfig "github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
@@ -174,6 +176,35 @@ func TestRemoteSyncWithLocalGitea(t *testing.T) {
 	check(t, err)
 	if fileText(t, resolved.Files, "main.tex") != "Both sides resolved" {
 		t.Fatal("manual provider merge wasn’t synchronized to the editor")
+	}
+	func() {
+		remote, close, err := s.openRepo(ctx, provider, creds, state.Repository)
+		check(t, err)
+		defer close()
+		files := replaceFile(resolved.Files, "main.tex", "Externally rewritten remote")
+		next, err := remote.create(files, plumbing.ZeroHash, original, "External replacement history")
+		check(t, err)
+		branch, err := branchRef(state.Branch)
+		check(t, err)
+		local := plumbing.NewBranchReferenceName("local-provider-rewrite")
+		check(t, remote.repo.Storer.SetReference(plumbing.NewHashReference(local, next)))
+		check(t, remote.remote.PushContext(ctx, &git.PushOptions{ClientOptions: remote.opts, Force: true,
+			RefSpecs: []gitconfig.RefSpec{gitconfig.RefSpec(local.String() + ":" + branch.String())}}))
+	}()
+	changes, err := s.overview(ctx, provider, created.ID, user)
+	check(t, err)
+	if !changes.Diverged {
+		t.Fatal("remote history rewrite did not surface divergence")
+	}
+	afterRewrite, err := s.merge(ctx, provider, created.ID, user, "", false)
+	check(t, err)
+	if afterRewrite.Status != "clean" {
+		t.Fatalf("rewritten branch did not resynchronize: %+v", afterRewrite)
+	}
+	rewritten, err := backend.Snapshot(ctx, created.ID, user, true)
+	check(t, err)
+	if fileText(t, rewritten.Files, "main.tex") != "Externally rewritten remote" {
+		t.Fatal("rewritten remote did not update its linked project")
 	}
 }
 
