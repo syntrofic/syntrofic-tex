@@ -186,7 +186,7 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		gallery.Register(router)
 	}
 
-	admins, err := newAdmin(db, projectService, ai)
+	admins, err := newAdmin(db, projectService, ai, gallery)
 	if err != nil {
 		return nil, fmt.Errorf("configure site administration: %w", err)
 	}

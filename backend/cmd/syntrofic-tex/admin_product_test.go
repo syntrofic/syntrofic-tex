@@ -47,6 +47,7 @@ func TestProductOriginalAdminPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SYNTROFIC_TEX_ADMIN_USER_IDS", operator.id)
+	t.Setenv("SYNTROFIC_TEX_ENABLE_TEMPLATES", "true")
 	handler, err := newProduct(ctx, db)
 	if err != nil {
 		t.Fatal(err)
@@ -89,6 +90,9 @@ func TestProductOriginalAdminPages(t *testing.T) {
 	adminProjects := get(operator, "/admin/projects/list")
 	if adminProjects.Code != http.StatusOK || !strings.Contains(adminProjects.Body.String(), projectName) {
 		t.Fatalf("original admin project API did not list its record: %d %s", adminProjects.Code, adminProjects.Body.String())
+	}
+	if list := get(operator, "/admin/templates/list"); list.Code != http.StatusOK {
+		t.Fatalf("configured gallery did not enable the original admin template route: %d", list.Code)
 	}
 	if result := get(owner, "/admin/users/list"); result.Code != http.StatusForbidden {
 		t.Fatalf("ordinary account reached the admin JSON listing: %d", result.Code)
