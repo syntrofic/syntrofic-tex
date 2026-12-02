@@ -57,18 +57,27 @@ if module.body and isinstance(module.body[-1], ast.Expr):
 namespace = {"__name__": "__main__", "__file__": str(script), "__package__": None}
 flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
 compiled = compile(module, str(script), "exec", flags=flags, dont_inherit=True)
-value = eval(compiled, namespace)
-if inspect.isawaitable(value):
-    asyncio.run(value)
+last = None
 if expression is not None:
     for name in __future__.all_feature_names:
-        flag = getattr(__future__, name).compiler_flag
-        flags |= compiled.co_flags & flag
-    value = eval(compile(expression, str(script), "eval", flags=flags, dont_inherit=True), namespace)
-    if inspect.isawaitable(value):
-        value = asyncio.run(value)
-    if value is not None:
-        print(value)
+        flags |= compiled.co_flags & getattr(__future__, name).compiler_flag
+    last = compile(expression, str(script), "eval", flags=flags, dont_inherit=True)
+
+async def execute_async():
+    pending = eval(compiled, namespace)
+    if compiled.co_flags & inspect.CO_COROUTINE:
+        await pending
+    if last is not None:
+        result = eval(last, namespace)
+        return await result if last.co_flags & inspect.CO_COROUTINE else result
+
+if (compiled.co_flags | (last.co_flags if last else 0)) & inspect.CO_COROUTINE:
+    value = asyncio.run(execute_async())
+else:
+    exec(compiled, namespace)
+    value = eval(last, namespace) if last else None
+if value is not None:
+    print(value)
 """
 
 

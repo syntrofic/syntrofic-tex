@@ -49,13 +49,14 @@ import numpy as np
 from pathlib import Path
 print("开始运行")
 print("stderr fixture", file=sys.stderr)
-await asyncio.sleep(0.6)
+pending = asyncio.create_task(asyncio.sleep(0.6, result=42))
+await asyncio.sleep(0)
 Path("figures").mkdir()
 Path("figures/output.txt").write_text(str(np.array([helper.operand, 22]).sum()))
 Path("existing.txt").write_text("updated")
 Path("temporary.txt").write_text("remove")
 Path("temporary.txt").unlink()
-42
+await pending
 `), func(event compilejobs.PythonLine) error {
 			if len(lines) == 0 {
 				first = time.Since(begin)
