@@ -64,6 +64,31 @@ async function editMarker(page, marker) {
   await page.keyboard.insertText(marker)
 }
 
+async function verifyFileTreeSync(page, peer, projectPath) {
+  const csrf = await page.getAttribute('meta[name="ol-csrfToken"]', 'content')
+  const send = (method, suffix, data) => page.request.fetch(baseURL + projectPath + suffix, {
+    method, data, headers: { 'X-CSRF-Token': csrf },
+  })
+  const folder = await send('POST', '/folder', { name: '协作章节' })
+  assert.equal(folder.status(), 200)
+  const folderId = (await folder.json())._id
+  const newDoc = await send('POST', '/doc', { name: '协作校验.tex' })
+  assert.equal(newDoc.status(), 200)
+  const docId = (await newDoc.json())._id
+  const peerEntry = name => peer.getByTestId('file-tree').getByRole('treeitem', { name, exact: true })
+  await peerEntry('协作校验.tex').waitFor({ state: 'visible' })
+  await peerEntry('协作章节').waitFor({ state: 'visible' })
+  const docPath = '/doc/' + docId
+  assert.equal((await send('POST', docPath + '/rename', { name: '校验完成.tex' })).status(), 204)
+  await peerEntry('校验完成.tex').waitFor({ state: 'visible' })
+  assert.equal((await send('POST', docPath + '/move', { folder_id: folderId })).status(), 204)
+  await peerEntry('校验完成.tex').waitFor({ state: 'hidden' })
+  await peerEntry('协作章节').getByText('协作章节', { exact: true }).click()
+  await peerEntry('校验完成.tex').waitFor({ state: 'visible' })
+  assert.equal((await send('DELETE', docPath)).status(), 204)
+  await peerEntry('校验完成.tex').waitFor({ state: 'hidden' })
+}
+
 async function verifyEditorSave(page, path, markers, removed = []) {
   await page.waitForFunction(async ({ download, markers, removed }) => {
     const response = await fetch(download, { cache: 'no-store' })
@@ -224,6 +249,7 @@ async function main() {
           await verifyEditorSave(page, path, [project.saveMarker])
           await waitForMarkers(peer, [project.saveMarker])
         }
+        await verifyFileTreeSync(page, peer, path)
         await peer.close()
       }
     } catch (error) {

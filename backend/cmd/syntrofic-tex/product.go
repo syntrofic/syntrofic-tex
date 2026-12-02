@@ -50,6 +50,7 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 	}
 	documents := collaboration.NewStore(db)
 	liveEditor := realtime.New(ctx, projectService, documents, identity)
+	projectService.ConfigureTreeEvents(liveEditor.PublishProjectEvent)
 	mailConfig := projects.InvitationMailConfig{
 		SiteURL:  os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"),
 		Address:  os.Getenv("SYNTROFIC_TEX_SMTP_ADDRESS"),

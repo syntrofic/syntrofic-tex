@@ -38,6 +38,7 @@ type Service struct {
 	db      *sql.DB
 	images  *ImageStore
 	sharing sharingSettings
+	tree    treeEvents
 }
 
 func New(db *sql.DB) *Service {

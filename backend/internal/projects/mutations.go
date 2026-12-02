@@ -78,6 +78,8 @@ func (s *Service) addEntry(ctx context.Context, userID, projectID, parentID, kin
 	if !validEntryName(name) {
 		return entry{}, ErrInvalid
 	}
+	unlock := s.lockTree(projectID)
+	defer unlock()
 	var created entry
 	err := s.modify(ctx, userID, projectID, editorRole, func(tx *sql.Tx) error {
 		parent, err := folderID(ctx, tx, projectID, parentID)
@@ -102,7 +104,17 @@ func (s *Service) addEntry(ctx context.Context, userID, projectID, parentID, kin
 		}
 		return touchProject(ctx, tx, projectID, userID)
 	})
-	return created, err
+	if err != nil {
+		return entry{}, err
+	}
+	if kind == "folder" {
+		s.publishTree(ctx, projectID, "reciveNewFolder", created.parentID,
+			Folder{ID: created.id, Name: created.name, Folders: []Folder{}, Docs: []Document{}, Files: []File{}})
+	} else {
+		s.publishTree(ctx, projectID, "reciveNewDoc", created.parentID,
+			Document{ID: created.id, Name: created.name})
+	}
+	return created, nil
 }
 
 func editableEntry(ctx context.Context, tx *sql.Tx, projectID, entryID, kind string) (string, error) {
@@ -129,7 +141,9 @@ func (s *Service) renameEntry(ctx context.Context, userID, projectID, kind, entr
 	if !validEntryName(name) {
 		return ErrInvalid
 	}
-	return s.modify(ctx, userID, projectID, editorRole, func(tx *sql.Tx) error {
+	unlock := s.lockTree(projectID)
+	defer unlock()
+	err := s.modify(ctx, userID, projectID, editorRole, func(tx *sql.Tx) error {
 		if _, err := editableEntry(ctx, tx, projectID, entryID, kind); err != nil {
 			return err
 		}
@@ -140,13 +154,20 @@ func (s *Service) renameEntry(ctx context.Context, userID, projectID, kind, entr
 		}
 		return touchProject(ctx, tx, projectID, userID)
 	})
+	if err == nil {
+		s.publishTree(ctx, projectID, "reciveEntityRename", entryID, name)
+	}
+	return err
 }
 
 func (s *Service) moveEntry(ctx context.Context, userID, projectID, kind, entryID, destination string) error {
 	if destination == "" {
 		return ErrInvalid
 	}
-	return s.modify(ctx, userID, projectID, editorRole, func(tx *sql.Tx) error {
+	unlock := s.lockTree(projectID)
+	defer unlock()
+	moved := false
+	err := s.modify(ctx, userID, projectID, editorRole, func(tx *sql.Tx) error {
 		parent, err := editableEntry(ctx, tx, projectID, entryID, kind)
 		if err != nil {
 			return err
@@ -182,12 +203,19 @@ func (s *Service) moveEntry(ctx context.Context, userID, projectID, kind, entryI
 		if err != nil {
 			return constraintError(err)
 		}
+		moved = true
 		return touchProject(ctx, tx, projectID, userID)
 	})
+	if err == nil && moved {
+		s.publishTree(ctx, projectID, "reciveEntityMove", entryID, destination)
+	}
+	return err
 }
 
 func (s *Service) deleteEntry(ctx context.Context, userID, projectID, kind, entryID string) error {
-	return s.modify(ctx, userID, projectID, editorRole, func(tx *sql.Tx) error {
+	unlock := s.lockTree(projectID)
+	defer unlock()
+	err := s.modify(ctx, userID, projectID, editorRole, func(tx *sql.Tx) error {
 		if _, err := editableEntry(ctx, tx, projectID, entryID, kind); err != nil {
 			if kind == "folder" && errors.Is(err, ErrInvalid) {
 				return errRootFolder
@@ -200,6 +228,10 @@ func (s *Service) deleteEntry(ctx context.Context, userID, projectID, kind, entr
 		}
 		return touchProject(ctx, tx, projectID, userID)
 	})
+	if err == nil {
+		s.publishTree(ctx, projectID, "removeEntity", entryID)
+	}
+	return err
 }
 
 func (s *Service) renameProject(ctx context.Context, userID, projectID, name string) error {
@@ -207,10 +239,19 @@ func (s *Service) renameProject(ctx context.Context, userID, projectID, name str
 	if err != nil {
 		return err
 	}
-	return s.modify(ctx, userID, projectID, func(role string) bool { return role == "owner" }, func(tx *sql.Tx) error {
+	unlock := s.lockTree(projectID)
+	defer unlock()
+	err = s.modify(ctx, userID, projectID, func(role string) bool { return role == "owner" }, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE syntrofic_tex.projects SET name = $2 WHERE id = $1`, projectID, normalized)
-		return err
+		if err != nil {
+			return err
+		}
+		return touchProject(ctx, tx, projectID, userID)
 	})
+	if err == nil {
+		s.publishTree(ctx, projectID, "projectNameUpdated", normalized)
+	}
+	return err
 }
 
 func (s *Service) setMemberState(ctx context.Context, userID, projectID, state string, value bool) error {
@@ -264,7 +305,9 @@ func (s *Service) updateSettings(ctx context.Context, userID, projectID string, 
 		}
 		return editorRole(role)
 	}
-	return s.modify(ctx, userID, projectID, canUpdate, func(tx *sql.Tx) error {
+	unlock := s.lockTree(projectID)
+	defer unlock()
+	err := s.modify(ctx, userID, projectID, canUpdate, func(tx *sql.Tx) error {
 		for _, id := range []*string{input.RootDocID, input.MainBibliographyDocID} {
 			if id != nil {
 				if _, err := editableEntry(ctx, tx, projectID, *id, "doc"); err != nil {
@@ -284,6 +327,10 @@ func (s *Service) updateSettings(ctx context.Context, userID, projectID string, 
 		}
 		return touchProject(ctx, tx, projectID, userID)
 	})
+	if err == nil {
+		s.publishSettings(ctx, projectID, input)
+	}
+	return err
 }
 
 // ReadDocument returns the caller's authorized document content, version and role.
