@@ -3,6 +3,7 @@ package texexec
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"errors"
 	"os"
 	"slices"
@@ -13,6 +14,34 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
+
+//go:embed python-compat/smoke.py
+var compatiblePythonSmoke string
+
+func TestCompatiblePythonImage(t *testing.T) {
+	socket, image := os.Getenv("SYNTROFIC_TEX_TEST_DOCKER_SOCKET"), os.Getenv("SYNTROFIC_TEX_TEST_PYTHON_COMPAT_IMAGE")
+	if socket == "" || image == "" {
+		t.Skip("set the local gVisor Docker socket and the immutable compatibility image")
+	}
+	executor, err := New(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := executor.CheckPython(t.Context(), image); err != nil {
+		t.Fatal(err)
+	}
+	input := compilejobs.PythonInput{Script: "smoke.py", Snapshot: projects.Snapshot{Files: []projects.SnapshotFile{
+		{Path: "smoke.py", Kind: "doc", Content: []byte(compatiblePythonSmoke)},
+	}}}
+	var output []compilejobs.PythonLine
+	result, err := executor.RunPython(t.Context(), input, func(line compilejobs.PythonLine) error {
+		output = append(output, line)
+		return nil
+	})
+	if err != nil || result.Status != compilejobs.StatusSuccess {
+		t.Fatalf("native packages failed in gVisor: status=%q error=%v log=%+v", result.Status, err, output)
+	}
+}
 
 func TestPinnedPythonRunner(t *testing.T) {
 	socket := os.Getenv("SYNTROFIC_TEX_TEST_DOCKER_SOCKET")
@@ -111,6 +140,7 @@ await pending
 		{"scientific notation", "1e-7", "1e-7"},
 		{"positive infinity", `float("inf")`, "Infinity"},
 		{"signed zero", "-0.0", "0"},
+		{"integer subclass", "class Value(int):\n    def __str__(self): return 'custom'\nValue(7)", "7"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var lines []compilejobs.PythonLine
@@ -128,7 +158,12 @@ await pending
 		var lines []compilejobs.PythonLine
 		result, err := executor.RunPython(t.Context(), input(`
 import atexit
-atexit.register(lambda: [print("exit output", index) for index in range(6000)])
+import sys
+def cleanup():
+    print("cleanup diagnostic", file=sys.stderr)
+    for index in range(6000):
+        print("exit output", index)
+atexit.register(cleanup)
 for index in range(6000):
     print("before failure", index, "x" * 128)
 raise ValueError("final exception survives output flood")

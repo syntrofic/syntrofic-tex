@@ -1,0 +1,20 @@
+# Native equivalents for Python Runner's scientific and document workflows.
+# Pyodide 0.29.3 pins except Matplotlib 3.9.2, the native CPython 3.13 wheel.
+# CPU XGBoost and headless OpenCV expose the expected Python module names.
+astropy==7.0.1
+biopython==1.85
+lxml==6.0.2
+matplotlib==3.9.2
+networkx==3.4.2
+numpy==2.2.5
+opencv-python-headless==4.11.0.86
+pandas==2.3.3
+pillow==11.3.0
+pyarrow==22.0.0
+pymupdf==1.26.3
+scikit-learn==1.7.0
+scipy==1.14.1
+shapely==2.0.7
+statsmodels==0.14.4
+sympy==1.13.3
+xgboost-cpu==2.1.4

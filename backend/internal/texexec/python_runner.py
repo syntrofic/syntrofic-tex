@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 
 WORKSPACE = Path("/project")
@@ -37,10 +38,12 @@ import math
 import os
 from pathlib import Path
 import sys
+import traceback
 import __future__
 
 workspace = Path("/project")
 script = workspace / sys.argv[1]
+diagnostic_fd = int(sys.argv[2])
 source = script.read_bytes()
 sys.path[:0] = [str(script.parent), str(workspace)]
 sys.argv = [str(script)]
@@ -59,6 +62,19 @@ def record_read(event, args):
         os.write(destination, (name + "\n").encode("utf-8", errors="replace"))
 
 sys.addaudithook(record_read)
+
+
+def report_exception(error_type, error, frame):
+    try:
+        message = traceback.format_exception_only(error_type, error)[-1].strip()
+        os.write(diagnostic_fd, message[:16384].encode("utf-8", errors="replace")[:16384])
+    except OSError:
+        pass
+    finally:
+        sys.__excepthook__(error_type, error, frame)
+
+
+sys.excepthook = report_exception
 module = ast.parse(source, filename=str(script))
 expression = None
 if module.body and isinstance(module.body[-1], ast.Expr):
@@ -89,8 +105,12 @@ else:
 def format_last_value(value):
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, int):
+        return str(int.__int__(value))
+    if isinstance(value, str):
+        return str.__str__(value)
     if isinstance(value, float):
-        value = float(value)
+        value = float.__float__(value)
         if math.isnan(value):
             return "NaN"
         if math.isinf(value):
@@ -114,15 +134,20 @@ def publish(stream, line):
 
 
 def run_script(script):
+    with tempfile.TemporaryFile(dir="/work") as diagnostic:
+        return run_with_diagnostic(script, diagnostic)
+
+
+def run_with_diagnostic(script, diagnostic):
     child = subprocess.Popen(
-        [sys.executable, "-I", "-u", "-B", "-c", SCRIPT, script],
+        [sys.executable, "-I", "-u", "-B", "-c", SCRIPT, script, str(diagnostic.fileno())],
         cwd=WORKSPACE,
         env={**os.environ, "MPLBACKEND": "Agg", "MPLCONFIGDIR": "/work/matplotlib",
              "OPENBLAS_NUM_THREADS": "1"},
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        close_fds=True,
+        pass_fds=(diagnostic.fileno(),),
     )
     sent_bytes = 0
     sent_lines = 0
@@ -183,7 +208,12 @@ def run_script(script):
         publish(stream, line)
     if status == 0:
         return None
-    if last_stderr is not None and not any(entry is last_stderr for entry in tail):
+    diagnostic.seek(0)
+    exception = diagnostic.read(MAX_LINE_BYTES).decode("utf-8", errors="ignore")
+    if tail and exception:
+        if not any(stream == "stderr" and exception == line for stream, line, _ in tail):
+            publish("stderr", exception)
+    elif last_stderr is not None and not any(entry is last_stderr for entry in tail):
         publish(last_stderr[0], last_stderr[1])
     if failure == "ModuleNotFoundError":
         publish("stderr", "Only packages in this Python runtime are available. Runtime package installation is unavailable.")
