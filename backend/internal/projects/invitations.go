@@ -2,7 +2,6 @@ package projects
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -243,7 +242,7 @@ func (s *Service) PreviewInvitation(ctx context.Context, userID, projectID, toke
 }
 
 func (s *Service) acceptInvite(ctx context.Context, userID, projectID, token string, reusable bool) error {
-	if !objectID.MatchString(projectID) || !validInviteToken(token) {
+	if !objectID.MatchString(projectID) || reusable && !validSharingToken(token) || !reusable && !validInviteToken(token) {
 		return ErrNotFound
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -261,7 +260,7 @@ func (s *Service) acceptInvite(ctx context.Context, userID, projectID, token str
 		if err != nil {
 			return err
 		}
-		if link.role == "" || !hmac.Equal([]byte(link.Token), []byte(token)) {
+		if link.role == "" || !s.matchesSharingToken(projectID, link, token) {
 			return ErrNotFound
 		}
 		role = link.role

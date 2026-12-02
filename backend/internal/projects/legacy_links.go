@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"strings"
 )
 
 var (
@@ -95,6 +96,50 @@ func (s *Service) legacyCipher() (cipher.AEAD, error) {
 	return cipher.NewGCMWithRandomNonce(block)
 }
 
+// ImportLegacyLinks stores established source links with the same key and
+// encryption format used when the project owner creates links in the editor.
+func (s *Service) ImportLegacyLinks(ctx context.Context, tx *sql.Tx, projectID, read, edit, prefix string, dryRun bool) error {
+	if !s.SharesEnabled() || !ValidLegacyShareToken(read, true) || !ValidLegacyShareToken(edit, false) ||
+		prefix != strings.TrimRight(edit, "abcdefghijklmnopqrstuvwxyz") {
+		return ErrInvalid
+	}
+	if dryRun {
+		var exists bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_links
+			WHERE read_digest=$1 OR edit_digest=$2)`, s.legacyDigest("read", read), s.legacyDigest("edit", edit)).Scan(&exists)
+		if err == nil && exists {
+			return errors.New("source project sharing links collide with existing links")
+		}
+		return err
+	}
+	tokens := legacyTokens{ReadOnly: read, ReadOnlyHash: tokenHashPrefix(read), ReadAndWrite: edit,
+		ReadAndWriteHash: tokenHashPrefix(edit), EditPrefix: prefix}
+	seal, err := s.legacyCipher()
+	if err != nil {
+		return err
+	}
+	created, err := s.insertLegacyTokens(ctx, tx, seal, projectID, tokens)
+	if err == nil && !created {
+		return errors.New("source project sharing links collide with existing links")
+	}
+	return err
+}
+
+func (s *Service) insertLegacyTokens(ctx context.Context, tx *sql.Tx, seal cipher.AEAD, projectID string, tokens legacyTokens) (bool, error) {
+	encoded, err := json.Marshal(tokens)
+	if err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_legacy_links (project_id,read_digest,edit_digest,sealed_tokens)
+		VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, projectID, s.legacyDigest("read", tokens.ReadOnly),
+		s.legacyDigest("edit", tokens.ReadAndWrite), seal.Seal(nil, nil, encoded, []byte(projectID)))
+	if err != nil {
+		return false, err
+	}
+	created, err := result.RowsAffected()
+	return created == 1, err
+}
+
 func (s *Service) ensureLegacyTokens(ctx context.Context, tx *sql.Tx, projectID string) error {
 	var exists bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_links WHERE project_id=$1)`, projectID).Scan(&exists); err != nil {
@@ -109,22 +154,11 @@ func (s *Service) ensureLegacyTokens(ctx context.Context, tx *sql.Tx, projectID 
 		return err
 	}
 	for range 4 {
-		tokens := newLegacyTokens()
-		encoded, err := json.Marshal(tokens)
+		created, err := s.insertLegacyTokens(ctx, tx, seal, projectID, newLegacyTokens())
 		if err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_legacy_links (project_id,read_digest,edit_digest,sealed_tokens)
-			VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, projectID, s.legacyDigest("read", tokens.ReadOnly),
-			s.legacyDigest("edit", tokens.ReadAndWrite), seal.Seal(nil, nil, encoded, []byte(projectID)))
-		if err != nil {
-			return err
-		}
-		created, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if created == 1 {
+		if created {
 			return nil
 		}
 	}

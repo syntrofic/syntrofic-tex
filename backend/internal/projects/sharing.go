@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"regexp"
 )
 
 type sharingLink struct {
@@ -14,6 +16,52 @@ type sharingLink struct {
 	Token      string `json:"token"`
 	Privileges any    `json:"privileges"`
 	role       string
+	imported   []byte
+}
+
+var importedSharingToken = regexp.MustCompile(`^[a-f0-9]{48}$`)
+
+func validSharingToken(token string) bool {
+	return validInviteToken(token) || importedSharingToken.MatchString(token)
+}
+
+func (s *Service) importedLinkDigest(projectID string, sourceDigest []byte) []byte {
+	mac := hmac.New(sha256.New, s.sharing.linkKey)
+	mac.Write([]byte("syntrofic-tex:imported-sharing-link:" + projectID + ":"))
+	mac.Write(sourceDigest)
+	return mac.Sum(nil)
+}
+
+func (s *Service) matchesSharingToken(projectID string, link sharingLink, token string) bool {
+	if hmac.Equal([]byte(link.Token), []byte(token)) {
+		return true
+	}
+	if len(link.imported) != sha256.Size || !importedSharingToken.MatchString(token) {
+		return false
+	}
+	digest := hmac.New(sha256.New, []byte("overleaf-token-invite"))
+	digest.Write([]byte(token))
+	return hmac.Equal(link.imported, s.importedLinkDigest(projectID, digest.Sum(nil)))
+}
+
+// ImportReusableLink brings an offline snapshot's reusable link into a new
+// project without fetching or decrypting any old bearer token.
+func (s *Service) ImportReusableLink(ctx context.Context, tx *sql.Tx, projectID, linkID, role, tokenHMAC string, dryRun bool) error {
+	sourceDigest, err := hex.DecodeString(tokenHMAC)
+	if !s.SharesEnabled() || !objectID.MatchString(linkID) || !collaborationRole(role) || err != nil || len(sourceDigest) != sha256.Size {
+		return ErrInvalid
+	}
+	if dryRun {
+		var exists bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM syntrofic_tex.project_sharing_links WHERE id=$1)`, linkID).Scan(&exists)
+		if err == nil && exists {
+			return errors.New("source reusable sharing link conflicts with a target link")
+		}
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_sharing_links (project_id,id,role,imported_token_digest)
+		VALUES ($1,$2,$3,$4)`, projectID, linkID, role, s.importedLinkDigest(projectID, sourceDigest))
+	return err
 }
 
 type linkValidation struct {
@@ -27,8 +75,8 @@ func (s *Service) loadSharingLink(ctx context.Context, tx *sql.Tx, projectID str
 		return sharingLink{}, ErrNotFound
 	}
 	var link sharingLink
-	err := tx.QueryRowContext(ctx, `SELECT id, coalesce(role,'') FROM syntrofic_tex.project_sharing_links
-		WHERE project_id=$1`, projectID).Scan(&link.ID, &link.role)
+	err := tx.QueryRowContext(ctx, `SELECT id, coalesce(role,''), imported_token_digest FROM syntrofic_tex.project_sharing_links
+		WHERE project_id=$1`, projectID).Scan(&link.ID, &link.role, &link.imported)
 	if err != nil {
 		return sharingLink{}, notFound(err)
 	}
@@ -61,7 +109,9 @@ func (s *Service) setSharingLink(ctx context.Context, userID, projectID, role st
 			}
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_sharing_links (project_id,id,role)
-			VALUES ($1,$2,NULLIF($3,'')) ON CONFLICT (project_id) DO UPDATE SET role=EXCLUDED.role`, projectID, id(), role)
+			VALUES ($1,$2,NULLIF($3,'')) ON CONFLICT (project_id) DO UPDATE SET role=EXCLUDED.role,
+			imported_token_digest=CASE WHEN project_sharing_links.role IS NOT DISTINCT FROM EXCLUDED.role
+				THEN project_sharing_links.imported_token_digest ELSE NULL END`, projectID, id(), role)
 		if err != nil {
 			return err
 		}
@@ -75,7 +125,7 @@ func (s *Service) setSharingLink(ctx context.Context, userID, projectID, role st
 }
 
 func (s *Service) validateSharingLink(ctx context.Context, userID, projectID, token string) (linkValidation, error) {
-	if !objectID.MatchString(projectID) || !validInviteToken(token) {
+	if !objectID.MatchString(projectID) || !validSharingToken(token) {
 		return linkValidation{}, nil
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -90,7 +140,7 @@ func (s *Service) validateSharingLink(ctx context.Context, userID, projectID, to
 	if err != nil {
 		return linkValidation{}, err
 	}
-	if !hmac.Equal([]byte(link.Token), []byte(token)) {
+	if !s.matchesSharingToken(projectID, link, token) {
 		return linkValidation{}, nil
 	}
 	var role, name string

@@ -2,7 +2,6 @@ package projects
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
@@ -123,7 +122,7 @@ func (s *Service) HasPublicSharingLink(ctx context.Context, projectID string) (b
 }
 
 func (s *Service) grantModernGuest(w http.ResponseWriter, r *http.Request, projectID, linkToken string) error {
-	if !validInviteToken(linkToken) {
+	if !validSharingToken(linkToken) {
 		return ErrNotFound
 	}
 	return s.issueGuest(w, r, projectID, guestModern, "readOnly", func(tx *sql.Tx) error {
@@ -131,7 +130,7 @@ func (s *Service) grantModernGuest(w http.ResponseWriter, r *http.Request, proje
 		if err != nil {
 			return err
 		}
-		if link.role == "" || !hmac.Equal([]byte(link.Token), []byte(linkToken)) {
+		if link.role == "" || !s.matchesSharingToken(projectID, link, linkToken) {
 			return ErrNotFound
 		}
 		var legacyEnabled bool

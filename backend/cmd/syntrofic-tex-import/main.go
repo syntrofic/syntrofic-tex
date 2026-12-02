@@ -106,7 +106,11 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 			return err
 		}
 	}
-	service, err := legacyimport.New(mongoClient.Database(*mongoDB), files, pg, projects.NewWithImageStore(pg, images), *source, issuer, mapping)
+	projectService := projects.NewWithImageStore(pg, images)
+	if err := projectService.ConfigureSharing(os.Getenv("SYNTROFIC_TEX_SHARING_KEY"), projects.InvitationMailConfig{}, nil); err != nil {
+		return err
+	}
+	service, err := legacyimport.New(mongoClient.Database(*mongoDB), files, pg, projectService, *source, issuer, mapping)
 	if err != nil {
 		return err
 	}
@@ -134,22 +138,36 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 		return err
 	}
 	out := json.NewEncoder(output)
-	var failed int
+	var failedProjects, failedAccounts int
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		result, err := service.Run(ctx, id, *apply)
 		if err != nil {
-			failed++
+			failedProjects++
 			result.Status, result.Error = "failed", err.Error()
 		}
 		if err := out.Encode(result); err != nil {
 			return err
 		}
 	}
-	if failed != 0 {
-		return fmt.Errorf("%d of %d projects failed", failed, len(ids))
+	accounts := service.Accounts()
+	for _, source := range accounts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		result, err := service.RunAccount(ctx, source, *apply)
+		if err != nil {
+			failedAccounts++
+			result.Status, result.Error = "failed", err.Error()
+		}
+		if err := out.Encode(result); err != nil {
+			return err
+		}
+	}
+	if failedProjects != 0 || failedAccounts != 0 {
+		return fmt.Errorf("%d of %d projects and %d of %d mapped account settings failed", failedProjects, len(ids), failedAccounts, len(accounts))
 	}
 	return nil
 }

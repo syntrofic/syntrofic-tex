@@ -18,6 +18,8 @@ new-editor-opt-in new-editor-intro new-editor-intro-2 workbench-rail-popover the
 dimensions-consent dimensions-rail-popover library-new-badge
 `)
 
+func TutorialKeys() []string { return slices.Clone(tutorialKeys) }
+
 func (s *Service) updateTutorial(completed bool) func(http.ResponseWriter, *http.Request, string) {
 	return func(w http.ResponseWriter, r *http.Request, user string) {
 		key := r.PathValue("tutorialKey")

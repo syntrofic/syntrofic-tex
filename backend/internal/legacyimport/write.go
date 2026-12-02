@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -41,7 +40,7 @@ func (i *Importer) Run(ctx context.Context, id string, apply bool) (Result, erro
 			return result, targetError("lock target project", err)
 		}
 	}
-	if err := i.checkUsers(ctx, tx, plan, apply); err != nil {
+	if err := i.checkUsers(ctx, tx, plan.AuthorMapping, apply); err != nil {
 		return result, err
 	}
 	status, err := i.checkTarget(ctx, tx, id, fingerprint[:])
@@ -50,7 +49,14 @@ func (i *Importer) Run(ctx context.Context, id string, apply bool) (Result, erro
 	}
 	if status == "already_imported" {
 		result.Status = status
+		if result.ShareLinks != 0 {
+			result.ShareLinks, result.SharedAccounts = 0, 0
+			result.SharingWarnings = append(result.SharingWarnings, "existing project sharing settings left in place")
+		}
 		return result, nil
+	}
+	if err := i.checkUsers(ctx, tx, plan.Sharing.mapping, apply); err != nil {
+		return result, err
 	}
 	w := projectWriter{tx: tx, plan: plan, projects: i.projects, assets: map[string]projects.LegacyAttachment{}}
 	if err := w.prepareAttachments(ctx, !apply); err != nil {
@@ -60,6 +66,9 @@ func (i *Importer) Run(ctx context.Context, id string, apply bool) (Result, erro
 	if !apply {
 		if err := w.writeTags(ctx, true); err != nil {
 			return result, targetError("check target project tags", err)
+		}
+		if err := w.writeSharing(ctx, true); err != nil {
+			return result, targetError("check project sharing settings", err)
 		}
 		result.Status = "ready"
 		return result, nil
@@ -113,8 +122,7 @@ func (i *Importer) checkTarget(ctx context.Context, tx *sql.Tx, id string, finge
 	return "already_imported", nil
 }
 
-func (i *Importer) checkUsers(ctx context.Context, tx *sql.Tx, p *importPlan, apply bool) error {
-	targets := maps.Clone(p.AuthorMapping)
+func (i *Importer) checkUsers(ctx context.Context, tx *sql.Tx, targets map[string]string, apply bool) error {
 	for _, source := range sortedKeys(targets) {
 		var issuer string
 		var hasSubject bool
@@ -194,6 +202,9 @@ func (w *projectWriter) write(ctx context.Context, source string, fingerprint []
 		if _, err := w.tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_members (project_id,user_id,role,archived,trashed) VALUES ($1,$2,$3,$4,$5)`, p.ID, m.ID, m.Role, m.Archived, m.Trashed); err != nil {
 			return err
 		}
+	}
+	if err := w.writeSharing(ctx, false); err != nil {
+		return err
 	}
 	if err := w.writeTags(ctx, false); err != nil {
 		return err

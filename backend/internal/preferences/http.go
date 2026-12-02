@@ -81,7 +81,7 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request, user string) {
 			locale = &language
 			delete(patch, name)
 		default:
-			if !validSetting(name, value) {
+			if !ValidSetting(name, value) {
 				http.Error(w, "invalid user settings", http.StatusBadRequest)
 				return
 			}
@@ -147,7 +147,7 @@ func SupportedLocale(locale string) bool {
 	}, locale)
 }
 
-func validSetting(name string, value json.RawMessage) bool {
+func ValidSetting(name string, value json.RawMessage) bool {
 	if bytes.Equal(value, []byte("null")) {
 		return false
 	}

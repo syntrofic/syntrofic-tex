@@ -1,5 +1,5 @@
 // Package legacyimport transfers an offline Ayakaleaf CE 6.3.4 snapshot into
-// the Syntrofic TeX application schema. The source account collection is never read.
+// the Syntrofic TeX application schema using explicit Casdoor identity mappings.
 package legacyimport
 
 import (
@@ -34,6 +34,7 @@ type sourceProject struct {
 	PNGToPDF     bool            `bson:"png2pdf"`
 	Root         []folder        `bson:"rootFolder"`
 	Tracking     bson.RawValue   `bson:"track_changes"`
+	PublicAccess string          `bson:"publicAccesLevel"`
 	Overleaf     struct {
 		History struct {
 			ID bson.RawValue `bson:"id"`
@@ -102,7 +103,7 @@ type sourceMessage struct {
 	Edited  *int64        `bson:"edited_at"`
 }
 
-var projectProjection = projection("_id", "owner_ref", "collaberator_refs", "reviewer_refs", "readOnly_refs", "archived", "trashed", "rootDoc_id", "mainBibliographyDoc_id", "lastUpdatedBy", "lastUpdated", "name", "compiler", "imageName", "spellCheckLanguage", "referenceFormat", "png2pdf", "rootFolder", "track_changes", "overleaf.history.id")
+var projectProjection = projection("_id", "owner_ref", "collaberator_refs", "reviewer_refs", "readOnly_refs", "archived", "trashed", "rootDoc_id", "mainBibliographyDoc_id", "lastUpdatedBy", "lastUpdated", "name", "compiler", "imageName", "spellCheckLanguage", "referenceFormat", "png2pdf", "rootFolder", "track_changes", "overleaf.history.id", "publicAccesLevel")
 
 func projection(fields ...string) bson.D {
 	result := make(bson.D, 0, len(fields))

@@ -68,6 +68,9 @@ type Result struct {
 	Labels          int      `json:"labels"`
 	Tags            int      `json:"tags"`
 	Messages        int      `json:"messages"`
+	ShareLinks      int      `json:"share_links,omitempty"`
+	SharedAccounts  int      `json:"link_members,omitempty"`
+	SharingWarnings []string `json:"sharing_warnings,omitempty"`
 	UnmappedAuthors []string `json:"unmapped_authors,omitempty"`
 	Error           string   `json:"error,omitempty"`
 }
@@ -87,7 +90,8 @@ type importPlan struct {
 	Labels                            []sourceLabel
 	Tags                              []sourceTag
 	AuthorMapping                     map[string]string
-	UnknownAuthors                    []string `json:"-"`
+	UnknownAuthors                    []string       `json:"-"`
+	Sharing                           projectSharing `json:"-"`
 }
 
 type entry struct {
@@ -107,7 +111,8 @@ type member struct {
 }
 
 func (p *importPlan) status() Result {
-	result := Result{Project: p.ID, Members: len(p.Members), History: len(p.History), Labels: len(p.Labels), Tags: len(p.Tags), Messages: len(p.Messages), UnmappedAuthors: uniqueIDs(p.UnknownAuthors)}
+	result := Result{Project: p.ID, Members: len(p.Members), History: len(p.History), Labels: len(p.Labels), Tags: len(p.Tags), Messages: len(p.Messages), UnmappedAuthors: uniqueIDs(p.UnknownAuthors),
+		ShareLinks: p.Sharing.linkCount(), SharedAccounts: len(p.Sharing.members), SharingWarnings: p.Sharing.warnings}
 	for _, item := range p.Tree {
 		switch item.Kind {
 		case "doc":
@@ -162,6 +167,9 @@ func (i *Importer) build(ctx context.Context, id string) (*importPlan, error) {
 		return nil, err
 	}
 	if err := i.readTags(ctx, p); err != nil {
+		return nil, err
+	}
+	if err := i.readSharing(ctx, p, src); err != nil {
 		return nil, err
 	}
 	p.UpdatedBy = p.author(i.users, sourceKey(src.UpdatedBy))
