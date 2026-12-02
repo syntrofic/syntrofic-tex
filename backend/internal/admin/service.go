@@ -27,6 +27,7 @@ var (
 	ErrNotFound     = errors.New("admin record not found")
 	errBadRequest   = errors.New("invalid admin request")
 	errOwnAI        = errors.New("cannot change personal AI access or usage")
+	errOwnFeatures  = errors.New("cannot change the features of your own account")
 	localID         = regexp.MustCompile(`^[0-9a-f]{24}$`)
 )
 
@@ -139,7 +140,7 @@ func writeAdminError(w http.ResponseWriter, err error) {
 		status, detail = http.StatusForbidden, ErrForbidden.Error()
 	case errors.Is(err, ErrNotFound):
 		status, detail = http.StatusNotFound, ErrNotFound.Error()
-	case errors.Is(err, errBadRequest), errors.Is(err, errOwnAI):
+	case errors.Is(err, errBadRequest), errors.Is(err, errOwnAI), errors.Is(err, errOwnFeatures):
 		status, detail = http.StatusBadRequest, err.Error()
 	}
 	writeJSON(w, status, map[string]string{"message": detail})

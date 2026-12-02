@@ -18,7 +18,26 @@ async function main() {
     const users = page.locator('#admin-users-root')
     await users.locator('a[href="/admin/user/' + userID + '"]').first().click()
     await page.waitForURL('**/admin/user/' + userID)
-    await page.locator('#admin-user-root').getByText('Local project customer', { exact: false }).first().waitFor()
+    const account = page.locator('#admin-user-root')
+    await account.getByText('Local project customer', { exact: false }).first().waitFor()
+    await account.getByRole('tab', { name: 'Features', exact: true }).click()
+    await account.getByRole('button', { name: 'Edit', exact: true }).click()
+    const timeout = account.locator('#admin-user-feature-compileTimeout')
+    assert.ok(Number(await timeout.inputValue()) > 0)
+    await timeout.fill('96')
+    await account.locator('#admin-user-feature-trackChanges').uncheck()
+    await account.locator('#admin-user-feature-versioning').uncheck()
+    assert.equal(await account.locator('#admin-user-feature-gitBridge').count(), 0)
+    const update = page.waitForResponse(response =>
+      response.request().method() === 'POST' && response.url().endsWith(`/admin/user/${userID}/update`)
+    )
+    await account.getByRole('button', { name: 'Save', exact: true }).click()
+    const saved = await update
+    assert.equal(saved.status(), 200)
+    assert.deepEqual((await saved.json()).features, {
+      compileTimeout: 96, versioning: false, trackChanges: false, collaborators: -1,
+    })
+    await account.getByText('96s', { exact: true }).waitFor()
     const projectsLoaded = page.waitForResponse(response => response.url().includes('/admin/projects/list'))
     await page.goto('/admin/project')
     assert.equal((await projectsLoaded).status(), 200)
@@ -50,6 +69,26 @@ async function main() {
       const download = await owner.request.get(`/project/${projectID}/doc/${copy.id}/download`)
       assert.equal(download.status(), 200)
       assert.equal(await download.text(), 'Historical browser test document')
+      const editor = await owner.newPage()
+      const joined = new Promise(resolve => {
+        editor.on('websocket', socket => {
+          socket.on('framereceived', ({ payload }) => {
+            if (typeof payload !== 'string' || !payload.startsWith('5:::')) return
+            const { name, args } = JSON.parse(payload.slice(4))
+            if (name === 'joinProjectResponse') resolve(args[0].project)
+          })
+        })
+      })
+      await editor.goto(`/project/${projectID}`)
+      const compileSettings = JSON.parse(await editor.getAttribute('meta[name="ol-compileSettings"]', 'content'))
+      assert.equal(compileSettings.compileTimeout, 96)
+      const state = await Promise.race([
+        joined,
+        editor.waitForTimeout(10000).then(() => { throw new Error('Editor did not connect') }),
+      ])
+      assert.equal(state.features.versioning, false)
+      assert.equal(state.features.trackChanges, false)
+      assert.equal(state.features.trackChangesVisible, true)
     } finally {
       await owner.close()
     }

@@ -265,11 +265,41 @@ func TestAdminUsesCasdoorSessionAndAuditsActions(t *testing.T) {
 	call(actor, http.MethodPost, userPath+"/update", "valid", "{\"aiFeatures\":{\"enabled\":false},\"email\":\"other@example.test\"}", 400, nil)
 	call(actor, http.MethodPost, actorPath+"/update", "valid", "{\"aiFeatures\":{\"enabled\":false}}", 400, nil)
 	call(actor, http.MethodPost, actorPath+"/ai-usage/reset", "valid", "", 400, nil)
-	var settings map[string]aiSetting
-	call(actor, http.MethodPost, userPath+"/update", "valid", "{\"aiFeatures\":{\"enabled\":false}}", 200, &settings)
+	call(target, http.MethodPost, userPath+"/update", "valid", `{"features":{"versioning":false}}`, 403, nil)
+	call(actor, http.MethodPost, actorPath+"/update", "valid", `{"features":{"trackChanges":false}}`, 400, nil)
+	call(actor, http.MethodPost, userPath+"/update", "valid", `{"features":{"compileTimeout":601},"aiFeatures":{"enabled":false}}`, 400, nil)
+	call(actor, http.MethodPost, userPath+"/update", "valid", `{"features":{"gitBridge":false}}`, 400, nil)
+	unchanged, err := gateway.Access(ctx, targetID)
+	if err != nil || !unchanged.Allowed {
+		t.Fatal("invalid feature input also modified AI access")
+	}
+	var settings struct {
+		AIFeatures aiSetting
+		Features   userFeatures
+	}
+	call(actor, http.MethodPost, userPath+"/update", "valid", `{"features":{"compileTimeout":96,"versioning":false,"trackChanges":false},"aiFeatures":{"enabled":false}}`, 200, &settings)
 	access, err := gateway.Access(ctx, targetID)
-	if err != nil || access.Allowed || settings["aiFeatures"].Enabled {
+	if err != nil || access.Allowed || settings.AIFeatures.Enabled {
 		t.Fatalf("gateway access after disable = %+v / %v", access, err)
+	}
+	if settings.Features.CompileTimeout != 96 || settings.Features.Versioning || settings.Features.TrackChanges {
+		t.Fatalf("admin update has incorrect feature values: %+v", settings.Features)
+	}
+	call(actor, http.MethodGet, "/user-details/"+targetID, "", "", 200, &details)
+	if details.User.Features != settings.Features {
+		t.Fatal("user reload did not retain per-account overrides")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_members(project_id,user_id,role)
+		VALUES ($1,$2,'readAndWrite')`, project.ID, actorID); err != nil {
+		t.Fatal(err)
+	}
+	view, err := store.OpenProject(ctx, actorID, project.ID)
+	if err != nil || view.Features.CompileTimeout != 96 || view.Features.Versioning || view.Features.TrackChanges {
+		t.Fatalf("editor used the collaborator's features: %+v / %v", view.Features, err)
+	}
+	snapshot, err := store.SnapshotForCompile(ctx, actorID, project.ID)
+	if err != nil || snapshot.CompileTimeoutSeconds != 96 {
+		t.Fatalf("compile snapshot has timeout %d / %v", snapshot.CompileTimeoutSeconds, err)
 	}
 	var usage AIUsage
 	call(actor, http.MethodGet, userPath+"/ai-usage", "", "", 200, &usage)

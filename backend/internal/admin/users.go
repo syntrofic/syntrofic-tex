@@ -83,7 +83,7 @@ type UserDetails struct {
 	Emails      []Email         `json:"emails"`
 	Identifiers []AuthMethod    `json:"identifiers"`
 	Locked      map[string]bool `json:"locked"`
-	Features    map[string]int  `json:"features"`
+	Features    userFeatures    `json:"features"`
 	AIEnabled   bool            `json:"aiEnabled"`
 }
 
@@ -291,10 +291,9 @@ func (s *Service) UserPage(ctx context.Context, id string) (UserDetailsPage, err
 	}
 	result := UserDetailsPage{SessionUserID: actor.ID, CasdoorManaged: true}
 	result.User = UserDetails{
-		UserRow:  UserRow{ID: id, IsAdmin: s.IsAdmin(id)},
-		Emails:   []Email{},
-		Locked:   map[string]bool{"details": true, "isAdmin": true},
-		Features: map[string]int{"collaborators": -1, "compileTimeout": 60},
+		UserRow: UserRow{ID: id, IsAdmin: s.IsAdmin(id)},
+		Emails:  []Email{},
+		Locked:  map[string]bool{"details": true, "isAdmin": true},
 	}
 	target := &result.User
 	var issuer, subject string
@@ -313,6 +312,10 @@ func (s *Service) UserPage(ctx context.Context, id string) (UserDetailsPage, err
 			&target.LastLoggedIn, &target.LastActive, &target.AIEnabled)
 	if err != nil {
 		return result, missingRecord(err)
+	}
+	target.Features, err = s.userFeatures(ctx, tx, id)
+	if err != nil {
+		return result, err
 	}
 	target.AuthMethods = []AuthMethod{{Type: "oidc", ProviderID: issuer, Name: "Casdoor"}}
 	target.Identifiers = []AuthMethod{{Type: "oidc", ProviderID: issuer, Name: "Casdoor", ExternalUserID: subject}}

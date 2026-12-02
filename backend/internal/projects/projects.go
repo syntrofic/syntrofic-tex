@@ -18,6 +18,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
@@ -464,6 +465,10 @@ func (s *Service) OpenProject(ctx context.Context, userID, projectID string) (Pr
 	if err != nil {
 		return ProjectView{}, err
 	}
+	features, err := accountfeatures.ForUser(ctx, tx, p.owner.ID, s.compile.CompileTimeoutSeconds())
+	if err != nil {
+		return ProjectView{}, err
+	}
 	rootID, children, err := readEntries(ctx, tx, projectID, false)
 	if err != nil {
 		return ProjectView{}, err
@@ -518,7 +523,8 @@ func (s *Service) OpenProject(ctx context.Context, userID, projectID string) (Pr
 		Owner: owner, Members: members, Invites: invites, PrivilegeLevel: p.role,
 		EditAccessRequests: accessRequests, MyAccessRequest: myRequest, SharingLinksEnabled: s.sharing.linkKey != nil,
 		RestrictedTokenMember: p.legacyMember,
-		Features:              ProjectFeatures{Collaborators: -1, Versioning: FullProjectHistory && !p.legacyMember, CompileTimeout: s.compile.CompileTimeoutSeconds(), CompileGroup: "standard"},
+		Features: ProjectFeatures{Collaborators: -1, Versioning: features.Versioning && !p.legacyMember,
+			CompileTimeout: features.CompileTimeout, CompileGroup: "standard", TrackChanges: features.TrackChanges && !p.legacyMember},
 	}, tx.Commit()
 }
 
@@ -631,6 +637,9 @@ type Snapshot struct {
 	ImageName          string
 	Png2PDF            bool
 	Files              []SnapshotFile
+
+	// Captured for compile submission, which persists its timeout separately.
+	CompileTimeoutSeconds int `json:"-"`
 }
 
 // Snapshot reads an authorized project's complete set of files in one PostgreSQL snapshot.
@@ -676,6 +685,13 @@ func (s *Service) snapshot(ctx context.Context, userID, projectID string, mode s
 	out := Snapshot{
 		ProjectID: p.id, Name: p.name, Revision: p.revision, Compiler: p.compiler, ImageName: p.imageName,
 		Png2PDF: p.png2pdf, SpellCheckLanguage: p.spellCheckLanguage, Files: []SnapshotFile{},
+	}
+	if mode == snapshotReferences {
+		features, err := accountfeatures.ForUser(ctx, tx, p.owner.ID, s.compile.CompileTimeoutSeconds())
+		if err != nil {
+			return Snapshot{}, err
+		}
+		out.CompileTimeoutSeconds = features.CompileTimeout
 	}
 	if mode != snapshotText {
 		out.Folders = snapshotFolders(rootID, children)

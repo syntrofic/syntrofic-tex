@@ -1,8 +1,6 @@
 package admin
 
 import (
-	"encoding/json"
-	"io"
 	"net/http"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
@@ -66,20 +64,6 @@ func (s *Service) aiUsageHTTP(_ http.ResponseWriter, r *http.Request, _ auth.Use
 
 func (s *Service) resetAIUsageHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
 	return s.resetAIUsage(r.Context(), actor, r.PathValue("userId"))
-}
-
-func (s *Service) updateUserHTTP(w http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
-	var body struct {
-		AIFeatures struct {
-			Enabled *bool `json:"enabled"`
-		} `json:"aiFeatures"`
-	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&body); err != nil || decoder.Decode(new(any)) != io.EOF || body.AIFeatures.Enabled == nil {
-		return nil, errBadRequest
-	}
-	return s.updateAI(r.Context(), actor, r.PathValue("userId"), *body.AIFeatures.Enabled)
 }
 
 func (s *Service) clearSessionsHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {

@@ -73,6 +73,10 @@ function FeaturesTab({
     useAsync<{ features?: Record<string, unknown>; aiFeatures?: { enabled: boolean } }>()
   const [aiUsage, setAiUsage] = useState<AiUsage | null>(null)
   const aiReset = useAsync<AiUsage>()
+  const otherAccount = user.id !== sessionUserId
+  const canEditFeature = (key: string) =>
+    otherAccount && (!casdoorManaged || key === 'compileTimeout' ||
+      key === 'versioning' || key === 'trackChanges')
 
   useEffect(() => {
     // the existing endpoint
@@ -95,24 +99,28 @@ function FeaturesTab({
     setForm(prev => ({ ...prev, ...update }))
   }
 
+  const collaboratorsChanged =
+    canEditFeature('collaborators') && Number(form.collaborators) !== f.collaborators
+  const compileTimeoutChanged =
+    canEditFeature('compileTimeout') && Number(form.compileTimeout) !== f.compileTimeout
   const validForm =
-    validCollaborators(form.collaborators) &&
-    validCompileTimeout(form.compileTimeout)
+    (!collaboratorsChanged || validCollaborators(form.collaborators)) &&
+    (!compileTimeoutChanged || validCompileTimeout(form.compileTimeout))
 
   // only the changed values go to the update endpoint
   const features: Record<string, unknown> = {}
   for (const key of ALL_BOOL_FEATURES) {
-    if (form[key] !== isOn(f, key)) features[key] = form[key]
+    if (canEditFeature(key) && form[key] !== isOn(f, key)) features[key] = form[key]
   }
   if (validForm) {
-    if (Number(form.collaborators) !== f.collaborators)
+    if (collaboratorsChanged)
       features.collaborators = Number(form.collaborators)
-    if (Number(form.compileTimeout) !== f.compileTimeout)
+    if (compileTimeoutChanged)
       features.compileTimeout = Number(form.compileTimeout)
   }
   const body: Record<string, unknown> = {}
   if (Object.keys(features).length > 0) body.features = features
-  if (form.aiEnabled !== user.aiEnabled)
+  if (otherAccount && form.aiEnabled !== user.aiEnabled)
     body.aiFeatures = { enabled: form.aiEnabled }
   const dirty = Object.keys(body).length > 0
 
@@ -156,7 +164,7 @@ function FeaturesTab({
     on: boolean,
     checked: boolean,
     onChange: (checked: boolean) => void,
-    canEdit = !casdoorManaged
+    canEdit = canEditFeature(key)
   ): [string, React.ReactNode] => [
     label,
     editing && canEdit ? (
@@ -173,10 +181,12 @@ function FeaturesTab({
     ),
   ]
 
-  const boolRow = (key: BoolFeature) =>
-    toggle(key, labels[key], isOn(f, key), form[key], checked =>
-      change({ [key]: checked })
-    )
+  const boolRow = (key: BoolFeature): [string, React.ReactNode] =>
+    casdoorManaged && !(key in f)
+      ? [labels[key], '—']
+      : toggle(key, labels[key], isOn(f, key), form[key], checked =>
+          change({ [key]: checked })
+        )
 
   const numberInput = (
     key: 'collaborators' | 'compileTimeout',
@@ -205,7 +215,7 @@ function FeaturesTab({
         rows={[
           [
             t('collaborators_per_project'),
-            editing && !casdoorManaged
+            editing && canEditFeature('collaborators')
               ? numberInput(
                   'collaborators',
                   validCollaborators(form.collaborators),
@@ -224,7 +234,7 @@ function FeaturesTab({
         rows={[
           [
             t('compile_timeout'),
-            editing && !casdoorManaged
+            editing && canEditFeature('compileTimeout')
               ? numberInput(
                   'compileTimeout',
                   validCompileTimeout(form.compileTimeout),
@@ -245,7 +255,7 @@ function FeaturesTab({
       <DetailsTable
         rows={[
           toggle('ai', t('enabled'), user.aiEnabled, form.aiEnabled, checked =>
-            change({ aiEnabled: checked }), true
+            change({ aiEnabled: checked }), !casdoorManaged || otherAccount
           ),
           [
             t('ai_usage'),

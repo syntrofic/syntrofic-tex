@@ -13,7 +13,7 @@ func (s *Service) projectReviewPayload(ctx context.Context, project projects.Pro
 		return project, nil
 	}
 	project.Features.TrackChangesVisible = true
-	project.Features.TrackChanges = s.review.HasTrackedChanges()
+	project.Features.TrackChanges = project.Features.TrackChanges && s.review.HasTrackedChanges()
 	if !project.Features.TrackChanges {
 		return project, nil
 	}

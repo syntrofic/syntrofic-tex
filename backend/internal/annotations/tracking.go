@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/Deln0r/ygo/persist"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
@@ -74,7 +75,26 @@ func (s *Service) setTrackChanges(w http.ResponseWriter, r *http.Request, tx *sq
 			return projects.ErrInvalid
 		}
 	}
-	settings, err := tracked.SetSettings(r.Context(), tx, caller.project, input.Members, input.Guests)
+	ctx := r.Context()
+	features, err := accountfeatures.ForProject(ctx, tx, caller.project, 0)
+	if err != nil {
+		return missing(err)
+	}
+	if !features.TrackChanges {
+		current, err := tracked.Settings(ctx, tx, caller.project)
+		if err != nil {
+			return err
+		}
+		for member, enabled := range input.Members {
+			if enabled && !current[member] {
+				return projects.ErrForbidden
+			}
+		}
+		if input.Guests != nil && *input.Guests && !current["__guests__"] {
+			return projects.ErrForbidden
+		}
+	}
+	settings, err := tracked.SetSettings(ctx, tx, caller.project, input.Members, input.Guests)
 	if err != nil {
 		return err
 	}

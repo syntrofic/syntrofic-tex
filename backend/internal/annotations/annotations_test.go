@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -253,6 +254,15 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 	})
 	if len(add.Tracked) != 1 || add.Tracked[0].Metadata.Author != owner {
 		t.Fatalf("tracking configuration did not apply to the editor: %+v", add)
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO syntrofic_tex.account_feature_overrides(user_id,track_changes) VALUES ($1,false)`, owner)
+	check(t, err)
+	request("POST", "/track_changes", ownerToken, map[string]any{"on_for": map[string]bool{owner: true, reviewer: true}}, 204)
+	request("POST", "/track_changes", ownerToken, map[string]any{"on_for": map[string]bool{owner: true, reader: true}}, 403)
+	request("POST", "/track_changes", ownerToken, map[string]any{"on_for_guests": true}, 403)
+	if err := projectsService.WriteTextAtPath(ctx, owner, project.ID, "main.tex", false, true,
+		func(before string) (string, error) { return before + "\nNew tracked suggestion", nil }, store.EditDocumentInTx); !errors.Is(err, projects.ErrForbidden) {
+		t.Fatalf("explicit external tracked write with tracking disabled returned %v", err)
 	}
 	accept := "/doc/" + document + "/changes/accept"
 	request("POST", accept, ownerToken, map[string][]string{"change_ids": {add.Tracked[0].ID}}, 204)

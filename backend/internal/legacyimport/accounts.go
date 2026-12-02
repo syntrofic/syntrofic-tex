@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -32,6 +33,7 @@ type AccountResult struct {
 	Words      int    `json:"learned_words"`
 	Tutorials  int    `json:"tutorials"`
 	Tags       int    `json:"personal_tags"`
+	Features   int    `json:"feature_overrides,omitempty"`
 	Error      string `json:"error,omitempty"`
 }
 
@@ -58,10 +60,18 @@ func (i *Importer) RunAccount(ctx context.Context, source string, apply bool) (A
 	if err := i.checkUsers(ctx, tx, map[string]string{source: user}, apply); err != nil {
 		return result, err
 	}
-	already, err := i.importedAccount(ctx, tx, source, user)
-	if err != nil || already {
+	already, featuresImported, err := i.importedAccount(ctx, tx, source, user)
+	if err != nil || featuresImported {
 		result.Status = "already_imported"
 		return result, err
+	}
+	features, err := i.readFeatureOverrides(ctx, source)
+	if err != nil {
+		return result, err
+	}
+	result.Features = features.Count()
+	if already {
+		return i.importExistingAccountFeatures(ctx, tx, result, user, features, apply)
 	}
 	account, err := i.readAccount(ctx, source)
 	if err != nil {
@@ -78,8 +88,8 @@ func (i *Importer) RunAccount(ctx context.Context, source string, apply bool) (A
 		result.Status = "ready"
 		return result, nil
 	}
-	insert, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.legacy_account_imports (source,source_user_id,user_id)
-		VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, i.name, source, user)
+	insert, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.legacy_account_imports (source,source_user_id,user_id,features_imported)
+		VALUES ($1,$2,$3,true) ON CONFLICT DO NOTHING`, i.name, source, user)
 	if err != nil {
 		return result, targetError("record account settings import", err)
 	}
@@ -88,12 +98,15 @@ func (i *Importer) RunAccount(ctx context.Context, source string, apply bool) (A
 		return result, targetError("record account settings import", err)
 	}
 	if created == 0 {
-		_, err := i.importedAccount(ctx, tx, source, user)
+		_, _, err := i.importedAccount(ctx, tx, source, user)
 		result.Status = "already_imported"
 		return result, err
 	}
 	if err := account.write(ctx, tx, user); err != nil {
 		return result, targetError("write account settings", err)
+	}
+	if err := accountfeatures.Import(ctx, tx, user, features); err != nil {
+		return result, targetError("write account features", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return result, targetError("commit account settings", err)
@@ -102,24 +115,25 @@ func (i *Importer) RunAccount(ctx context.Context, source string, apply bool) (A
 	return result, nil
 }
 
-func (i *Importer) importedAccount(ctx context.Context, tx *sql.Tx, source, user string) (bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT source_user_id,user_id FROM syntrofic_tex.legacy_account_imports
+func (i *Importer) importedAccount(ctx context.Context, tx *sql.Tx, source, user string) (bool, bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT source_user_id,user_id,features_imported FROM syntrofic_tex.legacy_account_imports
 		WHERE source=$1 AND (source_user_id=$2 OR user_id=$3)`, i.name, source, user)
 	if err != nil {
-		return false, targetError("check account settings provenance", err)
+		return false, false, targetError("check account settings provenance", err)
 	}
 	defer rows.Close()
 	if !rows.Next() {
-		return false, rows.Err()
+		return false, false, rows.Err()
 	}
 	var original, target string
-	if err := rows.Scan(&original, &target); err != nil {
-		return false, err
+	var featuresImported bool
+	if err := rows.Scan(&original, &target, &featuresImported); err != nil {
+		return false, false, err
 	}
 	if original != source || target != user {
-		return false, errors.New("account settings were already imported with a different mapping")
+		return false, false, errors.New("account settings were already imported with a different mapping")
 	}
-	return true, nil
+	return true, featuresImported, nil
 }
 
 func (i *Importer) readAccount(ctx context.Context, source string) (accountSettings, error) {

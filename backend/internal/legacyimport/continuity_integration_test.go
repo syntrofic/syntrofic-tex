@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -71,6 +72,11 @@ func TestImportAccountAndSharingContinuity(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	insert("users", bson.M{"_id": oldOwner,
 		"hashedPassword": "dropped fixture field", "overleaf": bson.M{"accessToken": "dropped fixture field"},
+		"features": bson.M{"compileTimeout": 239, "versioning": true, "trackChanges": true, "gitBridge": true},
+		"featuresOverrides": []bson.M{
+			{"note": "plan fixture", "features": bson.M{"compileTimeout": 400}},
+			{"note": "admin-panel", "features": bson.M{"compileTimeout": 94, "versioning": false, "trackChanges": false}},
+		},
 		"ace": bson.M{"mode": "vim", "theme": "textmate", "fontSize": 18, "autoComplete": false,
 			"lineHeight": "invalid", "zotero": bson.M{"token": "dropped fixture field"}},
 		"completedTutorials": bson.M{
@@ -179,6 +185,35 @@ func TestImportAccountAndSharingContinuity(t *testing.T) {
 		if apply.Status != "imported" {
 			t.Fatal("account settings were not imported")
 		}
+	}
+	ownerFeatures, err := accountfeatures.ForUser(ctx, db, owner, 180)
+	must(t, err)
+	if ownerFeatures.CompileTimeout != 94 || ownerFeatures.Versioning || ownerFeatures.TrackChanges {
+		t.Fatalf("saved admin settings did not take final precedence: %+v", ownerFeatures)
+	}
+	_, err = db.ExecContext(ctx, `UPDATE syntrofic_tex.legacy_account_imports SET features_imported=false WHERE user_id=$1`, reader)
+	must(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO syntrofic_tex.account_feature_overrides(user_id,compile_timeout) VALUES($1,217)`, reader)
+	must(t, err)
+	_, err = mdb.Collection("users").UpdateOne(ctx, bson.M{"_id": oldReader}, bson.M{"$set": bson.M{
+		"features":     bson.M{"compileTimeout": 48, "versioning": false, "trackChanges": false},
+		"ace.fontSize": 60,
+	}})
+	must(t, err)
+	backfill, err := imp.RunAccount(ctx, oldReader.Hex(), true)
+	must(t, err)
+	if backfill.Status != "imported" || backfill.Features != 3 || backfill.Settings != 0 {
+		t.Fatalf("feature backfill rewrote preferences: %+v", backfill)
+	}
+	readerFeatures, err := accountfeatures.ForUser(ctx, db, reader, 180)
+	must(t, err)
+	if readerFeatures.CompileTimeout != 217 || readerFeatures.Versioning || readerFeatures.TrackChanges {
+		t.Fatalf("feature backfill did not preserve the current target override: %+v", readerFeatures)
+	}
+	backfill, err = imp.RunAccount(ctx, oldReader.Hex(), true)
+	must(t, err)
+	if backfill.Status != "already_imported" {
+		t.Fatal("repeat account feature backfill is not idempotent")
 	}
 	prefs, err := preferences.New(db).Load(ctx, owner)
 	must(t, err)

@@ -6,6 +6,8 @@ import (
 	"path"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 )
 
 func relativeTreePath(value string) ([]string, error) {
@@ -112,6 +114,15 @@ func (s *Service) WriteTextAtPath(ctx context.Context, userID, projectID, value 
 		}
 		if previous.id != "" && previous.kind != "doc" {
 			return ErrInvalid
+		}
+		if track && previous.id != "" {
+			features, err := accountfeatures.ForProject(ctx, tx, projectID, s.compile.CompileTimeoutSeconds())
+			if err != nil {
+				return notFound(err)
+			}
+			if !features.TrackChanges {
+				return ErrForbidden
+			}
 		}
 		var before string
 		if previous.id != "" {

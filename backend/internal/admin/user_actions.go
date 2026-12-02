@@ -64,25 +64,19 @@ type aiSetting struct {
 	Enabled bool `json:"enabled"`
 }
 
-func (s *Service) updateAI(ctx context.Context, actor auth.User, id string, enabled bool) (any, error) {
-	if actor.ID == id {
-		return nil, errOwnAI
+func updateAI(ctx context.Context, tx *sql.Tx, actor auth.User, id string, enabled bool) error {
+	var previous bool
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT enabled FROM syntrofic_tex.user_ai_access WHERE user_id=$1),true)`, id).Scan(&previous); err != nil {
+		return err
 	}
-	err := s.changeUser(ctx, id, func(tx *sql.Tx) error {
-		var previous bool
-		if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT enabled FROM syntrofic_tex.user_ai_access WHERE user_id=$1),true)`, id).Scan(&previous); err != nil {
-			return err
-		}
-		if previous == enabled {
-			return nil
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.user_ai_access(user_id,enabled)
-			VALUES ($1,$2) ON CONFLICT (user_id) DO UPDATE SET enabled=excluded.enabled`, id, enabled); err != nil {
-			return err
-		}
-		return auditAction(ctx, tx, actor, "user", id, "change-ai-features", map[string]any{"enabled": enabled})
-	})
-	return map[string]aiSetting{"aiFeatures": {Enabled: enabled}}, err
+	if previous == enabled {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.user_ai_access(user_id,enabled)
+		VALUES ($1,$2) ON CONFLICT (user_id) DO UPDATE SET enabled=excluded.enabled`, id, enabled); err != nil {
+		return err
+	}
+	return auditAction(ctx, tx, actor, "user", id, "change-ai-features", map[string]any{"enabled": enabled})
 }
 
 func (s *Service) clearSessions(ctx context.Context, actor auth.User, id string) ([]BrowserSession, error) {
