@@ -41,10 +41,12 @@ type legacyRequireAccept struct {
 }
 
 type legacyGrant struct {
-	RequireAccept      *legacyRequireAccept `json:"requireAccept,omitempty"`
-	Redirect           string               `json:"redirect,omitempty"`
-	HigherAccess       bool                 `json:"higherAccess,omitempty"`
-	TokenAccessGranted string               `json:"tokenAccessGranted,omitempty"`
+	RequireAccept         *legacyRequireAccept `json:"requireAccept,omitempty"`
+	Redirect              string               `json:"redirect,omitempty"`
+	HigherAccess          bool                 `json:"higherAccess,omitempty"`
+	TokenAccessGranted    string               `json:"tokenAccessGranted,omitempty"`
+	GrantAnonymousAccess  string               `json:"grantAnonymousAccess,omitempty"`
+	AnonWriteAccessDenied bool                 `json:"anonWriteAccessDenied,omitempty"`
 }
 
 func randomTokenCharacters(length int, alphabet string) string {
@@ -138,7 +140,8 @@ func (s *Service) legacyTokens(ctx context.Context, userID, projectID string) (l
 		var sealed []byte
 		var owner, restricted bool
 		err := tx.QueryRowContext(ctx, `SELECT l.sealed_tokens,p.owner_id=$2,EXISTS (SELECT 1
-			FROM syntrofic_tex.project_legacy_members WHERE project_id=l.project_id AND user_id=$2)
+			FROM syntrofic_tex.project_legacy_members WHERE project_id=l.project_id AND user_id=$2) OR EXISTS (
+			SELECT 1 FROM syntrofic_tex.project_guest_grants WHERE project_id=l.project_id AND user_id=$2 AND link_kind='legacy-read')
 			FROM syntrofic_tex.project_legacy_links l JOIN syntrofic_tex.projects p ON p.id=l.project_id
 			WHERE l.project_id=$1 AND l.enabled`, projectID, userID).Scan(&sealed, &owner, &restricted)
 		if err != nil {
@@ -175,37 +178,54 @@ func (s *Service) setLegacySharing(ctx context.Context, owner, projectID, access
 			if !s.SharesEnabled() {
 				return ErrForbidden
 			}
-			return s.ensureLegacyTokens(ctx, tx, projectID)
+			if err := s.ensureLegacyTokens(ctx, tx, projectID); err != nil {
+				return err
+			}
+			return revokeGuestLinks(ctx, tx, projectID, guestModern)
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE syntrofic_tex.project_legacy_links SET enabled=false WHERE project_id=$1`, projectID); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.project_members m USING syntrofic_tex.project_legacy_members l
 			WHERE l.project_id=$1 AND m.project_id=l.project_id AND m.user_id=l.user_id`, projectID)
-		return err
+		if err != nil {
+			return err
+		}
+		return revokeGuestLinks(ctx, tx, projectID, guestRead, guestEdit)
 	})
 	if err == nil {
-		s.publishMembership(projectID, MembershipChange{PublicAccess: access})
+		s.publishMembership(projectID, MembershipChange{PublicAccess: access, GuestsChanged: true})
 	}
 	return err
 }
 
-func (s *Service) grantLegacy(ctx context.Context, userID, token string, readOnly, confirm bool) (legacyGrant, error) {
+type legacyQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (s *Service) legacyProject(ctx context.Context, queryer legacyQueryer, token string, readOnly bool) (string, error) {
 	if !s.SharesEnabled() || !ValidLegacyShareToken(token, readOnly) {
-		return legacyGrant{}, ErrNotFound
+		return "", ErrNotFound
 	}
-	role, scope := "readAndWrite", "edit"
-	if readOnly {
-		role, scope = "readOnly", "read"
-	}
+	scope := "edit"
 	lookup := `SELECT project_id FROM syntrofic_tex.project_legacy_links WHERE enabled AND edit_digest=$1`
 	if readOnly {
+		scope = "read"
 		lookup = `SELECT project_id FROM syntrofic_tex.project_legacy_links WHERE enabled AND read_digest=$1`
 	}
 	var projectID string
-	err := s.db.QueryRowContext(ctx, lookup, s.legacyDigest(scope, token)).Scan(&projectID)
+	err := queryer.QueryRowContext(ctx, lookup, s.legacyDigest(scope, token)).Scan(&projectID)
+	return projectID, notFound(err)
+}
+
+func (s *Service) grantLegacy(ctx context.Context, userID, token string, readOnly, confirm bool) (legacyGrant, error) {
+	role := "readAndWrite"
+	if readOnly {
+		role = "readOnly"
+	}
+	projectID, err := s.legacyProject(ctx, s.db, token, readOnly)
 	if err != nil {
-		return legacyGrant{}, notFound(err)
+		return legacyGrant{}, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

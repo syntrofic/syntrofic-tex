@@ -13,7 +13,7 @@ func (s *Service) registerProjectState(mux *http.ServeMux) {
 }
 
 func (s *Service) flush(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserID(r.Context())
+	user, ok := auth.ProjectUserID(r.Context(), r.PathValue("projectID"))
 	if !ok {
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return

@@ -34,6 +34,14 @@ func (s *Service) RegisterInvitations(mux *http.ServeMux, projectService *projec
 	if err != nil {
 		return err
 	}
+	publicInvite, err := loadTemplate(s.artifacts, "project-invite-guest.gohtml", invitationPageData{})
+	if err != nil {
+		return err
+	}
+	publicLegacy, err := loadTemplate(s.artifacts, "token-access-guest.gohtml", tokenPageData{})
+	if err != nil {
+		return err
+	}
 	mux.HandleFunc("GET /project-sharing-login.js", serveSharingLoginScript)
 	mux.HandleFunc("GET /project/{projectID}/invite/token/{token}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -60,13 +68,22 @@ func (s *Service) RegisterInvitations(mux *http.ServeMux, projectService *projec
 			http.NotFound(w, r)
 			return
 		}
+		projectID := r.PathValue("projectID")
 		if _, ok := s.user(r); !ok {
-			serveSharingLogin(w)
+			enabled, err := projectService.HasPublicSharingLink(r.Context(), projectID)
+			if err != nil {
+				http.Error(w, "Project sharing is unavailable", http.StatusServiceUnavailable)
+			} else if enabled {
+				page := s.publicPage(r)
+				renderPage(w, publicInvite, page, invitationPageData{pageData: page, ProjectID: projectID}, false)
+			} else {
+				serveSharingLogin(w)
+			}
 			return
 		}
 		page, ok := s.sessionPage(w, r)
 		if ok {
-			renderPage(w, invitation, page, invitationPageData{pageData: page, ProjectID: r.PathValue("projectID")}, false)
+			renderPage(w, invitation, page, invitationPageData{pageData: page, ProjectID: projectID}, false)
 		}
 	})
 	for _, readOnly := range []bool{false, true} {
@@ -80,6 +97,11 @@ func (s *Service) RegisterInvitations(mux *http.ServeMux, projectService *projec
 				return
 			}
 			w.Header().Set("Referrer-Policy", "no-referrer")
+			if _, ok := s.user(r); !ok {
+				page := s.publicPage(r)
+				renderPage(w, publicLegacy, page, tokenPageData{page, r.URL.Path + "/grant"}, false)
+				return
+			}
 			page, ok := s.sessionPage(w, r)
 			if ok {
 				renderPage(w, legacy, page, tokenPageData{page, r.URL.Path + "/grant"}, false)

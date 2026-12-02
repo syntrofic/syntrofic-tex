@@ -43,7 +43,7 @@ func (s *Service) publishProjectEvent(ctx context.Context, project, event string
 func (s *Service) publishToPeer(ctx context.Context, client *peer, event string, allowRestricted bool, args ...any) {
 	check, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if !s.identity.SessionActive(check, client.request, client.user.ID) {
+	if !s.activeSession(check, client) {
 		return
 	}
 	project, err := s.projects.OpenProject(check, client.user.ID, client.project)

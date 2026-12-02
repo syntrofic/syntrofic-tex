@@ -16,6 +16,7 @@ const readableArtifacts = `
 	FROM syntrofic_tex.compile_artifacts a
 	JOIN syntrofic_tex.compile_builds b ON b.id = a.build_id
 	JOIN syntrofic_tex.project_members m ON m.project_id = b.project_id AND m.user_id = $3
+	    AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
 	WHERE b.id = $1 AND b.project_id = $2`
 
 type outputFile struct {

@@ -42,8 +42,11 @@ func UserID(ctx context.Context) (string, bool) {
 }
 
 func CSRFToken(ctx context.Context) string {
-	data, _ := ctx.Value(sessionContextKey{}).(sessionData)
-	return data.csrf
+	if data, ok := ctx.Value(sessionContextKey{}).(sessionData); ok {
+		return data.csrf
+	}
+	guest, _ := ctx.Value(projectGuestKey{}).(ProjectGuest)
+	return guest.csrf
 }
 
 func csrfToken(session string) string {

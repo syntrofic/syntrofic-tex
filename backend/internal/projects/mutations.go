@@ -29,7 +29,8 @@ func (s *Service) modify(ctx context.Context, userID, projectID string, permitte
 	}
 	var role string
 	err = tx.QueryRowContext(ctx, `
-		SELECT role FROM syntrofic_tex.project_members WHERE project_id = $1 AND user_id = $2 FOR SHARE`, projectID, userID).
+		SELECT role FROM syntrofic_tex.project_members WHERE project_id = $1 AND user_id = $2
+		AND syntrofic_tex.project_membership_active(project_id,user_id) FOR SHARE`, projectID, userID).
 		Scan(&role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrForbidden
@@ -346,6 +347,7 @@ func (s *Service) ReadDocument(ctx context.Context, userID, projectID, docID str
 		SELECT e.id, e.name, e.body, e.version, m.role
 		  FROM syntrofic_tex.project_entries e
 		  JOIN syntrofic_tex.project_members m ON m.project_id = e.project_id AND m.user_id = $2
+		       AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
 		 WHERE e.project_id = $1 AND e.id = $3 AND e.kind = 'doc'`, projectID, userID, docID).
 		Scan(&document.ID, &document.Name, &document.Content, &document.Version, &document.Role)
 	if errors.Is(err, sql.ErrNoRows) {

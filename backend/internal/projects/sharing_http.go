@@ -21,11 +21,7 @@ func (s *Service) registerSharing(handle func(string, endpoint)) {
 	handle("POST /project/{projectID}/invite/token/{token}/accept", s.acceptInviteHTTP(false))
 	handle("GET /project/{projectID}/sharing-link", s.sharingLinkHTTP)
 	handle("POST /project/{projectID}/sharing-link", s.setSharingLinkHTTP)
-	handle("GET /project/{projectID}/tokens", s.legacyTokensHTTP)
 	handle("POST /project/{projectID}/settings/admin", s.setLegacySharingHTTP)
-	handle("POST /read/{legacyToken}/grant", s.grantLegacyHTTP(true))
-	handle("POST /{legacyToken}/grant", s.grantLegacyHTTP(false))
-	handle("POST /project/{projectID}/share/validate", s.validateLinkHTTP)
 	handle("POST /project/{projectID}/share", s.acceptInviteHTTP(true))
 	handle("POST /project/{projectID}/request-access", s.requestAccessHTTP)
 	handle("GET /project/{projectID}/access-requests", s.accessRequestsHTTP)
@@ -235,12 +231,14 @@ func (s *Service) setLegacySharingHTTP(w http.ResponseWriter, r *http.Request, u
 	return noContent(w, s.setLegacySharing(r.Context(), userID, r.PathValue("projectID"), input.PublicAccessLevel))
 }
 
+type legacyGrantInput struct {
+	Confirmed       bool   `json:"confirmedByUser"`
+	TokenHashPrefix string `json:"tokenHashPrefix"`
+}
+
 func (s *Service) grantLegacyHTTP(readOnly bool) endpoint {
 	return func(w http.ResponseWriter, r *http.Request, userID string) error {
-		var input struct {
-			Confirmed       bool   `json:"confirmedByUser"`
-			TokenHashPrefix string `json:"tokenHashPrefix"`
-		}
+		var input legacyGrantInput
 		if err := readJSON(w, r, &input); err != nil {
 			return err
 		}

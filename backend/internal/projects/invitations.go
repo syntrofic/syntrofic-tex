@@ -24,12 +24,14 @@ type MembershipChange struct {
 	RevokedUser    string   `json:"-"`
 	ReconnectUsers []string `json:"-"`
 	PublicAccess   string   `json:"-"`
+	GuestsChanged  bool     `json:"-"`
 }
 
 type sharingSettings struct {
 	linkKey []byte
 	mail    func(context.Context, projectMail) error
 	publish func(string, MembershipChange)
+	guest   guestSettings
 }
 
 // ConfigureSharing must run before registering the project service. A sharing

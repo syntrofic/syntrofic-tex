@@ -10,17 +10,35 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 )
 
 const maxJSONBody = 64 << 10
 
 type endpoint func(http.ResponseWriter, *http.Request, string) error
 
+type projectRouteAccess int
+
+const (
+	accountsOnly projectRouteAccess = iota
+	guestReadAccess
+	guestWriteAccess
+)
+
 func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (string, bool)) {
-	handle := func(pattern string, handler endpoint) {
+	register := func(pattern string, access projectRouteAccess, handler endpoint) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			id, ok := userID(r)
 			w.Header().Set("Cache-Control", "private, no-store")
+			if !ok && access != accountsOnly {
+				guest, found := auth.ProjectGuestFor(r.Context(), r.PathValue("projectID"))
+				if found && access == guestWriteAccess && guest.Role != "readAndWrite" {
+					writeError(w, r, ErrForbidden)
+					return
+				}
+				id, ok = guest.UserID, found
+			}
 			if !ok || invalidOwner(id) != nil {
 				http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 				return
@@ -30,6 +48,7 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 			}
 		})
 	}
+	handle := func(pattern string, handler endpoint) { register(pattern, accountsOnly, handler) }
 	handle("POST /api/project", s.listProjects)
 	handle("GET /user/projects", s.listActiveProjects)
 	handle("POST /project/new", s.createProject)
@@ -44,7 +63,7 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 	handle("DELETE /tag/{tagID}/project/{projectID}", s.updateTagProjectsHTTP(false, false))
 	handle("POST /tag/{tagID}/projects/remove", s.updateTagProjectsHTTP(false, true))
 	handle("POST /project/{projectID}/rename", s.renameProjectHTTP)
-	handle("POST /project/{projectID}/settings", s.settingsHTTP)
+	register("POST /project/{projectID}/settings", guestWriteAccess, s.settingsHTTP)
 	for _, state := range []string{"archive", "trash"} {
 		for _, method := range []string{http.MethodPost, http.MethodDelete} {
 			handle(method+" /project/{projectID}/"+state, func(w http.ResponseWriter, r *http.Request, userID string) error {
@@ -57,20 +76,26 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 		}
 	}
 	handle("GET /project/{projectID}/entities", s.getEntities)
-	handle("GET /project/{projectID}/metadata", s.getMetadata)
+	if s.sharing.guest.edit {
+		register("GET /project/{projectID}/metadata", guestReadAccess, s.getMetadata)
+	} else {
+		handle("GET /project/{projectID}/metadata", s.getMetadata)
+	}
 	s.registerSharing(handle)
-	handle("POST /project/{projectID}/doc", s.createEntity("doc"))
-	handle("POST /project/{projectID}/folder", s.createEntity("folder"))
-	handle("POST /project/{projectID}/{kind}/{entityID}/rename", s.renameEntityHTTP)
-	handle("POST /project/{projectID}/{kind}/{entityID}/move", s.moveEntityHTTP)
+	s.registerGuestLinkRoutes(mux, userID)
+	register("GET /project/{projectID}/tokens", guestReadAccess, s.legacyTokensHTTP)
+	register("POST /project/{projectID}/doc", guestWriteAccess, s.createEntity("doc"))
+	register("POST /project/{projectID}/folder", guestWriteAccess, s.createEntity("folder"))
+	register("POST /project/{projectID}/{kind}/{entityID}/rename", guestWriteAccess, s.renameEntityHTTP)
+	register("POST /project/{projectID}/{kind}/{entityID}/move", guestWriteAccess, s.moveEntityHTTP)
 	for _, kind := range []string{"doc", "file", "folder"} {
-		handle("DELETE /project/{projectID}/"+kind+"/{entityID}", s.deleteEntityHTTP(kind))
+		register("DELETE /project/{projectID}/"+kind+"/{entityID}", guestWriteAccess, s.deleteEntityHTTP(kind))
 	}
 	for _, prefix := range []string{"/project", "/Project"} {
-		handle("POST "+prefix+"/{projectID}/upload", s.uploadEditorFile)
-		handle("GET "+prefix+"/{projectID}/doc/{entityID}/download", s.downloadDocument)
-		handle("GET "+prefix+"/{projectID}/file/{entityID}", s.downloadFile)
-		handle("GET "+prefix+"/{projectID}/download/zip", s.downloadZIP)
+		register("POST "+prefix+"/{projectID}/upload", guestWriteAccess, s.uploadEditorFile)
+		register("GET "+prefix+"/{projectID}/doc/{entityID}/download", guestReadAccess, s.downloadDocument)
+		register("GET "+prefix+"/{projectID}/file/{entityID}", guestReadAccess, s.downloadFile)
+		register("GET "+prefix+"/{projectID}/download/zip", guestReadAccess, s.downloadZIP)
 	}
 }
 
@@ -316,6 +341,7 @@ func (s *Service) downloadFile(w http.ResponseWriter, r *http.Request, userID st
 		  FROM syntrofic_tex.project_entries e
 		  LEFT JOIN syntrofic_tex.project_attachments a ON a.project_id = e.project_id AND a.entry_id = e.id
 		  JOIN syntrofic_tex.project_members m ON m.project_id = e.project_id AND m.user_id = $2
+		       AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
 		 WHERE e.project_id = $1 AND e.id = $3 AND e.kind = 'file'`, projectID, userID, entryID).
 		Scan(&file.name, &file.asset, &file.created, &file.hash, &file.contentType, &file.imageObjectID, &file.data)
 	if err != nil {

@@ -31,6 +31,7 @@ type projectReader interface {
 	ReadDocument(context.Context, string, string, string) (projects.Document, error)
 	Snapshot(context.Context, string, string) (projects.Snapshot, error)
 	LockProjectEvents(string) func()
+	ResolveProjectGuest(context.Context, *http.Request, string) (auth.ProjectGuest, error)
 }
 
 type Service struct {
@@ -69,6 +70,7 @@ type peer struct {
 	request     *http.Request
 	wasmDocs    map[string]bool
 	restricted  bool
+	guest       bool
 }
 
 func New(ctx context.Context, projects projectReader, documents *collaboration.Store, identity *auth.Service) *Service {
@@ -85,12 +87,12 @@ func (s *Service) Register(mux *http.ServeMux) {
 }
 
 func (s *Service) handshake(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.CurrentUser(r.Context())
+	projectID := r.URL.Query().Get("projectId")
+	user, _, ok := s.socketUser(r, projectID)
 	if !ok {
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	projectID := r.URL.Query().Get("projectId")
 	if _, err := s.projects.OpenProject(r.Context(), user.ID, projectID); err != nil {
 		http.NotFound(w, r)
 		return
@@ -127,13 +129,42 @@ func (s *Service) takeTicket(id, user string) (handshake, bool) {
 	return item, true
 }
 
+func (s *Service) ticketProject(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tickets[id].project
+}
+
+func (s *Service) socketUser(r *http.Request, projectID string) (auth.User, bool, bool) {
+	if user, ok := auth.CurrentUser(r.Context()); ok {
+		return user, false, true
+	}
+	guest, err := s.projects.ResolveProjectGuest(r.Context(), r, projectID)
+	return auth.User{ID: guest.UserID}, true, err == nil
+}
+
+func (s *Service) activeSession(ctx context.Context, client *peer) bool {
+	if !client.guest {
+		return s.identity.SessionActive(ctx, client.request, client.user.ID)
+	}
+	guest, err := s.projects.ResolveProjectGuest(ctx, client.request, client.project)
+	return err == nil && guest.UserID == client.user.ID
+}
+
+func (client *peer) authorID() string {
+	if client.guest {
+		return ""
+	}
+	return client.user.ID
+}
+
 func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.CurrentUser(r.Context())
+	session := r.PathValue("session")
+	user, guest, ok := s.socketUser(r, s.ticketProject(session))
 	if !ok {
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	session := r.PathValue("session")
 	ticket, ok := s.takeTicket(session, user.ID)
 	if !ok {
 		http.NotFound(w, r)
@@ -146,7 +177,6 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		unlock()
@@ -156,7 +186,7 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(12 << 20)
 
 	client := &peer{id: session, project: ticket.project, user: user, socket: conn, request: r,
-		wasmDocs: make(map[string]bool), restricted: project.RestrictedTokenMember}
+		wasmDocs: make(map[string]bool), restricted: project.RestrictedTokenMember, guest: guest}
 	project.Features.TrackChangesVisible = s.review != nil && !client.restricted
 	s.join(client)
 	defer s.leave(client)
@@ -219,7 +249,7 @@ func (s *Service) heartbeat(ctx context.Context, client *peer) {
 			return
 		case <-ticker.C:
 			check, cancel := context.WithTimeout(ctx, 5*time.Second)
-			authorized := s.identity.SessionActive(check, client.request, client.user.ID)
+			authorized := s.activeSession(check, client)
 			_, err := s.projects.OpenProject(check, client.user.ID, client.project)
 			cancel()
 			if !authorized || err != nil || sendPacket(ctx, client.socket, "2::") != nil {
@@ -270,7 +300,7 @@ func (s *Service) handle(ctx context.Context, client *peer, event wireEvent) []a
 }
 
 func (s *Service) applyText(ctx context.Context, client *peer, args []json.RawMessage) []any {
-	if !s.identity.SessionActive(ctx, client.request, client.user.ID) {
+	if !s.activeSession(ctx, client) {
 		return editorError("editor session expired")
 	}
 	var document string
@@ -306,13 +336,13 @@ func (s *Service) applyText(ctx context.Context, client *peer, args []json.RawMe
 	others := s.audience(client)
 	s.mu.Unlock()
 	for _, other := range others {
-		if !s.identity.SessionActive(ctx, other.request, other.user.ID) {
+		if !s.activeSession(ctx, other) {
 			continue
 		}
 		if _, err := s.projects.ReadDocument(ctx, other.user.ID, other.project, document); err != nil {
 			continue
 		}
-		author := other.visibleAuthor(client.user.ID)
+		author := other.visibleAuthor(client.authorID())
 		if s.isWasmPeer(other, document) {
 			s.sendWasmUpdate(ctx, other, document, *update.Version+1, delta, author)
 			continue

@@ -92,6 +92,7 @@ func (s *Service) watchBuild(ctx context.Context, buildID string, attempt int, s
 			err := s.db.QueryRowContext(ctx, `
 				SELECT EXISTS (SELECT 1 FROM syntrofic_tex.compile_builds b
 				    JOIN syntrofic_tex.project_members m ON m.project_id = b.project_id AND m.user_id = b.user_id
+				        AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
 				    WHERE b.id = $1 AND b.status = 'running' AND b.attempt = $2)`, buildID, attempt).Scan(&active)
 			if err == nil && !active {
 				stop()

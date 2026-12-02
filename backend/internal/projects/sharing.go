@@ -44,11 +44,23 @@ func (s *Service) loadSharingLink(ctx context.Context, tx *sql.Tx, projectID str
 
 func (s *Service) setSharingLink(ctx context.Context, userID, projectID, role string) (sharingLink, error) {
 	var link sharingLink
+	var changed bool
 	err := s.modify(ctx, userID, projectID, ownerRole, func(tx *sql.Tx) error {
 		if s.sharing.linkKey == nil {
 			return ErrNotFound
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_sharing_links (project_id,id,role)
+		var previous sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT role FROM syntrofic_tex.project_sharing_links WHERE project_id=$1`, projectID).Scan(&previous)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		changed = previous.Valid && previous.String != role
+		if changed {
+			if err := revokeGuestLinks(ctx, tx, projectID, guestModern); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_sharing_links (project_id,id,role)
 			VALUES ($1,$2,NULLIF($3,'')) ON CONFLICT (project_id) DO UPDATE SET role=EXCLUDED.role`, projectID, id(), role)
 		if err != nil {
 			return err
@@ -56,6 +68,9 @@ func (s *Service) setSharingLink(ctx context.Context, userID, projectID, role st
 		link, err = s.loadSharingLink(ctx, tx, projectID)
 		return err
 	})
+	if err == nil && changed {
+		s.publishMembership(projectID, MembershipChange{GuestsChanged: true})
+	}
 	return link, err
 }
 

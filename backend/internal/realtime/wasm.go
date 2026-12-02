@@ -10,7 +10,7 @@ import (
 )
 
 func (s *Service) joinDocument(ctx context.Context, client *peer, args []json.RawMessage) []any {
-	if !s.identity.SessionActive(ctx, client.request, client.user.ID) {
+	if !s.activeSession(ctx, client) {
 		return editorError("editor session expired")
 	}
 	var id string
@@ -86,7 +86,7 @@ func (s *Service) isWasmPeer(client *peer, document string) bool {
 }
 
 func (s *Service) applyWasm(ctx context.Context, client *peer, args []json.RawMessage) []any {
-	if !s.identity.SessionActive(ctx, client.request, client.user.ID) {
+	if !s.activeSession(ctx, client) {
 		return editorError("editor session expired")
 	}
 	var document string
@@ -117,13 +117,13 @@ func (s *Service) publishWasm(ctx context.Context, client *peer, document string
 	s.mu.Unlock()
 	var legacy []textops.Operation
 	for _, other := range others {
-		if !s.identity.SessionActive(ctx, other.request, other.user.ID) {
+		if !s.activeSession(ctx, other) {
 			continue
 		}
 		if _, err := s.projects.ReadDocument(ctx, other.user.ID, other.project, document); err != nil {
 			continue
 		}
-		author := other.visibleAuthor(client.user.ID)
+		author := other.visibleAuthor(client.authorID())
 		if s.isWasmPeer(other, document) {
 			s.sendWasmUpdate(ctx, other, document, result.Version, update, author)
 			continue

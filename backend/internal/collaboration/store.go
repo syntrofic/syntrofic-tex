@@ -180,7 +180,8 @@ func lockEditor(ctx context.Context, tx *sql.Tx, key documentKey, userID string)
 	var role string
 	err := tx.QueryRowContext(ctx, `
 		SELECT role FROM syntrofic_tex.project_members
-		WHERE project_id = $1 AND user_id = $2 FOR SHARE`, key.project, userID).Scan(&role)
+		WHERE project_id = $1 AND user_id = $2
+		AND syntrofic_tex.project_membership_active(project_id,user_id) FOR SHARE`, key.project, userID).Scan(&role)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && role != "owner" && role != "readAndWrite") {
 		return errCannotEdit
 	}

@@ -35,7 +35,7 @@ type response struct {
 }
 
 func (s *Service) Register(mux *http.ServeMux) {
-	s.register(mux, func(r *http.Request) (string, bool) { return auth.UserID(r.Context()) })
+	s.register(mux, func(r *http.Request) (string, bool) { return auth.ProjectUserID(r.Context(), r.PathValue("projectID")) })
 }
 
 func (s *Service) register(mux *http.ServeMux, userID func(*http.Request) (string, bool)) {

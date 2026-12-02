@@ -135,7 +135,8 @@ func lockMembership(ctx context.Context, tx *sql.Tx, userID, projectID string) e
 	var role string
 	err := tx.QueryRowContext(ctx, `
 		SELECT role FROM syntrofic_tex.project_members
-		WHERE project_id = $1 AND user_id = $2 FOR SHARE`, projectID, userID).Scan(&role)
+		WHERE project_id = $1 AND user_id = $2
+		AND syntrofic_tex.project_membership_active(project_id,user_id) FOR SHARE`, projectID, userID).Scan(&role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return projects.ErrForbidden
 	}
@@ -152,6 +153,7 @@ func (s *Service) get(ctx context.Context, userID, projectID, buildID string) (b
 			b.revision, b.started_at, coalesce(b.finished_at, r.finalized_at)
 		FROM syntrofic_tex.compile_builds b
 		JOIN syntrofic_tex.project_members m ON m.project_id = b.project_id AND m.user_id = $3
+		    AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
 		LEFT JOIN syntrofic_tex.river_job r ON r.id = b.river_job_id
 		WHERE b.id = $1 AND b.project_id = $2`, buildID, projectID, userID).Scan(
 		&current.ID, &current.UserID, &current.Status, &current.Revision, &current.StartedAt, &current.FinishedAt)
@@ -207,7 +209,8 @@ func (s *Service) claim(ctx context.Context, buildID string, attempt int) (Input
 		UPDATE syntrofic_tex.compile_builds b SET status = 'running',
 			attempt = $2, started_at = coalesce(started_at, CURRENT_TIMESTAMP)
 		WHERE id = $1 AND status IN ('queued', 'running') AND attempt < $2
-		  AND EXISTS (SELECT 1 FROM syntrofic_tex.project_members m WHERE m.project_id = b.project_id AND m.user_id = b.user_id)
+		  AND EXISTS (SELECT 1 FROM syntrofic_tex.project_members m WHERE m.project_id = b.project_id AND m.user_id = b.user_id
+		      AND syntrofic_tex.project_membership_active(m.project_id,m.user_id))
 		RETURNING input`, buildID, attempt).Scan(&data)
 	if err != nil {
 		return input, err

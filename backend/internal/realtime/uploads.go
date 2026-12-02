@@ -20,7 +20,7 @@ func (s *Service) publishUploadedDocument(ctx context.Context, projectID string,
 	s.mu.Unlock()
 	var operations []textops.Operation
 	for _, client := range clients {
-		if !s.identity.SessionActive(ctx, client.request, client.user.ID) {
+		if !s.activeSession(ctx, client) {
 			continue
 		}
 		if _, err := s.projects.ReadDocument(ctx, client.user.ID, projectID, replacement.ID); err != nil {

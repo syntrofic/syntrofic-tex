@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -28,6 +29,10 @@ func (s *Service) RegisterEditor(
 	if err != nil {
 		return err
 	}
+	guestEditor, err := loadTemplate(s.artifacts, "editor-guest.gohtml", editorPageData{})
+	if err != nil {
+		return err
+	}
 	const socketAsset = "socket.io/socket.io.js"
 	info, err := fs.Stat(s.public, socketAsset)
 	if err != nil {
@@ -38,11 +43,24 @@ func (s *Service) RegisterEditor(
 	}
 	mux.Handle("GET /"+socketAsset, s.assetHandler())
 	mux.HandleFunc("GET /project/{projectID}", func(w http.ResponseWriter, r *http.Request) {
-		page, ok := s.sessionPage(w, r)
-		if !ok {
-			return
+		projectID := r.PathValue("projectID")
+		guest, anonymous := auth.ProjectGuestFor(r.Context(), projectID)
+		var page pageData
+		var principal string
+		templates := editor
+		if anonymous {
+			page = s.publicPage(r)
+			principal = guest.UserID
+			templates = guestEditor
+		} else {
+			var ok bool
+			page, ok = s.sessionPage(w, r)
+			if !ok {
+				return
+			}
+			principal = page.User.ID
 		}
-		project, err := open(r.Context(), page.User.ID, r.PathValue("projectID"))
+		project, err := open(r.Context(), principal, projectID)
 		switch {
 		case errors.Is(err, projects.ErrNotFound), errors.Is(err, projects.ErrInvalid):
 			http.NotFound(w, r)
@@ -54,7 +72,7 @@ func (s *Service) RegisterEditor(
 			http.Error(w, "Project page is unavailable", http.StatusInternalServerError)
 			return
 		}
-		renderPage(w, editor, page, editorPageData{pageData: page, Project: project}, true)
+		renderPage(w, templates, page, editorPageData{pageData: page, Project: project}, true)
 	})
 	return nil
 }

@@ -317,11 +317,13 @@ func readRecord(ctx context.Context, tx *sql.Tx, userID, projectID string) (proj
 		SELECT p.id, p.name, coalesce(p.root_doc_id, ''), coalesce(p.main_bibliography_doc_id, ''),
 		       p.compiler, p.image_name, p.spell_check_language, p.reference_format, p.png2pdf, p.revision,
 		       coalesce(m.role, ''), u.id, u.email, u.first_name, u.last_name,
-		       coalesce(l.enabled,false), lm.user_id IS NOT NULL
+		       coalesce(l.enabled,false), (lm.user_id IS NOT NULL OR g.user_id IS NOT NULL)
 		  FROM syntrofic_tex.projects p
 		  LEFT JOIN syntrofic_tex.project_members m ON m.project_id = p.id AND m.user_id = $2
+		       AND syntrofic_tex.project_membership_active(p.id,m.user_id)
 		  LEFT JOIN syntrofic_tex.project_legacy_links l ON l.project_id=p.id
 		  LEFT JOIN syntrofic_tex.project_legacy_members lm ON lm.project_id=p.id AND lm.user_id=$2
+		  LEFT JOIN syntrofic_tex.project_guest_grants g ON g.project_id=p.id AND g.user_id=m.user_id
 		  JOIN syntrofic_tex.users u ON u.id = p.owner_id
 		 WHERE p.id = $1`, projectID, userID).Scan(
 		&p.id, &p.name, &p.rootDocID, &p.mainBibliographyDocID, &p.compiler, &p.imageName, &p.spellCheckLanguage,
@@ -487,6 +489,7 @@ func readMembers(ctx context.Context, tx *sql.Tx, projectID string) ([]EditorUse
 		  JOIN syntrofic_tex.users u ON u.id = m.user_id
 		 WHERE m.project_id = $1 AND m.role <> 'owner'
 		   AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE l.project_id=m.project_id AND l.user_id=m.user_id)
+		   AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_guest_grants g WHERE g.project_id=m.project_id AND g.user_id=m.user_id)
 		 ORDER BY u.id`, projectID)
 	if err != nil {
 		return nil, err

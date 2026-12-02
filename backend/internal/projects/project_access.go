@@ -213,7 +213,8 @@ func requireAffected(result sql.Result) error {
 
 func changeMemberRole(ctx context.Context, tx *sql.Tx, projectID, member, role string, upgradeOnly bool) error {
 	var current string
-	err := tx.QueryRowContext(ctx, `SELECT role FROM syntrofic_tex.project_members WHERE project_id=$1 AND user_id=$2`, projectID, member).Scan(&current)
+	err := tx.QueryRowContext(ctx, `SELECT role FROM syntrofic_tex.project_members WHERE project_id=$1 AND user_id=$2
+		AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_guest_grants WHERE project_id=$1 AND user_id=$2)`, projectID, member).Scan(&current)
 	if err != nil {
 		return notFound(err)
 	}
@@ -278,6 +279,7 @@ func (s *Service) transferOwnership(ctx context.Context, owner, projectID, membe
 		err := tx.QueryRowContext(ctx, `SELECT user_id FROM syntrofic_tex.project_members
 			WHERE project_id=$1 AND user_id=$2 AND role<>'owner'
 			AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members WHERE project_id=$1 AND user_id=$2)
+			AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_guest_grants WHERE project_id=$1 AND user_id=$2)
 			FOR UPDATE`, projectID, member).Scan(&collaborator)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrForbidden
