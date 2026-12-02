@@ -27,10 +27,12 @@ Syntrofic TeX 基于 [Ayakaleaf Pro `pro-v6.3.4`](https://github.com/ayaka-notes
 | 编译 API 与任务队列 | River、PostgreSQL | 生成固定项目快照，将编译记录与任务写入同一事务，管理重试、取消、状态和产物关联。 [River 事务入队](https://riverqueue.com/docs/transactional-enqueueing) |
 | 编译执行 | 独立 Go 编译进程，Docker、gVisor `runsc` 的 `systrap` 模式，TeX Live 和 `latexmk` | 编译进程领取任务、挂载输入、限制资源、收集产物。容器运行时权限仅授予编译进程。TeX Live 从 Ayakaleaf 镜像起步，交付时锁定镜像摘要。 [gVisor Docker 接入](https://gvisor.dev/docs/user_guide/quick_start/docker/) · [运行平台](https://gvisor.dev/docs/user_guide/platforms/) · [TeX Live 镜像](https://github.com/ayaka-notes/texlive-full) |
 | 文档导入与导出 | Pandoc 官方 3.9 镜像、River、gVisor | 调度 Word 与 Markdown 导入，以及 Word、Markdown、HTML 导出。读取指定项目快照，在沙箱内转换，限时提供有权限的下载。 [Pandoc 官方镜像](https://github.com/pandoc/dockerfiles) |
+| 模板库 | Poppler、Goldmark、内部图片服务 | 从同一成功构建发布源文件与 PDF，用沙箱生成两种尺寸的预览图，支持从公开版本复制到私人项目。 |
+| Python Runner | Jupyter SciPy 镜像、River、gVisor | 保存运行输入、流式传回输出和错误，处理取消并将生成文件交回编辑器。 |
 | Git 集成 | go-git | 实现仓库操作、项目映射和权限。开放 Git Bridge 前，用标准 Git 客户端验证 clone、fetch、push 和并发修改。 [go-git](https://github.com/go-git/go-git) |
 | 运维观测 | Go 标准库 `log/slog`、Prometheus Go 客户端 | 提供结构化日志、健康检查和指标，观察协作连接错误、队列积压、编译时长及失败率。 [log/slog](https://pkg.go.dev/log/slog) · [Prometheus Go 客户端](https://github.com/prometheus/client_golang) |
 
-模板、文献管理、Python 和 AI 列入第四阶段。模板与文献管理先对照上游功能和数据格式。Pandoc 与 Python 复用现有工具，由 Go 在沙箱内调度。文献平台和 AI 的具体 SDK 与服务提供商在该阶段按实际保留的功能确定。
+文献管理与 AI 在第四阶段按上游功能、数据格式和实例配置逐项对照。SDK 与服务提供商根据保留的功能确定。
 
 ## 协作保存与编译版本
 
@@ -44,15 +46,18 @@ Syntrofic TeX 基于 [Ayakaleaf Pro `pro-v6.3.4`](https://github.com/ayaka-notes
 - Go 已提供原版项目列表、编辑器、邀请和旧链接确认页面。Chrome 验证了邮件邀请、可复用链接和旧版阅读及编辑链接的接受流程。匿名访客默认只读取获准的项目。旧版编辑链接的匿名写权限由实例显式启用，撤销链接后，当前访客访问和协作连接随之失效。
 - Go 已承接 OIDC、会话、基础成员权限、文件树、设置、LaTeX 元数据、ZIP 导入导出和项目标签。本地测试使用模拟 OIDC 签发方和回环图片 API，验证私有图片保留原字节的流程。
 - 原版 CodeMirror 通过 Go/Wasm 维护 ygo 副本，继续使用上游界面的连接、保存状态和协作光标。两页并发写入、撤销重做、断线后的缺失更新和页面重载时未确认编辑的恢复已在 Chrome 与 PostgreSQL 验证。协作数据、文档版本和项目修订在同一事务中提交。
-- 已用实际 River worker、固定摘要的 TeX Live 镜像和本地 gVisor 验证编译与 PDF 下载、源码和 PDF 双向定位以及 TeXcount。自动编译可复用同一快照和参数的成功产物，手动编译启动新任务。清缓存后下一次编译生成新产物，打开中的 PDF 可继续读取其原构建。跨修订的辅助文件增量复用仍待迁移。
+- 已用实际 River worker、固定摘要的 TeX Live 镜像和本地 gVisor 验证编译与 PDF 下载、源码和 PDF 双向定位以及 TeXcount。自动编译可复用同一快照和参数的成功产物，手动编译启动新任务。清缓存后下一次编译生成新产物，打开中的 PDF 可继续读取其原构建。PostgreSQL 与固定 TeX Live 沙箱已验证跨正文修订继续使用辅助文件、按用户隔离与清缓存。
 - Chrome 已验证文件树的新建、改名、移动和删除会同步到另一标签页，原版 Uppy 能上传多文件及嵌套目录。覆盖正文时保留文档 ID 并同步到打开中的协作副本。
-- 已迁移历史时间线、作者、标签、文本及文件树差异、历史 ZIP、文件和项目恢复。Chrome 在原版历史面板验证了查看中文差异和恢复版本。
+- 已迁移历史时间线、作者、标签、文本及文件树差异、历史 ZIP、文件和项目恢复。Chrome 在原版历史面板验证了查看中文差异、恢复版本及回放该版本的批注和修订标记。新表保留启用后记录的批注与修订状态。
 - 已迁移实时聊天及批注。Chrome 验证了聊天收发、编辑、删除，及批注在另一页收到、随正文移动并在刷新后恢复。批注支持回复、解决、重开和删除。
 - 已迁移实时修订追踪。Chrome 用独立的审核者与项目拥有者会话验证了新增与删除标记、接受和拒绝后双页同步，以及审阅模式刷新后保留。
 - 个人主题、字体、语言及拼写词典已写入 PostgreSQL。原版账户与会话页面通过跨浏览器上下文测试。账户身份字段由 Casdoor 管理，本应用可撤销其他本站会话。
 - 真实 Pandoc 3.9 和 gVisor 通过了 Word 与 Markdown 导入、Word/Markdown/HTML 导出、中文与内嵌图片往返。Chrome 从原版菜单导入 Markdown 并下载了 Word 文件。
 - 本机运行 Ayakaleaf Pro 6.3.4 ARM64 镜像作为对照。普通账号、同一示例项目、Chrome 浅色模式与 1400×900 视口下，项目列表和编辑器首屏的截图逐像素一致。浏览器另行验证了系统主题切换和原版符号面板的插入操作。 [上游镜像](https://github.com/ayaka-notes/ayakaleaf-pro/pkgs/container/overleaf-pro)
-- 仍待完成历史批注和修订回放、模板、Git、文献管理、Python、AI、上游数据导入和完整体验对照。
+- 已迁移模板发布、公开浏览、模板版本 PDF 和 ZIP、复制为项目以及管理操作。Chrome 已从原版编辑器走通编译、发布、浏览、下载、复制、修改及删除，并由真实 TeX Live 和 Poppler 沙箱生成 PDF 和预览。
+- Python Runner 的 Go API 和 River worker 已通过本地 PostgreSQL 与 gVisor 验证。固定 Jupyter SciPy 镜像通过科学计算依赖、实时输出和停止运行测试。原版面板继续进行浏览器回归。
+- 已用固定版本的 Ayakaleaf MongoDB 快照验证迁移预检、正式写入与重复执行。导入器保留项目和文件 ID、成员、附件、快照、作者、标签、聊天及批注和修订。原 MongoDB 历史及同批导出的文件存储为当前输入格式。
+- 仍待完成 Git Bridge、远端仓库同步、外部文献服务、AI、旧 PostgreSQL 历史及外部关联数据的迁移和完整体验对照。
 
 ## 实施与验收
 

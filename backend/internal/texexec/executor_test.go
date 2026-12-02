@@ -144,3 +144,42 @@ func TestPinnedSandboxCompiler(t *testing.T) {
 		}
 	})
 }
+
+func TestPinnedSandboxUsesPriorAuxiliaries(t *testing.T) {
+	socket := os.Getenv("SYNTROFIC_TEX_TEST_DOCKER_SOCKET")
+	if socket == "" {
+		t.Skip("set SYNTROFIC_TEX_TEST_DOCKER_SOCKET on a local Linux gVisor host")
+	}
+	executor, err := New(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := compilejobs.Input{StopOnFirstError: true, Snapshot: projects.Snapshot{
+		RootDocumentPath: "main.tex", Compiler: "pdflatex",
+		Files: []projects.SnapshotFile{{Path: "main.tex", Content: []byte(`\documentclass{article}
+\makeatletter
+\AtEndDocument{\immediate\write\@auxout{\string\gdef\string\PriorCompileMarker{yes}}}
+\makeatother
+\begin{document}
+First revision.
+\end{document}
+`)}},
+	}}
+	first, err := executor.Compile(t.Context(), input)
+	if err != nil || first.Status != compilejobs.StatusSuccess ||
+		!bytes.Contains(first.AuxiliaryFiles["output.aux"], []byte("PriorCompileMarker")) {
+		t.Fatalf("initial compile did not generate auxiliary state: %v (%s)\n%s", err, first.Status, first.Files["output.log"])
+	}
+	input.Snapshot.Files[0].Content = bytes.Replace(input.Snapshot.Files[0].Content, []byte("First revision."),
+		[]byte("\\ifdefined\\PriorCompileMarker Second revision.\\else\\errmessage{missing auxiliary state}\\fi"), 1)
+	cold, err := executor.Compile(t.Context(), input)
+	if err != nil || cold.Status != compilejobs.StatusStoppedOnFirstError ||
+		!bytes.Contains(cold.Files["output.log"], []byte("missing auxiliary state")) {
+		t.Fatalf("cold build did not exercise the marker: %v (%s)\n%s", err, cold.Status, cold.Files["output.log"])
+	}
+	input.AuxiliaryFiles = first.AuxiliaryFiles
+	warm, err := executor.Compile(t.Context(), input)
+	if err != nil || warm.Status != compilejobs.StatusSuccess {
+		t.Fatalf("revised source could not use the previous auxiliary: %v (%s)\n%s", err, warm.Status, warm.Files["output.log"])
+	}
+}

@@ -1,6 +1,6 @@
 # Syntrofic TeX Go 主服务
 
-当前提供 HTTP 探针、PostgreSQL 连接和独立迁移命令。第一次迁移创建应用专用的 `syntrofic_tex` schema。
+Go 主服务提供原版项目页、协作编辑与项目 API。独立 worker 在本地 Linux 上执行编译和文档处理。第一次数据库迁移创建应用专用的 `syntrofic_tex` schema。
 
 ## 本地运行
 
@@ -67,7 +67,7 @@ go run ./cmd/syntrofic-tex-import -source local-ayakaleaf -data /path/to/source/
 
 在本地 Linux 或 Linux 虚拟机配置 Docker 与 gVisor `runsc`，提前拉取 [固定 TeX Live 镜像](../prototypes/compile-sandbox/README.md)。使用与主服务相同的 PostgreSQL 数据库，通过 `go run ./cmd/syntrofic-tex worker` 启动编译进程。默认 Docker socket 为 `/var/run/docker.sock`，可以通过 `SYNTROFIC_TEX_DOCKER_SOCKET` 指定本地 Unix socket。使用 `SYNTROFIC_TEX_COMPILE_CONCURRENCY` 调整并行任务数，默认 2。
 
-同一 worker 提供 SyncTeX 双向定位和 TeXcount。SyncTeX 使用已授权构建的映射，TeXcount 读取已保存的源码，可在首次编译前执行。自动编译可复用同一快照和编译参数的 PDF。编辑器的清缓存操作会取消该用户对此项目旧构建的自动复用资格。
+同一 worker 提供 SyncTeX 双向定位和 TeXcount。SyncTeX 使用已授权构建的映射，TeXcount 读取已保存的源码，可在首次编译前执行。自动编译可复用同一快照和编译参数的 PDF。同一用户在项目内修改 TeX 正文时，编译可继续使用上次成功构建的目录、交叉引用和参考文献辅助文件。更换主文档、编译选项或非 TeX 输入会重新生成辅助文件。编辑器的从头重新编译操作清空此项目的个人缓存，之前的构建产物可以继续读取。
 
 ### 文档转换
 
@@ -78,6 +78,27 @@ docker pull docker.io/pandoc/core:3.9@sha256:bfca0ecc070ece31b6f56ba668446ab2dc9
 ```
 
 Word 和 Markdown 可从项目列表导入为 LuaLaTeX 项目。编辑器可导出 Word 文件，或下载带媒体的 Markdown 与 HTML ZIP。Go worker 在断网的 gVisor 沙箱内转换，导出下载链接在转换完成后有效一分钟。
+
+### 模板库
+
+在主服务设置 `SYNTROFIC_TEX_ENABLE_TEMPLATES=true` 打开 `/templates`。用 `SYNTROFIC_TEX_TEMPLATE_MANAGER_IDS` 登记管理员的本站用户 ID，用 `SYNTROFIC_TEX_TEMPLATE_CATEGORIES` 配置分类。两项均用逗号分隔。发布从指定的成功构建读取源文件和 PDF，公开模板的预览图由内部图片服务保存。
+
+在本地 Linux 构建固定版本 Poppler 镜像，并把不可变镜像 ID 注入 worker。
+
+```sh
+docker build -t syntrofic-tex-poppler:25.12.0 - < internal/texexec/poppler.Dockerfile
+export SYNTROFIC_TEX_POPPLER_IMAGE="$(docker image inspect --format '{{.Id}}' syntrofic-tex-poppler:25.12.0)"
+```
+
+### Python Runner
+
+给主服务和 worker 同时设置 `SYNTROFIC_TEX_ENABLE_PYTHON=true`。启动 worker 前，在本地 Docker 中准备固定的 Jupyter SciPy 镜像。
+
+```sh
+docker pull quay.io/jupyter/scipy-notebook:python-3.13.14@sha256:85973d03f05c14f4da9c07b65e1eb24e05c4fa2cc40bf1092bcd18a7ea086945
+```
+
+Python 在断网的 gVisor 沙箱执行。编辑器显示实时输出和错误，可停止运行，并通过原版上传入口确认生成文件。需要定制依赖时，通过 `SYNTROFIC_TEX_PYTHON_IMAGE` 注入本地已存在的固定镜像摘要。
 
 ## 本地集成测试
 
@@ -98,3 +119,7 @@ Word 和 Markdown 可从项目列表导入为 LuaLaTeX 项目。编辑器可导�
 在产品测试使用的数据库上运行真实 worker 后，给该测试设置 `SYNTROFIC_TEX_PRODUCT_TEST_REAL_COMPILE=1`，验证编译、授权 PDF 下载、自动预览缓存、原版 SyncTeX 控件和字数统计模态框。
 
 同时设置 `SYNTROFIC_TEX_ENABLE_PANDOC=true` 与 `SYNTROFIC_TEX_PRODUCT_TEST_PANDOC=1` 可验证原版文档导入及导出。设置 `SYNTROFIC_TEX_TEST_PANDOC=1` 和本地 Docker socket，可独立验证固定 Pandoc 镜像的中文与媒体转换。
+
+启用真实模板 worker 后，给独立的浏览器测试数据库配置 `SYNTROFIC_TEX_TEST_TEMPLATES_BROWSER_DATABASE_URL` 和 `SYNTROFIC_TEX_TEST_TEMPLATES_REAL_WORKER=1`，运行 `TestProductTemplateGalleryInOriginalBrowser`。本地图片 API 测试替身验证预览的保存和下载。
+
+设置 `SYNTROFIC_TEX_PYTHON_TEST_DATABASE_URL` 并为该数据库启动启用 Python 的 worker，可跑通编辑器、River、PostgreSQL 和 gVisor 的本地链路。

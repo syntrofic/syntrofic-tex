@@ -41,12 +41,25 @@ func (s *Service) submit(ctx context.Context, userID string, input Input, allowC
 			file.Content = nil
 		}
 	}
+	auxKey, err := auxiliaryKey(input)
+	if err != nil {
+		return "", err
+	}
 	data, err := json.Marshal(input)
 	if err != nil {
 		return "", err
 	}
 	// Bump the cache version if the bundled engine or output semantics change.
-	cacheKey := previewKey(data)
+	previewInput := input
+	previewInput.ColdCompile = false
+	previewData := data
+	if input.ColdCompile {
+		previewData, err = json.Marshal(previewInput)
+		if err != nil {
+			return "", err
+		}
+	}
+	cacheKey := previewKey(previewData)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -85,10 +98,10 @@ func (s *Service) submit(ctx context.Context, userID string, input Input, allowC
 	buildID := hex.EncodeToString(random[:])
 	var id string
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO syntrofic_tex.compile_builds (id, project_id, user_id, revision, input, cache_key, status)
-		VALUES ($1, $2, $3, $4, $5, $6, 'queued')
+		INSERT INTO syntrofic_tex.compile_builds (id, project_id, user_id, revision, input, cache_key, auxiliary_key, status)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued')
 		ON CONFLICT (project_id, user_id) WHERE status IN ('queued', 'running') DO NOTHING
-		RETURNING id`, buildID, projectID, userID, input.Snapshot.Revision, data, cacheKey).Scan(&id)
+		RETURNING id`, buildID, projectID, userID, input.Snapshot.Revision, data, cacheKey, auxKey).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", errBusy
 	}
@@ -124,8 +137,12 @@ func (s *Service) clearPreview(ctx context.Context, userID, projectID string) er
 	// The preview may still be open in another tab. Drop reuse eligibility
 	// while leaving old build identifiers and their authorized downloads valid.
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE syntrofic_tex.compile_builds SET cache_key = NULL
+		UPDATE syntrofic_tex.compile_builds SET cache_key = NULL, auxiliary_key = NULL
 		WHERE project_id = $1 AND user_id = $2 AND cache_key IS NOT NULL`, projectID, userID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM syntrofic_tex.compile_auxiliaries WHERE project_id = $1 AND user_id = $2`, projectID, userID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -204,19 +221,26 @@ func (s *Service) cancel(ctx context.Context, userID, projectID string) error {
 
 func (s *Service) claim(ctx context.Context, buildID string, attempt int) (Input, error) {
 	var input Input
-	var data []byte
+	var data, cache []byte
 	err := s.db.QueryRowContext(ctx, `
 		UPDATE syntrofic_tex.compile_builds b SET status = 'running',
 			attempt = $2, started_at = coalesce(started_at, CURRENT_TIMESTAMP)
 		WHERE id = $1 AND status IN ('queued', 'running') AND attempt < $2
 		  AND EXISTS (SELECT 1 FROM syntrofic_tex.project_members m WHERE m.project_id = b.project_id AND m.user_id = b.user_id
 		      AND syntrofic_tex.project_membership_active(m.project_id,m.user_id))
-		RETURNING input`, buildID, attempt).Scan(&data)
+		RETURNING input, (SELECT a.files FROM syntrofic_tex.compile_auxiliaries a
+		    WHERE a.project_id = b.project_id AND a.user_id = b.user_id AND a.source_key = b.auxiliary_key)`,
+		buildID, attempt).Scan(&data, &cache)
 	if err != nil {
 		return input, err
 	}
 	if err := json.Unmarshal(data, &input); err != nil {
 		return Input{}, errors.New("invalid stored compile input")
+	}
+	if len(cache) != 0 && !input.ColdCompile {
+		if err := json.Unmarshal(cache, &input.AuxiliaryFiles); err != nil || !validAuxiliaries(input.AuxiliaryFiles) {
+			input.AuxiliaryFiles = nil
+		}
 	}
 	// Older rows also kept their build identifier inside the captured JSON.
 	if input.BuildID == "" {
@@ -231,15 +255,22 @@ func (s *Service) finish(ctx context.Context, buildID string, attempt int, resul
 		return err
 	}
 	defer tx.Rollback()
-	changed, err := tx.ExecContext(ctx, `
+	var projectID, userID string
+	var auxKey sql.NullString
+	err = tx.QueryRowContext(ctx, `
 		UPDATE syntrofic_tex.compile_builds SET status = $3, finished_at = CURRENT_TIMESTAMP
-		WHERE id = $1 AND attempt = $2 AND status = 'running'`, buildID, attempt, result.Status)
+		WHERE id = $1 AND attempt = $2 AND status = 'running'
+		RETURNING project_id, user_id, auxiliary_key`, buildID, attempt, result.Status).Scan(&projectID, &userID, &auxKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	updated, err := changed.RowsAffected()
-	if err != nil || updated == 0 {
-		return err
+	if result.Status == StatusSuccess && auxKey.Valid {
+		if err := updateAuxiliaries(ctx, tx, projectID, userID, auxKey.String, result.AuxiliaryFiles); err != nil {
+			return err
+		}
 	}
 	for name, content := range result.Files {
 		hash := sha256.Sum256(content)
@@ -250,4 +281,22 @@ func (s *Service) finish(ctx context.Context, buildID string, attempt int, resul
 		}
 	}
 	return tx.Commit()
+}
+
+func updateAuxiliaries(ctx context.Context, tx *sql.Tx, projectID, userID, key string, files map[string][]byte) error {
+	if len(files) == 0 || !validAuxiliaries(files) {
+		_, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.compile_auxiliaries WHERE project_id = $1 AND user_id = $2`,
+			projectID, userID)
+		return err
+	}
+	encoded, err := json.Marshal(files)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO syntrofic_tex.compile_auxiliaries (project_id, user_id, source_key, files)
+		SELECT $1, $2, $3, $4 WHERE syntrofic_tex.project_membership_active($1,$2)
+		ON CONFLICT (project_id, user_id) DO UPDATE SET source_key=excluded.source_key, files=excluded.files`,
+		projectID, userID, key, encoded)
+	return err
 }

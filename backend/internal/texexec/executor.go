@@ -96,8 +96,12 @@ func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (compil
 		return compilejobs.Result{}, err
 	}
 	defer os.RemoveAll(directory)
-	output, err := e.runSandbox(ctx, directory, defaultDuration, maxOutputBytes, "/bin/sh",
-		"-c", compileScript, "syntrofic-tex", snapshot.Compiler, snapshot.RootDocumentPath,
+	cacheMount, err := stageAuxiliaries(directory, input.AuxiliaryFiles)
+	if err != nil {
+		return compilejobs.Result{}, err
+	}
+	output, err := e.runSandboxCustom(ctx, directory, defaultDuration, maxOutputBytes+compilejobs.MaxAuxiliaryBytes,
+		Image, "tex", nil, cacheMount, "/bin/sh", "-c", compileScript, "syntrofic-tex", snapshot.Compiler, snapshot.RootDocumentPath,
 		strconv.FormatBool(input.Draft), strconv.FormatBool(input.StopOnFirstError), strconv.FormatBool(input.FileLineErrors))
 	switch {
 	case ctx.Err() != nil:
@@ -260,8 +264,9 @@ func (e *Executor) docker(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 func readResult(archive []byte) (compilejobs.Result, error) {
-	result := compilejobs.Result{Files: make(map[string][]byte)}
+	result := compilejobs.Result{Files: make(map[string][]byte), AuxiliaryFiles: make(map[string][]byte)}
 	reader := tar.NewReader(bytes.NewReader(archive))
+	auxiliaryBytes, publicBytes := 0, 0
 	for {
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
@@ -270,9 +275,14 @@ func readResult(archive []byte) (compilejobs.Result, error) {
 		if err != nil {
 			return compilejobs.Result{}, err
 		}
+		public := true
 		switch header.Name {
 		case "status", "output.pdf", "output.log", "output.synctex.gz", "output.blg", "output.bbl", "output.aux", "output.xdv":
 		default:
+			public = false
+		}
+		auxiliary := compilejobs.IsAuxiliaryFile(header.Name)
+		if !public && !auxiliary {
 			return compilejobs.Result{}, errors.New("unexpected compile artifact")
 		}
 		if header.Typeflag != tar.TypeReg || header.Size > maxOutputBytes {
@@ -292,7 +302,24 @@ func readResult(archive []byte) (compilejobs.Result, error) {
 		if _, exists := result.Files[header.Name]; exists {
 			return compilejobs.Result{}, errors.New("duplicate compile artifact")
 		}
-		result.Files[header.Name] = data
+		if _, exists := result.AuxiliaryFiles[header.Name]; exists {
+			return compilejobs.Result{}, errors.New("duplicate compile auxiliary")
+		}
+		if auxiliary {
+			auxiliaryBytes += len(data)
+			result.AuxiliaryFiles[header.Name] = data
+		}
+		if public {
+			publicBytes += len(data)
+			if publicBytes > maxOutputBytes {
+				return compilejobs.Result{}, errors.New("compilation artifacts exceed size limit")
+			}
+			result.Files[header.Name] = data
+		}
+	}
+
+	if auxiliaryBytes > compilejobs.MaxAuxiliaryBytes || result.Status != compilejobs.StatusSuccess {
+		result.AuxiliaryFiles = nil
 	}
 
 	switch result.Status {

@@ -19,6 +19,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/realtime"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/webpages"
 )
 
@@ -86,6 +87,20 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 	if pandocConversionsEnabled() {
 		compilations.RegisterDocumentConversions(router)
 	}
+	if pythonRunsEnabled() {
+		compilations.EnablePython()
+		compilations.RegisterPython(router)
+	}
+	var gallery *templates.Service
+	templateManagers := os.Getenv("SYNTROFIC_TEX_TEMPLATE_MANAGER_IDS")
+	if templateManagers != "" || os.Getenv("SYNTROFIC_TEX_ENABLE_TEMPLATES") == "true" {
+		gallery, err = templates.New(db, projectService, compilations.TemplateBuild, compilations.RenderTemplatePreviews,
+			templateManagers, os.Getenv("SYNTROFIC_TEX_TEMPLATE_CATEGORIES"))
+		if err != nil {
+			return nil, fmt.Errorf("configure template gallery: %w", err)
+		}
+		gallery.Register(router)
+	}
 
 	csrf := func(r *http.Request) string { return auth.CSRFToken(r.Context()) }
 	if frontendDir != "" {
@@ -99,6 +114,7 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 			return nil, fmt.Errorf("configure upstream pages: %w", err)
 		}
 		pages.SetPandocConversions(pandocConversionsEnabled())
+		pages.SetPythonEnabled(pythonRunsEnabled())
 		if err := pages.RegisterPreferences(router, userPreferences.Load); err != nil {
 			return nil, fmt.Errorf("configure upstream preferences: %w", err)
 		}
@@ -111,6 +127,11 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 		}
 		if err := pages.RegisterInvitations(router, projectService); err != nil {
 			return nil, fmt.Errorf("configure upstream invitation pages: %w", err)
+		}
+		if gallery != nil {
+			if err := pages.RegisterTemplates(router, gallery); err != nil {
+				return nil, fmt.Errorf("configure upstream template pages: %w", err)
+			}
 		}
 	}
 

@@ -39,14 +39,17 @@ type Input struct {
 	Draft            bool
 	StopOnFirstError bool
 	FileLineErrors   bool
+	ColdCompile      bool              `json:",omitempty"`
+	AuxiliaryFiles   map[string][]byte `json:"-"`
 }
 
 // Result describes a terminal compilation. Files use the upstream output names.
 // TeX failures return a status and, when present, logs. Infrastructure errors
 // should be returned separately so River can retry without persisting the error text.
 type Result struct {
-	Status string
-	Files  map[string][]byte
+	Status         string
+	Files          map[string][]byte
+	AuxiliaryFiles map[string][]byte
 }
 
 type Executor interface {
@@ -133,6 +136,10 @@ func (s *Service) RunWorker(ctx context.Context, executor Executor, concurrency 
 	if counter, ok := executor.(wordCountExecutor); ok {
 		river.AddWorker(workers, &wordCountWorker{service: s, executor: counter})
 		queues[wordCountQueue] = river.QueueConfig{MaxWorkers: min(concurrency, 4)}
+	}
+	if preview, ok := executor.(templatePreviewExecutor); ok {
+		river.AddWorker(workers, &templatePreviewWorker{service: s, executor: preview})
+		queues[templatePreviewQueue] = river.QueueConfig{MaxWorkers: concurrency}
 	}
 	if s.conversions {
 		pandoc, ok := executor.(conversionExecutor)

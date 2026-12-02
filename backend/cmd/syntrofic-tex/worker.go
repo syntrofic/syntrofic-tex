@@ -34,6 +34,11 @@ func runWorker(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 			return fmt.Errorf("document conversion runtime unavailable: %w", err)
 		}
 	}
+	if pythonRunsEnabled() {
+		if err := executor.CheckPython(ctx, os.Getenv("SYNTROFIC_TEX_PYTHON_IMAGE")); err != nil {
+			return fmt.Errorf("Python runtime unavailable: %w", err)
+		}
+	}
 	projectService, err := newProjects(db)
 	if err != nil {
 		return err
@@ -45,10 +50,25 @@ func runWorker(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 	if pandocConversionsEnabled() {
 		compilations.EnableDocumentConversions()
 	}
+	if pythonRunsEnabled() {
+		compilations.EnablePython()
+	}
+	var selectedExecutor compilejobs.Executor = executor
+	if image := os.Getenv("SYNTROFIC_TEX_POPPLER_IMAGE"); image != "" {
+		withPreviews, err := executor.WithTemplatePreviews(ctx, image)
+		if err != nil {
+			return fmt.Errorf("template preview runtime unavailable: %w", err)
+		}
+		selectedExecutor = withPreviews
+	}
 	logger.Info("Go compile worker starting", "concurrency", concurrency)
-	return compilations.RunWorker(ctx, executor, concurrency)
+	return compilations.RunWorker(ctx, selectedExecutor, concurrency)
 }
 
 func pandocConversionsEnabled() bool {
 	return os.Getenv("SYNTROFIC_TEX_ENABLE_PANDOC") == "true"
+}
+
+func pythonRunsEnabled() bool {
+	return os.Getenv("SYNTROFIC_TEX_ENABLE_PYTHON") == "true"
 }

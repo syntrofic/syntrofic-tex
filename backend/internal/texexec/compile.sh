@@ -7,6 +7,9 @@ line_errors=$5
 
 mkdir -p /work/project /work/result
 cp -R /input/. /work/project/
+if [ -d /auxiliary ]; then
+  cp -R /auxiliary/. /work/result/
+fi
 cd /work/project
 case "$compiler" in
   pdflatex) set -- -pdf ;;
@@ -40,4 +43,16 @@ set -- status
 for output in output.pdf output.log output.synctex.gz output.blg output.bbl output.aux output.xdv; do
   if [ -f "$output" ] && [ ! -L "$output" ]; then set -- "$@" "$output"; fi
 done
+if [ "$status" = success ]; then
+  remaining=4194304
+  for output in output.toc output.out output.lof output.lot output.nav output.snm; do
+    if [ -f "$output" ] && [ ! -L "$output" ]; then
+      size=$(wc -c < "$output")
+      if [ "$size" -le "$remaining" ]; then
+        remaining=$((remaining - size))
+        set -- "$@" "$output"
+      fi
+    fi
+  done
+fi
 tar -cf - "$@"

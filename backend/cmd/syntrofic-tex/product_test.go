@@ -175,6 +175,21 @@ func TestProductProjectListUsesPostgreSQLSession(t *testing.T) {
 		if build.Status != "verified" {
 			t.Fatal("upstream compile response omitted the PDF")
 		}
+		if os.Getenv("SYNTROFIC_TEX_PRODUCT_TEST_POPPLER") == "1" {
+			compilations, err := compilejobs.New(db, projects.New(db))
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, pdf, err := compilations.TemplateBuild(ctx, user, result.ID, build.ID)
+			if err != nil || snapshot.RootDocumentPath != "main.tex" ||
+				!strings.HasPrefix(string(pdf), "%PDF-") {
+				t.Fatalf("template build did not load its immutable input and PDF: %v", err)
+			}
+			preview, thumbnail, err := compilations.RenderTemplatePreviews(ctx, user, result.ID, build.ID)
+			if err != nil || len(preview) == 0 || len(thumbnail) == 0 {
+				t.Fatalf("template preview worker did not return both raster sizes: %v", err)
+			}
+		}
 		syncBase := "/project/" + result.ID + "/sync/"
 		sourceQuery := url.Values{"buildId": {build.ID}, "file": {"main.tex"}, "line": {"12"}, "column": {"1"}}
 		forwardURL := syncBase + "code?" + sourceQuery.Encode()

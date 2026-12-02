@@ -1,0 +1,93 @@
+package compilejobs
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/riverqueue/river"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+)
+
+const templatePreviewQueue = "template_preview"
+
+// TemplateBuild reads a successful build and the immutable files used to
+// produce it. A publication can keep the same source and preview even when
+// the project is edited while templates are being prepared.
+func (s *Service) TemplateBuild(ctx context.Context, userID, projectID, buildID string) (projects.Snapshot, []byte, error) {
+	var input, pdf []byte
+	err := s.db.QueryRowContext(ctx, `SELECT b.input, a.content`+readableArtifacts+
+		` AND b.status = 'success' AND a.name = 'output.pdf'`, buildID, projectID, userID).Scan(&input, &pdf)
+	if errors.Is(err, sql.ErrNoRows) {
+		return projects.Snapshot{}, nil, projects.ErrNotFound
+	}
+	if err != nil {
+		return projects.Snapshot{}, nil, err
+	}
+	var captured Input
+	if err := json.Unmarshal(input, &captured); err != nil || captured.Snapshot.ProjectID != projectID ||
+		!bytes.HasPrefix(pdf, []byte("%PDF-")) {
+		return projects.Snapshot{}, nil, errors.New("invalid stored template build")
+	}
+	if err := resolveSnapshotImages(ctx, s.projects, &captured.Snapshot); err != nil {
+		return projects.Snapshot{}, nil, err
+	}
+	return captured.Snapshot, pdf, nil
+}
+
+type templatePreviewArgs struct {
+	ProjectID string `json:"project_id"`
+	UserID    string `json:"user_id"`
+	BuildID   string `json:"build_id"`
+}
+
+func (templatePreviewArgs) Kind() string { return "render_template_preview" }
+
+type templatePreviewExecutor interface {
+	RenderTemplatePreviews(context.Context, []byte) (preview, thumbnail []byte, err error)
+}
+
+type templatePreviewResult struct {
+	Preview   []byte `json:"preview"`
+	Thumbnail []byte `json:"thumbnail"`
+}
+
+type templatePreviewWorker struct {
+	river.WorkerDefaults[templatePreviewArgs]
+	service  *Service
+	executor templatePreviewExecutor
+}
+
+func (*templatePreviewWorker) Timeout(*river.Job[templatePreviewArgs]) time.Duration {
+	return 50 * time.Second
+}
+
+func (w *templatePreviewWorker) Work(ctx context.Context, job *river.Job[templatePreviewArgs]) error {
+	args := job.Args
+	var pdf []byte
+	err := w.service.db.QueryRowContext(ctx, `SELECT a.content`+readableArtifacts+
+		` AND b.status = 'success' AND a.name = 'output.pdf'`, args.BuildID, args.ProjectID, args.UserID).Scan(&pdf)
+	if err != nil || !bytes.HasPrefix(pdf, []byte("%PDF-")) {
+		return errors.New("cannot read authorized template build")
+	}
+	preview, thumbnail, err := w.executor.RenderTemplatePreviews(ctx, pdf)
+	if err != nil || len(preview) == 0 || len(thumbnail) == 0 || len(preview)+len(thumbnail) > 8<<20 {
+		return errors.New("cannot render template preview")
+	}
+	return river.RecordOutput(ctx, templatePreviewResult{Preview: preview, Thumbnail: thumbnail})
+}
+
+// RenderTemplatePreviews uses the same stored build as TemplateBuild. The
+// worker reads the large PDF from storage rather than copying it into River.
+func (s *Service) RenderTemplatePreviews(ctx context.Context, userID, projectID, buildID string) ([]byte, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	var output templatePreviewResult
+	err := s.runTool(ctx, templatePreviewQueue, templatePreviewArgs{
+		ProjectID: projectID, UserID: userID, BuildID: buildID,
+	}, &output)
+	return output.Preview, output.Thumbnail, err
+}

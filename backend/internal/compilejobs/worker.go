@@ -70,7 +70,15 @@ func (w *compileWorker) execute(ctx context.Context, input Input) (Result, error
 	if err := resolveSnapshotImages(ctx, w.service.projects, &input.Snapshot); err != nil {
 		return Result{}, err
 	}
-	return w.executor.Compile(ctx, input)
+	result, err := w.executor.Compile(ctx, input)
+	if err == nil && len(input.AuxiliaryFiles) > 0 &&
+		(result.Status == StatusFailure || result.Status == StatusStoppedOnFirstError) {
+		// Old auxiliary commands may refer to macros removed by the edit.
+		// Retry with fresh state before reporting an error in the new source.
+		input.AuxiliaryFiles = nil
+		return w.executor.Compile(ctx, input)
+	}
+	return result, err
 }
 
 func resolveSnapshotImages(ctx context.Context, projectService *projects.Service, snapshot *projects.Snapshot) error {

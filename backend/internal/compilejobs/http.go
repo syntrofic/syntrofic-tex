@@ -93,8 +93,8 @@ func (s *Service) compileHTTP(w http.ResponseWriter, r *http.Request, userID str
 		return
 	}
 	input.FileLineErrors = r.URL.Query().Get("file_line_errors") == "true"
-	allowCache := r.URL.Query().Get("auto_compile") == "true" &&
-		(options.IncrementalCompiles == nil || *options.IncrementalCompiles)
+	input.ColdCompile = options.IncrementalCompiles != nil && !*options.IncrementalCompiles
+	allowCache := r.URL.Query().Get("auto_compile") == "true" && !input.ColdCompile
 	id, err := s.submit(r.Context(), userID, input, allowCache)
 	if errors.Is(err, errBusy) {
 		writeJSON(w, response{Status: "too-recently-compiled"})
