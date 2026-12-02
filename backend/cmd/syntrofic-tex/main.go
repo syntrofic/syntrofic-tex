@@ -1,0 +1,79 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
+)
+
+const usage = "usage: syntrofic-tex [serve|migrate]"
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, os.Args[1:], logger)
+	stop()
+	if err != nil {
+		logger.Error("command failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, logger *slog.Logger) error {
+	command := "serve"
+	switch len(args) {
+	case 0:
+	case 1:
+		command = args[0]
+	default:
+		return errors.New(usage)
+	}
+	switch command {
+	case "help", "-h", "--help":
+		fmt.Println(usage)
+		return nil
+	case "serve", "migrate":
+	default:
+		return errors.New(usage)
+	}
+
+	databaseURL := os.Getenv("SYNTROFIC_TEX_DATABASE_URL")
+	if command == "migrate" && databaseURL == "" {
+		return errors.New("migrate requires SYNTROFIC_TEX_DATABASE_URL")
+	}
+
+	var db *sql.DB
+	if databaseURL != "" {
+		var err error
+		db, err = postgres.Open(databaseURL)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+	}
+
+	if command == "migrate" {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		return postgres.Migrate(ctx, db, logger)
+	}
+
+	address := os.Getenv("SYNTROFIC_TEX_ADDR")
+	if address == "" {
+		address = "127.0.0.1:8080"
+	}
+	var ping func(context.Context) error
+	if db != nil {
+		ping = db.PingContext
+	}
+	return httpapp.Serve(ctx, address, ping, logger)
+}
