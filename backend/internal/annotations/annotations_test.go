@@ -261,7 +261,7 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 	request("POST", "/track_changes", ownerToken, map[string]any{"on_for": map[string]bool{owner: true, reader: true}}, 403)
 	request("POST", "/track_changes", ownerToken, map[string]any{"on_for_guests": true}, 403)
 	if err := projectsService.WriteTextAtPath(ctx, owner, project.ID, "main.tex", false, true,
-		func(before string) (string, error) { return before + "\nNew tracked suggestion", nil }, store.EditDocumentInTx); !errors.Is(err, projects.ErrForbidden) {
+		func(before string) (string, error) { return before + "\nNew tracked suggestion", nil }, store.EditDocumentInTx); !errors.Is(err, projects.ErrTrackingDisabled) {
 		t.Fatalf("explicit external tracked write with tracking disabled returned %v", err)
 	}
 	accept := "/doc/" + document + "/changes/accept"

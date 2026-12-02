@@ -3,12 +3,15 @@ package projects
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 )
+
+var ErrTrackingDisabled = errors.New("Track changes is off for this project")
 
 func relativeTreePath(value string) ([]string, error) {
 	if len(value) > 4096 || !utf8.ValidString(value) {
@@ -121,7 +124,7 @@ func (s *Service) WriteTextAtPath(ctx context.Context, userID, projectID, value 
 				return notFound(err)
 			}
 			if !features.TrackChanges {
-				return ErrForbidden
+				return ErrTrackingDisabled
 			}
 		}
 		var before string

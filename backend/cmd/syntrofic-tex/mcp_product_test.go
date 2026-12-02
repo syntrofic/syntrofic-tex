@@ -153,8 +153,11 @@ func TestProductProjectMCP(t *testing.T) {
 	if oldest := call(reader, "read_file", map[string]any{"path": "main.tex", "version": 1}, false); !strings.Contains(oldest, "\\documentclass") {
 		t.Fatal("a collaborator could not read older self-hosted project history")
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO syntrofic_tex.account_feature_overrides(user_id,versioning) VALUES($1,false)`, owner.id); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO syntrofic_tex.account_feature_overrides(user_id,versioning,track_changes) VALUES($1,false,false)`, owner.id); err != nil {
 		t.Fatal(err)
+	}
+	if denial := call(writer, "edit_file", map[string]any{"path": file, "oldString": "新版本", "newString": "不允许", "trackChanges": true}, true); denial != "Track changes is off for this project" {
+		t.Fatalf("disabled tracking returned %q", denial)
 	}
 	if denial := call(reader, "read_file", map[string]any{"path": "main.tex", "version": 1}, true); !strings.Contains(denial, "full project history") {
 		t.Fatalf("an owner's limited history returned %q to a collaborator", denial)
