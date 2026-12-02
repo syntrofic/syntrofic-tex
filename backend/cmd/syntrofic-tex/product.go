@@ -162,7 +162,8 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	liveEditor.Register(router)
 	review.Register(router)
 	chat.New(db, liveEditor.PublishProjectEvent).Register(router)
-	history.New(db, projectService, liveEditor.PublishProjectEvent).Register(router)
+	projectHistory := history.New(db, projectService, liveEditor.PublishProjectEvent)
+	projectHistory.Register(router)
 	compilations, err := compilejobs.New(db, projectService)
 	if err != nil {
 		return nil, fmt.Errorf("configure compile service: %w", err)
@@ -186,7 +187,7 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		gallery.Register(router)
 	}
 
-	admins, err := newAdmin(db, projectService, ai, gallery)
+	admins, err := newAdmin(db, projectService, ai, gallery, projectHistory)
 	if err != nil {
 		return nil, fmt.Errorf("configure site administration: %w", err)
 	}
@@ -239,6 +240,9 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		}
 	}
 
+	if err := startProjectTrashMaintenance(ctx, projectService); err != nil {
+		return nil, err
+	}
 	if dropbox != nil {
 		go dropbox.Run(ctx)
 	}

@@ -11,19 +11,20 @@ import (
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/admin"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/webpages"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/workbench"
 )
 
-func newAdmin(db *sql.DB, projectService *projects.Service, ai *workbench.Service, gallery *templates.Service) (*admin.Service, error) {
+func newAdmin(db *sql.DB, projectService *projects.Service, ai *workbench.Service, gallery *templates.Service, projectHistory *history.Service) (*admin.Service, error) {
 	ids := os.Getenv("SYNTROFIC_TEX_ADMIN_USER_IDS")
 	if strings.TrimSpace(ids) == "" {
 		return nil, nil
 	}
 	return admin.New(db, admin.Config{
-		IDs: ids, Projects: projectService, Workbench: ai, Gallery: gallery,
+		IDs: ids, Projects: projectService, Workbench: ai, Gallery: gallery, History: projectHistory,
 	})
 }
 
@@ -41,6 +42,7 @@ func registerAdminPages(router *http.ServeMux, pages *webpages.Service, admins *
 				page.Detail = user
 				page.Options = admin.UsersOptions{
 					SessionUserID: user.SessionUserID, CasdoorManaged: true, ProjectAdminRestricted: true,
+					CanPurgeProjects: true,
 				}
 			case "admin-projects":
 				page.Options, err = admins.ProjectsPage(ctx)
