@@ -96,9 +96,9 @@ Zotero 和 Mendeley 各自设置客户端 ID 和密钥，主服务会在账户�
 
 ## PostgreSQL 备份恢复验收
 
-设置 `SYNTROFIC_TEX_BACKUP_TEST_SOURCE_URL` 和 `SYNTROFIC_TEX_BACKUP_TEST_TARGET_URL` 指向两个新建的本地测试数据库，再运行 `go test ./internal/postgres -run TestLocalLogicalBackupRestore -v`。测试使用同一 PostgreSQL 主版本的 `pg_dump` 和 `pg_restore`，会生成样例并恢复到另一个库，检查协作状态、历史版本、成员权限、链接文件，以及应用和 River 的迁移状态。
+设置 `SYNTROFIC_TEX_BACKUP_TEST_SOURCE_URL` 和 `SYNTROFIC_TEX_BACKUP_TEST_TARGET_URL` 指向两个新建的本地测试数据库，再运行 `go test ./internal/postgres -run TestLocalLogicalBackupRestore -v`。测试需要同一 PostgreSQL 主版本的 `pg_dump` 和 `pg_restore`，以及 Git 命令行客户端。测试会生成样例并恢复到另一个库，检查协作状态、历史版本、成员权限、链接文件，以及应用和 River 的迁移状态。
 
-业务备份还须覆盖 PostgreSQL 引用的私有图片对象和启用 Git Bridge 时的 Git 仓库持久目录。这两处存储各自恢复后的引用一致性需要单独验收。
+业务备份同时覆盖 PostgreSQL 引用的私有图片对象和 Git Bridge 的仓库持久目录。测试使用回环图片 API 和独立的磁盘目录复制这两类存储，恢复后经应用读取私有 PNG 原字节，再用 Git 客户端克隆并核对恢复前推送的提交。
 
 ## Git Bridge
 

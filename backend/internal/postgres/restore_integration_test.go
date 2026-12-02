@@ -47,7 +47,8 @@ func TestLocalLogicalBackupRestore(t *testing.T) {
 		($1,'local-backup-fixture',$1),($2,'local-backup-fixture',$2),($3,'local-backup-fixture',$3)`, owner, reader, stranger); err != nil {
 		t.Fatal(err)
 	}
-	projectService := projects.New(source)
+	imageObjects := t.TempDir()
+	projectService := projects.NewWithImageStore(source, localPrivateImageStore(t, imageObjects))
 	project, err := projectService.Create(ctx, owner, "本地迁移恢复样例", "blank")
 	if err != nil {
 		t.Fatal(err)
@@ -70,16 +71,33 @@ func TestLocalLogicalBackupRestore(t *testing.T) {
 		[]textops.Operation{{Position: 0, Insert: &change}}); err != nil {
 		t.Fatal(err)
 	}
-	sourceSequence, sourceState, err := collaboration.NewStore(source).ReadState(ctx, docName)
-	if err != nil || sourceSequence <= 0 || len(sourceState) == 0 {
-		t.Fatalf("fixture does not have a saved collaboration state: %v", err)
-	}
 	const url = "https://fixture.example/data.csv"
 	const contents = "sample,value\nalpha,42\n"
 	attachment, err := projectService.SaveLinkedReference(ctx, owner, project.ID, view.RootFolder[0].ID, "data.csv", "",
 		projects.LinkedReference{Provider: "url", URL: url}, []byte(contents))
 	if err != nil {
 		t.Fatal(err)
+	}
+	picture, err := projectService.SaveLinkedReference(ctx, owner, project.ID, view.RootFolder[0].ID, "figure.png", "",
+		projects.LinkedReference{Provider: "url", URL: "https://fixture.example/figure.png"}, localPNG(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitObjects := t.TempDir()
+	gitOrigin := localGitRemote(t, projectService, source, gitObjects, project.ID, owner)
+	gitCheckout := filepath.Join(t.TempDir(), "project")
+	gitCommand(t, t.TempDir(), "clone", "--quiet", gitOrigin, gitCheckout)
+	if err := os.WriteFile(filepath.Join(gitCheckout, "git-restore.txt"), []byte("from a Git push\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitCommand(t, gitCheckout, "add", "git-restore.txt")
+	gitCommand(t, gitCheckout, "-c", "user.name=Restore Fixture", "-c", "user.email=restore@example.test",
+		"commit", "--quiet", "-m", "Preserved fixture commit")
+	gitCommand(t, gitCheckout, "push", "--quiet", "origin", "HEAD")
+	gitHead := gitCommand(t, gitCheckout, "rev-parse", "HEAD")
+	sourceSequence, sourceState, err := collaboration.NewStore(source).ReadState(ctx, docName)
+	if err != nil || sourceSequence <= 0 || len(sourceState) == 0 {
+		t.Fatalf("fixture does not have a saved collaboration state: %v", err)
 	}
 	before, err := projectService.Snapshot(ctx, owner, project.ID)
 	if err != nil {
@@ -88,6 +106,13 @@ func TestLocalLogicalBackupRestore(t *testing.T) {
 
 	bundle := filepath.Join(t.TempDir(), "project.backup")
 	runPostgresTool(t, sourceURL, "pg_dump", "--format=custom", "--no-owner", "--no-privileges", "--file", bundle)
+	restoredGit, restoredImages := t.TempDir(), t.TempDir()
+	if err := os.CopyFS(restoredGit, os.DirFS(gitObjects)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(restoredImages, os.DirFS(imageObjects)); err != nil {
+		t.Fatal(err)
+	}
 	runPostgresTool(t, restoreURL, "pg_restore", "--exit-on-error", "--no-owner", "--no-privileges", "--dbname", targetName, bundle)
 	if err := postgres.Migrate(ctx, restored, logger); err != nil {
 		t.Fatalf("application migration after logical restore failed: %v", err)
@@ -95,7 +120,7 @@ func TestLocalLogicalBackupRestore(t *testing.T) {
 	if err := compilejobs.Migrate(ctx, restored); err != nil {
 		t.Fatalf("queue migration after logical restore failed: %v", err)
 	}
-	restoredProjects := projects.New(restored)
+	restoredProjects := projects.NewWithImageStore(restored, localPrivateImageStore(t, restoredImages))
 	after, err := restoredProjects.Snapshot(ctx, owner, project.ID)
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("compile snapshot differs after restore: %v", err)
@@ -117,6 +142,16 @@ func TestLocalLogicalBackupRestore(t *testing.T) {
 	}
 	if body, err := restoredProjects.LinkedSourceFile(ctx, reader, project.ID, "data.csv"); err != nil || string(body) != contents {
 		t.Fatalf("linked attachment contents differ after restore: %v", err)
+	}
+	if body, err := restoredProjects.LinkedSourceFile(ctx, reader, project.ID, picture.Name); err != nil || !bytes.Equal(body, localPNG(t)) {
+		t.Fatalf("private image differs after restore: %v", err)
+	}
+	resumedOrigin := localGitRemote(t, restoredProjects, restored, restoredGit, project.ID, owner)
+	resumedCheckout := filepath.Join(t.TempDir(), "project")
+	gitCommand(t, t.TempDir(), "clone", "--quiet", resumedOrigin, resumedCheckout)
+	if resumedHead := gitCommand(t, resumedCheckout, "rev-parse", "HEAD"); resumedHead != gitHead ||
+		gitCommand(t, resumedCheckout, "log", "-1", "--format=%s") != "Preserved fixture commit" {
+		t.Fatal("Git Bridge did not restore the existing branch and commit")
 	}
 	var earlier string
 	if err := restored.QueryRowContext(ctx, `SELECT body FROM syntrofic_tex.history_entries
