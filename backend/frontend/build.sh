@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd -- "$here/../.." && pwd)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/syntrofic-tex-frontend.XXXXXX")
+scratch=$(cd -- "$scratch" && pwd -P)
+trap 'rm -rf -- "$scratch"' EXIT
+yarn=(npm exec --yes --package=@yarnpkg/cli-dist@4.18.0 -- yarn)
+export CYPRESS_INSTALL_BINARY=0
+export YARN_ENABLE_SCRIPTS=false
+
+git -C "$repo" ls-files -z -- package.json yarn.lock .yarnrc.yml .pnp.register.mjs tsconfig.backend.json .yarn libraries services tools server-ce/config/settings.js |
+  tar -C "$repo" --null -T - -cf - |
+  tar -C "$scratch" -xf -
+
+cd "$scratch"
+# This native checksum extension is used by the upstream Node
+# filestore and is outside the browser bundle. Keep it out of the
+# isolated build graph so Yarn does not attempt a Server CE native rebuild.
+node <<'NODE'
+const fs = require('node:fs')
+const filename = 'libraries/object-persistor/package.json'
+const manifest = JSON.parse(fs.readFileSync(filename, 'utf8'))
+delete manifest.dependencies['fast-crc32c']
+fs.writeFileSync(filename, JSON.stringify(manifest, null, 2) + '\n')
+NODE
+YARN_ENABLE_IMMUTABLE_INSTALLS=false "${yarn[@]}" workspaces focus @overleaf/web overleaf
+
+export OVERLEAF_CONFIG="$scratch/server-ce/config/settings.js"
+cd "$scratch/services/web"
+"${yarn[@]}" run extract-translations
+"${yarn[@]}" exec webpack --config "$here/webpack-project-list.cjs"
+"${yarn[@]}" node "$here/render-project-list.cjs" "$PWD" "$scratch/dist"
+
+# Replace only after both build and template generation succeed.
+rm -rf -- "$here/dist"
+mv "$scratch/dist" "$here/dist"
