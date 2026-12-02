@@ -63,6 +63,12 @@ go run ./cmd/syntrofic-tex-import -source local-ayakaleaf -data /path/to/source/
 
 图片保持在内部图片服务。需要本地验收包含图片的导入时，向服务与 worker 同时注入 `SYNTROFIC_TEX_IMAGE_SERVICE_URL`、`SYNTROFIC_TEX_IMAGE_SERVICE_NAME` 和 `SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD`，使用本地图片 API。编译快照只保存图片的不可变引用及校验信息。
 
+## Dropbox 同步
+
+设置 `SYNTROFIC_TEX_DROPBOX_APP_KEY`、`SYNTROFIC_TEX_DROPBOX_APP_SECRET`、`SYNTROFIC_TEX_PUBLIC_URL` 和 `SYNTROFIC_TEX_DROPBOX_ENCRYPTION_KEY`，使用 Dropbox App Folder 应用。加密密钥是 32 字节的无填充 Base64URL。可用 `SYNTROFIC_TEX_DROPBOX_APP_NAME` 配置原版编辑器显示的应用文件夹名称。
+
+授权回调使用 `/user/dropbox/oauth/callback`，签名 webhook 使用 `/dropbox/webhook`。同步队列写入 PostgreSQL，主服务进程领取任务。只读及审核成员可同步到自己的 Dropbox，编辑者可双向同步。本地测试通过内置模拟服务验证账号及文件行为。
+
 ## 外部文献库
 
 Zotero 和 Mendeley 各自设置客户端 ID 和密钥，主服务会在账户设置中显示对应的原版连接入口。两者共用 `SYNTROFIC_TEX_PUBLIC_URL` 和 `SYNTROFIC_TEX_REFERENCES_KEY`。后者是运行时注入的 32 字节 Base64URL 无填充加密密钥，用于保护数据库中的授权令牌。

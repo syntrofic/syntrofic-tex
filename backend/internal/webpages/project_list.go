@@ -19,6 +19,7 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/dropboxsync"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 )
 
@@ -45,6 +46,8 @@ type Service struct {
 	pythonEnabled     bool
 	gitBridgeEnabled  bool
 	dropboxAppName    string
+	remoteGitURLs     map[string]string
+	projectTags       func(context.Context, string) ([]projects.Tag, error)
 	dropboxFlash      dropboxFlashLoader
 	preferences       preferenceLoader
 	referenceAccounts func(context.Context, string) (map[string]bool, error)
@@ -61,6 +64,14 @@ func (s *Service) SetPythonEnabled(enabled bool) {
 
 func (s *Service) SetReferenceAccounts(load func(context.Context, string) (map[string]bool, error)) {
 	s.referenceAccounts = load
+}
+
+func (s *Service) SetProjectTags(load func(context.Context, string) ([]projects.Tag, error)) {
+	s.projectTags = load
+}
+
+func (s *Service) SetRemoteGitURLs(urls map[string]string) {
+	s.remoteGitURLs = urls
 }
 
 func (s *Service) SetGitBridgeEnabled(enabled bool) {
@@ -160,6 +171,8 @@ type pageData struct {
 	PythonEnabled      bool
 	GitBridgeEnabled   bool
 	DropboxAppName     string
+	RemoteGitURLs      map[string]string
+	ProjectTags        []projects.Tag
 	DropboxFlash       dropboxsync.Flash
 	Preferences        preferences.State
 	TemplateCategories []templates.Category
@@ -184,6 +197,14 @@ func (s *Service) showProjectList(w http.ResponseWriter, r *http.Request) {
 	page, ok := s.sessionPage(w, r)
 	if !ok {
 		return
+	}
+	if s.projectTags != nil {
+		tags, err := s.projectTags(r.Context(), page.User.ID)
+		if err != nil {
+			http.Error(w, "Project tags are unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		page.ProjectTags = tags
 	}
 	renderPage(w, s.projectList, page, page, false)
 }
@@ -226,7 +247,7 @@ func (s *Service) sessionPage(w http.ResponseWriter, r *http.Request) (pageData,
 	page := pageData{
 		User: user, CSRFToken: csrf, ScriptNonce: nonce, PandocConversions: s.pandocConversions,
 		Preferences: state, PythonEnabled: s.pythonEnabled, GitBridgeEnabled: s.gitBridgeEnabled,
-		DropboxAppName: s.dropboxAppName,
+		DropboxAppName: s.dropboxAppName, RemoteGitURLs: s.remoteGitURLs,
 	}
 	s.addTemplateGallery(&page)
 	return page, true

@@ -35,6 +35,7 @@ const pythonVariant = 'SYNTROFIC_PYTHON_VARIANT_PLACEHOLDER'
 const preferenceSettings = 'SYNTROFIC_USER_SETTINGS_PLACEHOLDER'
 const preferenceTheme = 'SYNTROFIC_INITIAL_THEME_PLACEHOLDER'
 const learnedWords = 'SYNTROFIC_LEARNED_WORDS_PLACEHOLDER'
+const projectTags = 'SYNTROFIC_PROJECT_TAGS_PLACEHOLDER'
 const templateCategories = 'SYNTROFIC_TEMPLATE_CATEGORIES'
 const templateEnabled = 'SYNTROFIC_TEMPLATE_ENABLED'
 const templateManager = 'SYNTROFIC_TEMPLATE_MANAGER'
@@ -124,6 +125,11 @@ function renderLocalizedPages(lang, translate, manifest, output) {
 
   let runtimeEmitted = false
   const navLink = { text: 'templates', url: '/templates/all', class: 'subdued', translatedText: translate('templates') }
+  const remoteGitURLs = {
+    githubUrl: 'SYNTR0FIC_GITHUB_URL_MARKER',
+    gitlabUrl: 'SYNTR0FIC_GITLAB_URL_MARKER',
+    giteaUrl: 'SYNTR0FIC_GITEA_URL_MARKER',
+  }
   const navMarker = pugRuntime.escape((settings.nav.header_extras.length > 0 ? ',' : '') + JSON.stringify(navLink))
   const locals = {
     settings: {
@@ -153,7 +159,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       { name: 'Light', val: 'light-' },
       { name: 'System', val: 'system' },
     ],
-    tags: [],
+    tags: projectTags,
     notifications: [],
     notificationsInstitution: [],
     allInReconfirmNotificationPeriods: [],
@@ -209,6 +215,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       templateLinks: templateCategories,
       wikiEnabled: Boolean(settings.proxyLearn),
       dropboxAppName,
+      ...remoteGitURLs,
       templatesEnabled: templateEnabled,
       enablePandocConversions: pandocEnabled,
       syntroficPythonRunner: pythonEnabled,
@@ -236,6 +243,10 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       [preferenceTheme]: '{{ .Preferences.InitialTheme }}',
       [pugRuntime.escape(JSON.stringify(templateCategories))]: '{{ if .TemplateCategories }}{{ json .TemplateCategories }}{{ else }}[]{{ end }}',
       [pugRuntime.escape(JSON.stringify(templateEnabled))]: '{{ if .TemplateCategories }}true{{ else }}false{{ end }}',
+      ...Object.fromEntries(Object.entries(remoteGitURLs).map(([key, marker]) => [
+        pugRuntime.escape(JSON.stringify(marker)),
+        '{{ json (index .RemoteGitURLs "' + key.slice(0, -3) + '") }}',
+      ])),
       [pugRuntime.escape(JSON.stringify(dropboxAppName))]: '{{ if .DropboxAppName }}{{ json .DropboxAppName }}{{ else }}&quot;Syntrofic TeX&quot;{{ end }}',
       [pugRuntime.escape(JSON.stringify(pandocEnabled))]: '{{ if .PandocConversions }}true{{ else }}false{{ end }}',
       [pugRuntime.escape(JSON.stringify(pythonEnabled))]: '{{ if .PythonEnabled }}true{{ else }}false{{ end }}',
@@ -266,6 +277,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     },
   }, {
     [preferenceSettings]: '{{ json .UserSettings }}',
+    [projectTags]: '{{ if .ProjectTags }}{{ json .ProjectTags }}{{ else }}[]{{ end }}',
   })
   const controller = readFileSync(path.join(webDirectory, 'app/src/Features/Project/ProjectController.mjs'), 'utf8')
   const editorSource = 'app/views/project/ide-react.pug'
@@ -294,7 +306,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       'export-html': settings.splitTestOverrides['export-html'],
     },
     learnedWords,
-    projectTags: [],
+    projectTags,
     showSymbolPalette: true,
     gitBridgeEnabled,
     showTemplatesServerPro: templateManager,
@@ -319,6 +331,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     [`content="${templateManager}"`]: '{{ if .TemplateManager }}content=""{{ end }}',
     [projectName]: '{{ .Project.Name }}',
     [preferenceSettings]: '{{ json .UserSettings }}',
+    [projectTags]: '{{ if .ProjectTags }}{{ json .ProjectTags }}{{ else }}[]{{ end }}',
     [learnedWords]: '{{ json .LearnedWords }}',
     [compileSettings]: '{&quot;compileTimeout&quot;:{{ .Project.Features.CompileTimeout }}}',
     [sharingLinkVariant]: '{{ if .Project.SharingLinksEnabled }}enabled{{ else }}disabled{{ end }}',

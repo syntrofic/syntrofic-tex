@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"slices"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -71,6 +72,18 @@ func (s *Service) RegisterEditor(
 		case err != nil:
 			http.Error(w, "Project page is unavailable", http.StatusInternalServerError)
 			return
+		}
+		if !anonymous && s.projectTags != nil {
+			tags, err := s.projectTags(r.Context(), principal)
+			if err != nil {
+				http.Error(w, "Project tags are unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			for _, tag := range tags {
+				if slices.Contains(tag.ProjectIDs, projectID) {
+					page.ProjectTags = append(page.ProjectTags, tag)
+				}
+			}
 		}
 		renderPage(w, templates, page, editorPageData{pageData: page, Project: project}, true)
 	})

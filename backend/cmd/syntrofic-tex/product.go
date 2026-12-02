@@ -22,6 +22,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/realtime"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/references"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/remotesync"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/webpages"
 )
@@ -31,6 +32,10 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 }
 
 func newProductWithReferencesClient(ctx context.Context, db *sql.DB, referenceClient *http.Client) (http.Handler, error) {
+	return newProductWithClients(ctx, db, productIntegrationClients{references: referenceClient})
+}
+
+func newProductWithClients(ctx context.Context, db *sql.DB, clients productIntegrationClients) (http.Handler, error) {
 	authConfig := auth.Config{
 		Issuer:       os.Getenv("SYNTROFIC_TEX_OIDC_ISSUER"),
 		ClientID:     os.Getenv("SYNTROFIC_TEX_OIDC_CLIENT_ID"),
@@ -62,6 +67,7 @@ func newProductWithReferencesClient(ctx context.Context, db *sql.DB, referenceCl
 		return nil, err
 	}
 	documents := collaboration.NewStore(db)
+	projectGit := projectService.GitProjectBackend(documents.ReplaceGitDocumentInTx)
 	liveEditor := realtime.New(ctx, projectService, documents, identity)
 	projectService.ConfigureTreeEvents(liveEditor.PublishProjectEvent)
 	projectService.ConfigureUploadDocumentWriter(documents.ReplaceDocumentInTx)
@@ -89,7 +95,7 @@ func newProductWithReferencesClient(ctx context.Context, db *sql.DB, referenceCl
 			return user, err
 		}
 		bridge, err := gitbridge.New(os.Getenv("SYNTROFIC_TEX_GIT_BRIDGE_DIR"),
-			authenticate, projectService.GitProjectBackend(documents.ReplaceGitDocumentInTx))
+			authenticate, projectGit)
 		if err != nil {
 			return nil, fmt.Errorf("configure Git bridge: %w", err)
 		}
@@ -104,17 +110,38 @@ func newProductWithReferencesClient(ctx context.Context, db *sql.DB, referenceCl
 		Mendeley: references.OAuthClient{
 			ID: os.Getenv("SYNTROFIC_TEX_MENDELEY_CLIENT_ID"), Secret: os.Getenv("SYNTROFIC_TEX_MENDELEY_CLIENT_SECRET"),
 		},
-		HTTPClient: referenceClient,
+		HTTPClient: clients.references,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configure reference integrations: %w", err)
 	}
 	referenceService.Register(router)
-	registerMessages(router, db, userID, map[string]bool{
-		"ai": false, "githubSync": false, "gitlabSync": false, "giteaSync": false, "dropbox": false,
+	remoteGit, err := newRemoteGit(db, projectGit)
+	if err != nil {
+		return nil, fmt.Errorf("configure remote Git synchronization: %w", err)
+	}
+	dropbox, err := newDropbox(db, projectService, projectGit, clients.dropbox)
+	if err != nil {
+		return nil, fmt.Errorf("configure Dropbox: %w", err)
+	}
+	features := map[string]bool{
+		"ai": false, "githubSync": false, "gitlabSync": false, "giteaSync": false, "dropbox": dropbox != nil,
 		"zotero": referenceService.Enabled(references.Zotero), "mendeley": referenceService.Enabled(references.Mendeley),
 		"gitBridge": gitBridgeEnabled,
-	})
+	}
+	var remoteGitURLs map[string]string
+	if remoteGit != nil {
+		remoteGit.Register(router)
+		remoteGitURLs = make(map[string]string)
+		for _, name := range []string{remotesync.GitHub, remotesync.GitLab, remotesync.Gitea} {
+			features[name+"Sync"] = remoteGit.Enabled(name)
+			remoteGitURLs[name] = remoteGit.URL(name)
+		}
+	}
+	if dropbox != nil {
+		dropbox.Register(router)
+	}
+	registerMessages(router, db, userID, features)
 	collaboration.Register(router, documents, projectService, userID)
 	review := annotations.New(db, liveEditor.PublishReviewEvent)
 	review.SetTrackedChanges(documents, projectService.LockProjectEvents, liveEditor.PublishTrackedChanges)
@@ -161,6 +188,11 @@ func newProductWithReferencesClient(ctx context.Context, db *sql.DB, referenceCl
 		pages.SetPythonEnabled(pythonRunsEnabled())
 		pages.SetGitBridgeEnabled(gitBridgeEnabled)
 		pages.SetReferenceAccounts(referenceService.Linked)
+		pages.SetProjectTags(projectService.ListTags)
+		pages.SetRemoteGitURLs(remoteGitURLs)
+		if dropbox != nil {
+			pages.SetDropboxSettings(dropbox.AppName(), dropbox.TakeFlash)
+		}
 		if err := pages.RegisterPreferences(router, userPreferences.Load); err != nil {
 			return nil, fmt.Errorf("configure upstream preferences: %w", err)
 		}
@@ -181,6 +213,9 @@ func newProductWithReferencesClient(ctx context.Context, db *sql.DB, referenceCl
 		}
 	}
 
+	if dropbox != nil {
+		go dropbox.Run(ctx)
+	}
 	return identity.Middleware(projectService.GuestMiddleware(httpapp.ProtectSessionWrites(csrf, router))), nil
 }
 
