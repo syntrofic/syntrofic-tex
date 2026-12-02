@@ -96,7 +96,11 @@ func projectTransaction(ctx context.Context, db *sql.DB, project, userID string,
 		tx.Rollback()
 		return nil, access, normalizeMissing(err)
 	}
-	query = `SELECT role FROM syntrofic_tex.project_members WHERE project_id = $1 AND user_id = $2`
+	query = `SELECT m.role FROM syntrofic_tex.project_members m WHERE m.project_id = $1 AND m.user_id = $2
+		AND NOT EXISTS (
+		    SELECT 1 FROM syntrofic_tex.project_legacy_members l
+		     WHERE (l.project_id, l.user_id) = (m.project_id, m.user_id)
+		)`
 	if write {
 		query += ` FOR SHARE`
 	}

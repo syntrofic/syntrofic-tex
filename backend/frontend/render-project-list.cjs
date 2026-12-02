@@ -22,6 +22,9 @@ const projectName = 'SYNTROFIC_EDITOR_NAME_PLACEHOLDER'
 const compileSettings = 'SYNTROFIC_EDITOR_COMPILE_SETTINGS_PLACEHOLDER'
 const invitationToken = 'SYNTROFIC_INVITATION_TOKEN_PLACEHOLDER'
 const sharingLinkVariant = 'SYNTROFIC_REUSABLE_LINK_VARIANT_PLACEHOLDER'
+const restrictedTokenVariant = 'SYNTROFIC_RESTRICTED_TOKEN_VARIANT_PLACEHOLDER'
+const tokenCapabilities = '[&quot;SYNTROFIC_TOKEN_CAPABILITIES_PLACEHOLDER&quot;]'
+const tokenPostURL = 'SYNTROFIC_TOKEN_POST_URL_PLACEHOLDER'
 
 function editorThemes(controller, name) {
   const begin = 'const ' + name + ' = ['
@@ -204,10 +207,14 @@ async function main() {
       darkModePdf: false,
       floatingMenu: true,
     },
-    capabilities: [],
+    capabilities: ['SYNTROFIC_TOKEN_CAPABILITIES_PLACEHOLDER'],
+    isTokenMember: restrictedTokenVariant,
+    isRestrictedTokenMember: restrictedTokenVariant,
     splitTestVariants: {
-      'sharing-updates': 'enabled',
+      'sharing-updates': sharingLinkVariant,
       'sharing-updates-new-link': sharingLinkVariant,
+      'revert-file': settings.splitTestOverrides['revert-file'],
+      'revert-project': settings.splitTestOverrides['revert-project'],
     },
     learnedWords: [],
     projectTags: [],
@@ -229,6 +236,8 @@ async function main() {
     [projectName]: '{{ .Project.Name }}',
     [compileSettings]: '{&quot;compileTimeout&quot;:{{ .Project.Features.CompileTimeout }}}',
     [sharingLinkVariant]: '{{ if .Project.SharingLinksEnabled }}enabled{{ else }}disabled{{ end }}',
+    [restrictedTokenVariant]: '{{ .Project.RestrictedTokenMember }}',
+    [tokenCapabilities]: '{{ if .Project.SharingLinksEnabled }}[&quot;link-sharing&quot;]{{ else }}[]{{ end }}',
   })
 
   const invite = render('app/views/project/invite/show.pug', {
@@ -246,6 +255,12 @@ async function main() {
     title: 'Invalid Invite',
     showThinFooter: true,
   }, {}, true)
+  const tokenAccess = render('app/views/project/token/access-react.pug', {
+    title: 'Project Invite',
+    showThinFooter: true,
+    postUrl: tokenPostURL,
+    splitTestVariants: { 'sharing-updates': 'enabled' },
+  }, { [tokenPostURL]: '{{ .PostURL }}' }, true)
 
   mkdirSync(destination, { recursive: true })
   const assets = path.join(destination, 'public')
@@ -263,6 +278,7 @@ async function main() {
   writeFileSync(path.join(destination, 'editor.gohtml'), editor)
   writeFileSync(path.join(destination, 'project-invite.gohtml'), invite)
   writeFileSync(path.join(destination, 'project-invite-not-valid.gohtml'), invalidInvite)
+  writeFileSync(path.join(destination, 'token-access.gohtml'), tokenAccess)
 }
 
 main().catch(error => {
