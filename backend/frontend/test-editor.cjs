@@ -89,6 +89,36 @@ async function verifyFileTreeSync(page, peer, projectPath) {
   await peerEntry('校验完成.tex').waitFor({ state: 'hidden' })
 }
 
+async function verifyPDFTools(page, projectPath) {
+  const preview = page.getByTestId('pdfjs-viewer-inner')
+  const heading = preview.locator('.textLayer').getByText('Introduction', { exact: true })
+  await heading.waitFor({ state: 'visible', timeout: 30000 })
+  await page.locator('.cm-content').getByText(expectedLine, { exact: true }).click()
+  const responseFor = action => page.waitForResponse(response =>
+    new URL(response.url()).pathname === projectPath + action)
+  const [forward] = await Promise.all([
+    responseFor('/sync/code'),
+    page.getByRole('button', { name: 'Go to code location in PDF' }).click(),
+  ])
+  assert.equal(forward.status(), 200)
+  assert.ok((await forward.json()).pdf.length > 0)
+  const [reverse] = await Promise.all([
+    responseFor('/sync/pdf'),
+    heading.dblclick(),
+  ])
+  assert.equal(reverse.status(), 200)
+  assert.equal((await reverse.json()).code[0].file, 'main.tex')
+  await page.getByRole('button', { name: 'File', exact: true }).click()
+  const [wordCount] = await Promise.all([
+    responseFor('/wordcount'),
+    page.getByRole('menuitem', { name: 'Word count', exact: true }).click(),
+  ])
+  assert.equal(wordCount.status(), 200)
+  const modal = page.getByTestId('word-count-modal')
+  await modal.getByText('Total Words:', { exact: true }).waitFor({ state: 'visible' })
+  await modal.getByRole('button', { name: 'Close', exact: true }).last().click()
+}
+
 async function verifyEditorSave(page, path, markers, removed = []) {
   await page.waitForFunction(async ({ download, markers, removed }) => {
     const response = await fetch(download, { cache: 'no-store' })
@@ -191,6 +221,9 @@ async function main() {
     try {
       await page.locator('.cm-content').getByText(expectedLine, { exact: true }).waitFor({ timeout: 15000 })
       if (session && project.saveMarker) {
+        if (process.env.SYNTROFIC_TEX_PRODUCT_TEST_REAL_COMPILE === '1') {
+          await verifyPDFTools(page, path)
+        }
         peer = await context.newPage()
         monitor(peer)
         await peer.goto(editorURL)
