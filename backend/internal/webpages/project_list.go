@@ -2,6 +2,7 @@ package webpages
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -21,10 +22,16 @@ import (
 )
 
 type User struct {
-	ID        string `json:"id"`
-	Email     string `json:"email"`
-	FirstName string `json:"first_name,omitempty"`
-	LastName  string `json:"last_name,omitempty"`
+	ID           string             `json:"id"`
+	Email        string             `json:"email"`
+	FirstName    string             `json:"first_name,omitempty"`
+	LastName     string             `json:"last_name,omitempty"`
+	RefProviders *ReferenceAccounts `json:"refProviders,omitempty"`
+}
+
+type ReferenceAccounts struct {
+	Zotero   bool `json:"zotero"`
+	Mendeley bool `json:"mendeley"`
 }
 
 type Service struct {
@@ -37,6 +44,7 @@ type Service struct {
 	pythonEnabled     bool
 	gitBridgeEnabled  bool
 	preferences       preferenceLoader
+	referenceAccounts func(context.Context, string) (map[string]bool, error)
 	templateGallery   *templates.Service
 }
 
@@ -46,6 +54,10 @@ func (s *Service) SetPandocConversions(enabled bool) {
 
 func (s *Service) SetPythonEnabled(enabled bool) {
 	s.pythonEnabled = enabled
+}
+
+func (s *Service) SetReferenceAccounts(load func(context.Context, string) (map[string]bool, error)) {
+	s.referenceAccounts = load
 }
 
 func (s *Service) SetGitBridgeEnabled(enabled bool) {
@@ -191,6 +203,16 @@ func (s *Service) sessionPage(w http.ResponseWriter, r *http.Request) (pageData,
 		if err != nil {
 			http.Error(w, "User settings are unavailable", http.StatusServiceUnavailable)
 			return pageData{}, false
+		}
+	}
+	if s.referenceAccounts != nil {
+		refs, err := s.referenceAccounts(r.Context(), user.ID)
+		if err != nil {
+			http.Error(w, "Reference account settings are unavailable", http.StatusServiceUnavailable)
+			return pageData{}, false
+		}
+		if len(refs) != 0 {
+			user.RefProviders = &ReferenceAccounts{Zotero: refs["zotero"], Mendeley: refs["mendeley"]}
 		}
 	}
 	var nonceBytes [24]byte

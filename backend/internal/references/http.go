@@ -1,0 +1,255 @@
+package references
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"time"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+)
+
+var projectID = regexp.MustCompile(`^[a-f0-9]{24}$`)
+
+func (s *Service) Register(mux *http.ServeMux) {
+	for _, name := range []string{Zotero, Mendeley} {
+		mux.HandleFunc("POST /"+name+"/unlink", authenticated(func(w http.ResponseWriter, r *http.Request, user string) {
+			if err := s.disconnect(r.Context(), name, user); err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		if !s.Enabled(name) {
+			continue
+		}
+		mux.HandleFunc("GET /user/"+name+"/oauth", authenticated(func(w http.ResponseWriter, r *http.Request, user string) {
+			s.startHTTP(w, r, name, user)
+		}))
+		mux.HandleFunc("GET /user/"+name+"/oauth/callback", authenticated(func(w http.ResponseWriter, r *http.Request, user string) {
+			s.completeHTTP(w, r, name, user)
+		}))
+		mux.HandleFunc("GET /"+name+"/groups", authenticated(func(w http.ResponseWriter, r *http.Request, user string) {
+			s.groupsHTTP(w, r, name, user)
+		}))
+	}
+	mux.HandleFunc("POST /project/{projectID}/linked_file", authenticated(s.createHTTP))
+	mux.HandleFunc("POST /project/{projectID}/linked_file/{fileID}/refresh", authenticated(s.refreshHTTP))
+}
+
+func authenticated(fn func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		user, ok := auth.UserID(r.Context())
+		if !ok {
+			http.Error(w, "Login required", http.StatusUnauthorized)
+			return
+		}
+		fn(w, r, user)
+	}
+}
+
+func resolveOAuth(w http.ResponseWriter, r *http.Request, name string, success bool) {
+	message := "oauth-error"
+	if success {
+		message = "oauth-complete"
+	}
+	http.Redirect(w, r, "/user/settings?"+message+"="+name+"#references", http.StatusFound)
+}
+
+func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request, name, user string) {
+	session := auth.CSRFToken(r.Context())
+	if session == "" {
+		resolveOAuth(w, r, name, false)
+		return
+	}
+	state, secret, redirect, err := s.providers[name].start(r.Context())
+	if err == nil {
+		err = s.pending(r.Context(), name, user, session, state, secret)
+	}
+	if err != nil {
+		resolveOAuth(w, r, name, false)
+		return
+	}
+	http.Redirect(w, r, redirect, http.StatusFound)
+}
+
+func (s *Service) completeHTTP(w http.ResponseWriter, r *http.Request, name, user string) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	stateParam, verifierParam := "state", "code"
+	if name == Zotero {
+		stateParam, verifierParam = "oauth_token", "oauth_verifier"
+	}
+	session := auth.CSRFToken(r.Context())
+	state, verifier := values.Get(stateParam), values.Get(verifierParam)
+	if err != nil || session == "" || len(values[stateParam]) != 1 || len(values[verifierParam]) != 1 ||
+		state == "" || len(state) > 4096 || verifier == "" || len(verifier) > 8192 {
+		resolveOAuth(w, r, name, false)
+		return
+	}
+	secret, err := s.consume(r.Context(), name, user, session, state)
+	if err == nil {
+		var credentials account
+		credentials, err = s.providers[name].complete(r.Context(), state, secret, verifier)
+		if err == nil {
+			err = s.connect(r.Context(), name, user, credentials)
+		}
+	}
+	resolveOAuth(w, r, name, err == nil)
+}
+
+func (s *Service) groupsHTTP(w http.ResponseWriter, r *http.Request, name, user string) {
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+	credentials, err := s.account(ctx, name, user)
+	if err == nil {
+		var groups []group
+		groups, err = s.providers[name].groups(ctx, credentials)
+		if err == nil {
+			responseJSON(w, http.StatusOK, map[string][]group{"groups": groups})
+			return
+		}
+	}
+	if errors.Is(err, errReconnect) {
+		responseJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden", "message": name + "_groups_relink"})
+		return
+	}
+	responseJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal", "message": name + "_groups_loading_error"})
+}
+
+type importRequest struct {
+	Name     string `json:"name"`
+	ParentID string `json:"parent_folder_id"`
+	Provider string `json:"provider"`
+	Data     *struct {
+		GroupID string `json:"group_id"`
+		Format  string `json:"format"`
+	} `json:"data"`
+}
+
+func (s *Service) createHTTP(w http.ResponseWriter, r *http.Request, user string) {
+	var input importRequest
+	if err := decodeJSON(w, r, &input); err != nil || input.Data == nil || !projectID.MatchString(input.ParentID) {
+		writeLinkedError(w, projects.ErrInvalid)
+		return
+	}
+	if !s.Enabled(input.Provider) || !validSource(input.Provider, input.Data.GroupID, input.Data.Format) {
+		writeLinkedError(w, projects.ErrInvalid)
+		return
+	}
+	project := r.PathValue("projectID")
+	if err := s.projects.CheckLinkedFileAccess(r.Context(), user, project); err != nil {
+		writeLinkedError(w, err)
+		return
+	}
+	source := projects.LinkedReference{Provider: input.Provider, GroupID: input.Data.GroupID, Format: input.Data.Format}
+	file, err := s.importFile(r.Context(), user, project, input.ParentID, input.Name, "", source)
+	if err != nil {
+		writeLinkedError(w, err)
+		return
+	}
+	responseJSON(w, http.StatusOK, map[string]string{"new_file_id": file.ID})
+}
+
+func (s *Service) refreshHTTP(w http.ResponseWriter, r *http.Request, user string) {
+	var input struct {
+		ClientID string `json:"clientId"`
+		Reindex  bool   `json:"shouldReindexReferences"`
+	}
+	if err := decodeJSON(w, r, &input); err != nil || len(input.ClientID) > 128 {
+		writeLinkedError(w, projects.ErrInvalid)
+		return
+	}
+	project, fileID := r.PathValue("projectID"), r.PathValue("fileID")
+	source, err := s.projects.LinkedReference(r.Context(), user, project, fileID)
+	if err != nil {
+		writeLinkedError(w, err)
+		return
+	}
+	if !s.Enabled(source.Provider) {
+		writeLinkedError(w, projects.ErrInvalid)
+		return
+	}
+	file, err := s.importFile(r.Context(), user, project, "", "", fileID, source)
+	if err != nil {
+		writeLinkedError(w, err)
+		return
+	}
+	if input.Reindex {
+		s.projects.ReindexLinkedReferences(r.Context(), project, input.ClientID)
+	}
+	responseJSON(w, http.StatusOK, map[string]string{"new_file_id": file.ID})
+}
+
+func validSource(provider, group, format string) bool {
+	switch provider {
+	case Zotero:
+		return (group == "" || zoteroID.MatchString(group)) && (format == "" || format == "bibtex" || format == "biblatex")
+	case Mendeley:
+		return (group == "" || mendeleyGroupID.MatchString(group)) && format == ""
+	}
+	return false
+}
+
+func (s *Service) importFile(ctx context.Context, user, project, parent, name, previous string, source projects.LinkedReference) (projects.File, error) {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	credentials, err := s.account(ctx, source.Provider, user)
+	if err != nil {
+		return projects.File{}, err
+	}
+	body, err := s.providers[source.Provider].export(ctx, credentials, source.GroupID, source.Format)
+	if err != nil {
+		return projects.File{}, err
+	}
+	return s.projects.SaveLinkedReference(ctx, user, project, parent, name, previous, source, body)
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, destination any) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(destination); err != nil {
+		return err
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return projects.ErrInvalid
+	}
+	return nil
+}
+
+func responseJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func writeLinkedError(w http.ResponseWriter, err error) {
+	status, message := http.StatusInternalServerError, "Importing references is not currently available"
+	switch {
+	case errors.Is(err, projects.ErrForbidden):
+		status, message = http.StatusForbidden, "You do not have write access to this project"
+	case errors.Is(err, errReconnect):
+		status, message = http.StatusForbidden, "Reference account not linked"
+	case errors.Is(err, projects.ErrNotFound):
+		status, message = http.StatusNotFound, "File or project not found"
+	case errors.Is(err, projects.ErrReferenceImporter):
+		status, message = http.StatusBadRequest, "You are not the user who originally imported this file"
+	case errors.Is(err, projects.ErrUnlinkedFile), errors.Is(err, projects.ErrConflict):
+		status, message = http.StatusConflict, "This file cannot be replaced"
+	case errors.Is(err, projects.ErrInvalid):
+		status, message = http.StatusBadRequest, "The submitted data is not valid"
+	case errors.Is(err, projects.ErrLimit):
+		status, message = http.StatusBadRequest, "Too many files"
+	case errors.Is(err, errTooLarge), errors.Is(err, projects.ErrUploadTooLarge):
+		status, message = http.StatusUnprocessableEntity, "File too large"
+	case errors.Is(err, errRemote):
+		status, message = http.StatusBadGateway, "The remote service produced an error"
+	}
+	responseJSON(w, status, map[string]string{"message": message})
+}

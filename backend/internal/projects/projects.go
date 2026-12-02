@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"path"
 	"regexp"
@@ -96,6 +97,7 @@ type entry struct {
 	created                               time.Time
 	hash, contentType, imageObjectID      string
 	data                                  []byte
+	linked                                *LinkedReference
 }
 
 type Document struct {
@@ -107,10 +109,11 @@ type Document struct {
 }
 
 type File struct {
-	ID      string `json:"_id"`
-	Name    string `json:"name"`
-	Created string `json:"created"`
-	Hash    string `json:"hash"`
+	ID             string           `json:"_id"`
+	Name           string           `json:"name"`
+	Created        string           `json:"created"`
+	Hash           string           `json:"hash"`
+	LinkedFileData *LinkedReference `json:"linkedFileData,omitempty"`
 }
 
 type Folder struct {
@@ -346,7 +349,7 @@ func readEntries(ctx context.Context, tx *sql.Tx, projectID string, includeBody 
 	}
 	query := `
 		SELECT e.id, coalesce(e.parent_id, ''), e.kind, e.name, ` + body + `, coalesce(e.asset, ''), e.version,
-		       e.created_at, coalesce(a.git_hash, ''), coalesce(a.content_type, ''), coalesce(a.image_object_id, ''), ` + content + `
+		       e.created_at, coalesce(a.git_hash, ''), coalesce(a.content_type, ''), coalesce(a.image_object_id, ''), ` + content + `, e.linked_reference
 		  FROM syntrofic_tex.project_entries e
 		  LEFT JOIN syntrofic_tex.project_attachments a ON a.project_id = e.project_id AND a.entry_id = e.id
 		 WHERE e.project_id = $1
@@ -360,8 +363,14 @@ func readEntries(ctx context.Context, tx *sql.Tx, projectID string, includeBody 
 	children := make(map[string][]entry)
 	for rows.Next() {
 		var item entry
-		if err := rows.Scan(&item.id, &item.parentID, &item.kind, &item.name, &item.body, &item.asset, &item.version, &item.created, &item.hash, &item.contentType, &item.imageObjectID, &item.data); err != nil {
+		var linked []byte
+		if err := rows.Scan(&item.id, &item.parentID, &item.kind, &item.name, &item.body, &item.asset, &item.version, &item.created, &item.hash, &item.contentType, &item.imageObjectID, &item.data, &linked); err != nil {
 			return "", nil, err
+		}
+		if len(linked) != 0 {
+			if err := json.Unmarshal(linked, &item.linked); err != nil {
+				return "", nil, err
+			}
 		}
 		if item.parentID == "" {
 			rootID = item.id
@@ -397,7 +406,7 @@ func fileView(item entry) (File, error) {
 	if hash == "" {
 		return File{}, errors.New("missing file hash")
 	}
-	return File{item.id, item.name, upstreamTimestamp(item.created), hash}, nil
+	return File{item.id, item.name, upstreamTimestamp(item.created), hash, item.linked}, nil
 }
 
 func buildFolder(children map[string][]entry, id, name string) (Folder, error) {
