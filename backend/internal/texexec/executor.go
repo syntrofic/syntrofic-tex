@@ -1,0 +1,275 @@
+package texexec
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+)
+
+const (
+	Image           = "ghcr.io/ayaka-notes/texlive-full:2026.1@sha256:78f172648c2740bf9fe838863c2123bb043e4283cc3ec424e77733054dca47aa"
+	DefaultSocket   = "/var/run/docker.sock"
+	maxInputBytes   = 256 << 20
+	maxOutputBytes  = 32 << 20
+	maxRuntimeLog   = 16 << 10
+	defaultDuration = 45 * time.Second
+)
+
+//go:embed compile.sh
+var compileScript string
+
+type Executor struct {
+	socket string
+}
+
+var _ compilejobs.Executor = (*Executor)(nil)
+
+func New(socket string) (*Executor, error) {
+	if socket == "" {
+		socket = DefaultSocket
+	}
+	if !filepath.IsAbs(socket) || strings.ContainsAny(socket, "\r\n\x00") {
+		return nil, errors.New("Docker socket must be an absolute local Unix socket path")
+	}
+	return &Executor{socket: socket}, nil
+}
+
+func (e *Executor) Check(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var info struct {
+		OSType      string
+		Runtimes    map[string]json.RawMessage
+		MemoryLimit bool
+		SwapLimit   bool
+		CPUQuota    bool `json:"CpuCfsQuota"`
+		PidsLimit   bool
+	}
+	out, err := e.docker(ctx, "info", "--format", "{{json .}}")
+	if err != nil {
+		return fmt.Errorf("query local Docker capabilities: %w", err)
+	}
+	if err := json.Unmarshal(out, &info); err != nil {
+		return fmt.Errorf("parse Docker capabilities: %w", err)
+	}
+	if _, ok := info.Runtimes["runsc"]; !ok || info.OSType != "linux" {
+		return errors.New("gVisor runsc runtime on Linux is required")
+	}
+	if !info.MemoryLimit || !info.SwapLimit || !info.CPUQuota || !info.PidsLimit {
+		return errors.New("Docker Engine must honor memory, swap, CPU and PID limits")
+	}
+	if _, err := e.docker(ctx, "image", "inspect", "--format", "{{.ID}}", Image); err != nil {
+		return fmt.Errorf("pinned TeX Live image must be present locally: %w", err)
+	}
+	return nil
+}
+
+func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (result compilejobs.Result, err error) {
+	snapshot := input.Snapshot
+	switch snapshot.Compiler {
+	case "latex", "pdflatex", "xelatex", "lualatex":
+	default:
+		return compilejobs.Result{}, errors.New("unsupported project compiler")
+	}
+
+	directory, err := stage(snapshot)
+	if err != nil {
+		return compilejobs.Result{}, err
+	}
+	defer os.RemoveAll(directory)
+	name := filepath.Base(directory)
+
+	// A deadline during create can leave a container behind. Naming it first
+	// permits cleanup even if Docker's client never reports its ID.
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if output, deleteErr := e.docker(cleanup, "rm", "--force", name); deleteErr != nil &&
+			!bytes.Contains(output, []byte("No such container")) {
+			err = errors.Join(err, fmt.Errorf("remove compile sandbox: %w", deleteErr))
+		}
+	}()
+
+	createCtx, cancelCreate := context.WithTimeout(ctx, 15*time.Second)
+	_, err = e.docker(createCtx, "create",
+		"--name="+name, "--pull=never", "--runtime=runsc", "--network=none", "--ipc=none",
+		"--read-only", "--user=tex", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+		"--cpus=1", "--memory=768m", "--memory-swap=768m", "--pids-limit=128", "--log-driver=none",
+		"--mount", "type=bind,source="+filepath.Join(directory, "input")+",target=/input,readonly",
+		"--tmpfs", "/work:size=192m,mode=1777,nosuid,nodev,noexec",
+		"--tmpfs", "/tmp:size=32m,mode=1777,nosuid,nodev,noexec",
+		"--env", "TEXMFVAR=/work/texmf-var", "--env", "TEXMFCONFIG=/work/texmf-config",
+		"--env", "XDG_CACHE_HOME=/work/cache",
+		"--entrypoint", "/bin/sh", Image, "-c", compileScript, "syntrofic-tex",
+		snapshot.Compiler, snapshot.RootDocumentPath, strconv.FormatBool(input.Draft),
+		strconv.FormatBool(input.StopOnFirstError), strconv.FormatBool(input.FileLineErrors))
+	cancelCreate()
+	if err != nil {
+		return compilejobs.Result{}, fmt.Errorf("create compile sandbox: %w", err)
+	}
+
+	runCtx, cancelRun := context.WithTimeout(ctx, defaultDuration)
+	defer cancelRun()
+	cmd := e.command(runCtx, "start", "--attach", name)
+	stdout, stderr := boundedOutput{limit: maxOutputBytes}, boundedOutput{limit: maxRuntimeLog}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		switch {
+		case ctx.Err() != nil:
+			return compilejobs.Result{}, ctx.Err()
+		case runCtx.Err() != nil:
+			return compilejobs.Result{Status: compilejobs.StatusTimedOut}, nil
+		default:
+			// The attached output can include private source and file names.
+			return compilejobs.Result{}, fmt.Errorf("execute compile sandbox: %w", err)
+		}
+	}
+	if stdout.exceeded {
+		return compilejobs.Result{Status: compilejobs.StatusFailure}, nil
+	}
+	return readResult(stdout.data.Bytes())
+}
+
+func stage(snapshot projects.Snapshot) (string, error) {
+	if !validPath(snapshot.RootDocumentPath) {
+		return "", errors.New("invalid project root document")
+	}
+	directory, err := os.MkdirTemp("", "syntrofic-tex-compile-")
+	if err != nil {
+		return "", err
+	}
+	staged := false
+	defer func() {
+		if !staged {
+			os.RemoveAll(directory)
+		}
+	}()
+	// The outer directory is private on the host. The separately mounted
+	// input subtree is readable by the unprivileged container user.
+	input := filepath.Join(directory, "input")
+	if err := os.Mkdir(input, 0755); err != nil {
+		return "", err
+	}
+	var total int
+	hasRoot := false
+	for _, file := range snapshot.Files {
+		if !validPath(file.Path) || len(file.Content) > maxInputBytes-total {
+			return "", errors.New("invalid or oversized project snapshot")
+		}
+		total += len(file.Content)
+		hasRoot = hasRoot || file.Path == snapshot.RootDocumentPath
+		target := filepath.Join(input, filepath.FromSlash(file.Path))
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return "", err
+		}
+		handle, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+		if err != nil {
+			return "", err
+		}
+		_, writeErr := handle.Write(file.Content)
+		if err := errors.Join(writeErr, handle.Close()); err != nil {
+			return "", err
+		}
+	}
+	if !hasRoot {
+		return "", errors.New("root document is missing from the project snapshot")
+	}
+	staged = true
+	return directory, nil
+}
+
+func validPath(value string) bool {
+	return value != "" && value != "." && value != ".." && !strings.HasPrefix(value, "../") &&
+		!path.IsAbs(value) && path.Clean(value) == value && !strings.ContainsRune(value, '\\') &&
+		strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
+type boundedOutput struct {
+	data     bytes.Buffer
+	limit    int
+	exceeded bool
+}
+
+func (b *boundedOutput) Write(value []byte) (int, error) {
+	allowed := min(b.limit-b.data.Len(), len(value))
+	_, _ = b.data.Write(value[:allowed])
+	b.exceeded = b.exceeded || allowed < len(value)
+	return len(value), nil
+}
+
+func (e *Executor) command(ctx context.Context, args ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, "docker", append([]string{"--host=unix://" + e.socket}, args...)...)
+	command.WaitDelay = 2 * time.Second
+	return command
+}
+
+func (e *Executor) docker(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := e.command(ctx, args...)
+	result := boundedOutput{limit: 1 << 20}
+	cmd.Stdout, cmd.Stderr = &result, &result
+	err := cmd.Run()
+	return result.data.Bytes(), err
+}
+
+func readResult(archive []byte) (compilejobs.Result, error) {
+	result := compilejobs.Result{Files: make(map[string][]byte)}
+	reader := tar.NewReader(bytes.NewReader(archive))
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return compilejobs.Result{}, err
+		}
+		switch header.Name {
+		case "status", "output.pdf", "output.log", "output.synctex.gz", "output.blg", "output.bbl", "output.aux", "output.xdv":
+		default:
+			return compilejobs.Result{}, errors.New("unexpected compile artifact")
+		}
+		if header.Typeflag != tar.TypeReg || header.Size > maxOutputBytes {
+			return compilejobs.Result{}, errors.New("invalid compile artifact")
+		}
+		data, err := io.ReadAll(reader)
+		if err != nil {
+			return compilejobs.Result{}, err
+		}
+		if header.Name == "status" {
+			if result.Status != "" {
+				return compilejobs.Result{}, errors.New("duplicate compile status")
+			}
+			result.Status = strings.TrimSpace(string(data))
+			continue
+		}
+		if _, exists := result.Files[header.Name]; exists {
+			return compilejobs.Result{}, errors.New("duplicate compile artifact")
+		}
+		result.Files[header.Name] = data
+	}
+
+	switch result.Status {
+	case compilejobs.StatusFailure, compilejobs.StatusStoppedOnFirstError:
+		return result, nil
+	case compilejobs.StatusSuccess:
+		if bytes.HasPrefix(result.Files["output.pdf"], []byte("%PDF-")) {
+			return result, nil
+		}
+	}
+	return compilejobs.Result{}, errors.New("invalid compile result")
+}

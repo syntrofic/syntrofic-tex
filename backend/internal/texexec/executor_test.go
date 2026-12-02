@@ -1,0 +1,119 @@
+package texexec
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+)
+
+func TestStageKeepsRelativeProjectPaths(t *testing.T) {
+	project := projects.Snapshot{
+		RootDocumentPath: "article/main.tex",
+		Files: []projects.SnapshotFile{
+			{Path: "article/main.tex", Content: []byte("正文")},
+			{Path: "references.bib", Content: []byte("references")},
+		},
+	}
+	directory, err := stage(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(directory) })
+	for _, file := range project.Files {
+		content, err := os.ReadFile(filepath.Join(directory, "input", file.Path))
+		if err != nil || !bytes.Equal(content, file.Content) {
+			t.Fatalf("snapshot file %q: %v", file.Path, err)
+		}
+	}
+	project.Files = append(project.Files, projects.SnapshotFile{Path: "../outside.tex"})
+	if directory, err := stage(project); directory != "" || err == nil {
+		t.Fatal("unexpected acceptance of a non-project path")
+	}
+}
+
+func TestReadResultUsesUpstreamOutputs(t *testing.T) {
+	var archive bytes.Buffer
+	writer := tar.NewWriter(&archive)
+	for _, entry := range []struct{ name, content string }{
+		{"status", "success\n"},
+		{"output.pdf", "%PDF-1.7\n"},
+		{"output.log", "finished\n"},
+	} {
+		if err := writer.WriteHeader(&tar.Header{Name: entry.name, Size: int64(len(entry.content)), Mode: 0644}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write([]byte(entry.content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	result, err := readResult(archive.Bytes())
+	if err != nil || result.Status != compilejobs.StatusSuccess || len(result.Files) != 2 {
+		t.Fatalf("compile result: %+v, %v", result, err)
+	}
+}
+
+func TestPinnedSandboxCompiler(t *testing.T) {
+	socket := os.Getenv("SYNTROFIC_TEX_TEST_DOCKER_SOCKET")
+	if socket == "" {
+		t.Skip("set SYNTROFIC_TEX_TEST_DOCKER_SOCKET on a local Linux gVisor host")
+	}
+	executor, err := New(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := executor.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	project := projects.Snapshot{
+		RootDocumentPath: "paper.tex",
+		Compiler:         "xelatex",
+		Files: []projects.SnapshotFile{
+			{Path: "paper.tex", Content: []byte(`\documentclass[UTF8,fontset=fandol]{ctexart}
+\begin{document}
+中文论文与参考文献 \cite{knuth}.
+\bibliographystyle{plain}
+\bibliography{references}
+\end{document}
+`)},
+			{Path: "references.bib", Content: []byte(`@book{knuth, author={Donald E. Knuth}, title={The TeXbook}, year={1984}, publisher={Addison-Wesley}}`)},
+		},
+	}
+	for _, tc := range []struct {
+		name  string
+		draft bool
+	}{
+		{name: "normal"},
+		{name: "draft", draft: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			result, err := executor.Compile(ctx, compilejobs.Input{Snapshot: project, Draft: tc.draft, StopOnFirstError: true, FileLineErrors: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Status != compilejobs.StatusSuccess {
+				t.Fatalf("TeX status %q; log: %s", result.Status, result.Files["output.log"])
+			}
+			for _, name := range []string{"output.pdf", "output.log", "output.synctex.gz", "output.bbl"} {
+				if len(result.Files[name]) == 0 {
+					t.Errorf("missing artifact %q", name)
+				}
+			}
+			if !bytes.Contains(result.Files["output.log"], []byte("Fandol")) {
+				t.Error("LaTeX log did not show the CJK font")
+			}
+		})
+	}
+}

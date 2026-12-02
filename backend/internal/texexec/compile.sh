@@ -1,0 +1,43 @@
+set -eu
+compiler=$1
+root_file=$2
+draft=$3
+stop_first=$4
+line_errors=$5
+
+mkdir -p /work/project /work/result
+cp -R /input/. /work/project/
+cd /work/project
+case "$compiler" in
+  pdflatex) set -- -pdf ;;
+  latex)    set -- -pdfdvi ;;
+  xelatex)  set -- -xelatex ;;
+  lualatex) set -- -lualatex ;;
+  *) exit 64 ;;
+esac
+
+if [ "$stop_first" = true ]; then set -- "$@" -halt-on-error; fi
+if [ "$line_errors" = true ]; then set -- "$@" -file-line-error; fi
+if [ "$draft" = true ]; then
+  { printf '%s' '\PassOptionsToPackage{draft}{graphicx}\PassOptionsToPackage{draft}{graphics}'; cat "./$root_file"; } > /work/draft-root
+  cat /work/draft-root > "./$root_file"
+fi
+
+status=success
+if latexmk -norc -no-shell-escape -interaction=nonstopmode -synctex=1 \
+    -outdir=/work/result -jobname=output "$@" "./$root_file" > /work/console.log 2>&1; then
+  if [ ! -s /work/result/output.pdf ]; then status=failure; fi
+elif [ "$stop_first" = true ]; then
+  status=stopped-on-first-error
+else
+  status=failure
+fi
+
+cd /work/result
+if [ ! -f output.log ]; then cp /work/console.log output.log; fi
+printf '%s\n' "$status" > status
+set -- status
+for output in output.pdf output.log output.synctex.gz output.blg output.bbl output.aux output.xdv; do
+  if [ -f "$output" ] && [ ! -L "$output" ]; then set -- "$@" "$output"; fi
+done
+tar -cf - "$@"
