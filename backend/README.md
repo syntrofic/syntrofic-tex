@@ -94,6 +94,12 @@ Zotero 和 Mendeley 各自设置客户端 ID 和密钥，主服务会在账户�
 
 用 `SYNTROFIC_TEX_LINKED_FILE_TYPES=url,project_file,project_output_file` 可选择启用原版的额外链接来源。导入或刷新需要目标项目的编辑权限。项目来源还需要源项目的读取权限。构建产物刷新会重新编译源项目。公开 URL 及其重定向只连接已验证的公网地址。
 
+## PostgreSQL 备份恢复验收
+
+设置 `SYNTROFIC_TEX_BACKUP_TEST_SOURCE_URL` 和 `SYNTROFIC_TEX_BACKUP_TEST_TARGET_URL` 指向两个新建的本地测试数据库，再运行 `go test ./internal/postgres -run TestLocalLogicalBackupRestore -v`。测试使用同一 PostgreSQL 主版本的 `pg_dump` 和 `pg_restore`，会生成样例并恢复到另一个库，检查协作状态、历史版本、成员权限、链接文件，以及应用和 River 的迁移状态。
+
+业务备份还须覆盖 PostgreSQL 引用的私有图片对象和启用 Git Bridge 时的 Git 仓库持久目录。这两处存储各自恢复后的引用一致性需要单独验收。
+
 ## Git Bridge
 
 设置 `SYNTROFIC_TEX_ENABLE_GIT_BRIDGE=true` 启用原版账户设置里的 Git 令牌和编辑器里的克隆入口。给 `SYNTROFIC_TEX_GIT_BRIDGE_DIR` 配置 Go 主服务可读写的持久目录。备份时同时保存此目录与 PostgreSQL，后者记录 Git 对象对应的分支头及项目版本。
