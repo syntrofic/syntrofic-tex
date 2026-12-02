@@ -27,7 +27,7 @@ func ReceiveProjectUpload(w http.ResponseWriter, r *http.Request) (multipart.Fil
 }
 
 func receiveUploadPart(w http.ResponseWriter, r *http.Request) (*multipart.FileHeader, error) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxArchiveBytes+(1<<20))
+	r.Body = http.MaxBytesReader(w, r.Body, MaxArchiveBytes+(1<<20))
 	if err := r.ParseMultipartForm(512 << 10); err != nil {
 		var limit *http.MaxBytesError
 		if errors.As(err, &limit) {
@@ -39,7 +39,7 @@ func receiveUploadPart(w http.ResponseWriter, r *http.Request) (*multipart.FileH
 	if len(files) != 1 {
 		return nil, ErrInvalid
 	}
-	if files[0].Size > maxArchiveBytes {
+	if files[0].Size > MaxArchiveBytes {
 		return nil, ErrUploadTooLarge
 	}
 	return files[0], nil

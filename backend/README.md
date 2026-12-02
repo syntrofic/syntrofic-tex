@@ -135,6 +135,10 @@ docker build -t syntrofic-tex-png2pdf:0.6.3 - < internal/texexec/png2pdf.Dockerf
 export SYNTROFIC_TEX_PNG2PDF_IMAGE="$(docker image inspect --format '{{.Id}}' syntrofic-tex-png2pdf:0.6.3)"
 ```
 
+### 从外部页面打开项目
+
+公开的 `/devs` 保留原版开发者页面和可运行示例。`GET /docs` 接收链接参数，`POST /docs` 接收表单或 JSON。可传入 LaTeX 片段、一个或多个文件地址或 ZIP 地址，并指定项目名称、编译器和主文档。URL 导入共享项目 ZIP 的文件体积上限和图片存储。跨站表单提交后在本站确认，再创建项目。登录续接使用十分钟内一次有效的链接。
+
 ### 文档转换
 
 给 Go 主服务和 worker 同时设置 `SYNTROFIC_TEX_ENABLE_PANDOC=true`。启动 worker 前，在本地 Docker 中准备固定的 Pandoc 镜像。

@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	maxArchiveBytes             = 50 << 20
-	maxArchiveUncompressedBytes = 6 * maxArchiveBytes
-	maxAttachmentBytes          = maxArchiveBytes
+	MaxArchiveBytes             = 50 << 20
+	maxArchiveUncompressedBytes = 6 * MaxArchiveBytes
+	maxAttachmentBytes          = MaxArchiveBytes
 	maxImportDepth              = 200
 	maxEditableChars            = 2 << 20
 )
@@ -53,10 +53,25 @@ func (s *Service) ImportConvertedDocument(ctx context.Context, userID, archiveNa
 }
 
 func (s *Service) importZip(ctx context.Context, userID, filename string, archive io.ReaderAt, size int64, compiler string, link func(*sql.Tx, string, int64) error) (string, error) {
+	return s.importConfiguredZIP(ctx, userID, filename, archive, size, compiler, "", link != nil, link)
+}
+
+// ImportPrefilled uses the ordinary ZIP reader, validation and private image
+// store. Selected project settings are committed together with the new files.
+func (s *Service) ImportPrefilled(ctx context.Context, userID, name, compiler, mainDocument string, explicitName bool, archive io.ReaderAt, size int64) (string, error) {
+	if compiler != "" && !slices.Contains([]string{"pdflatex", "latex", "xelatex", "lualatex"}, compiler) {
+		return "", ErrInvalid
+	}
+	return s.importConfiguredZIP(ctx, userID, name+".zip", archive, size, compiler, mainDocument, explicitName, nil)
+}
+
+func (s *Service) importConfiguredZIP(ctx context.Context, userID, filename string, archive io.ReaderAt, size int64,
+	compiler, mainDocument string, preserveName bool, link func(*sql.Tx, string, int64) error,
+) (string, error) {
 	if err := invalidOwner(userID); err != nil {
 		return "", err
 	}
-	if size > maxArchiveBytes {
+	if size > MaxArchiveBytes {
 		return "", ErrUploadTooLarge
 	}
 	entries, err := planArchive(archive, size)
@@ -98,7 +113,8 @@ func (s *Service) importZip(ctx context.Context, userID, filename string, archiv
 	}()
 
 	folders := map[string]string{".": rootID}
-	var main, fallback importRoot
+	var main, fallback, selectedMain, selectedBasename importRoot
+	mainDocument = strings.TrimPrefix(strings.Trim(mainDocument, "'"), "/")
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -124,6 +140,13 @@ func (s *Service) importZip(ctx context.Context, userID, filename string, archiv
 				return "", err
 			}
 			candidate := importRoot{id: entryID, path: entry.path, size: len(data)}
+			if mainDocument != "" && rootExtension(basename) {
+				if entry.path == mainDocument {
+					selectedMain = candidate
+				} else if basename == path.Base(mainDocument) && selectedBasename.id == "" {
+					selectedBasename = candidate
+				}
+			}
 			if rootExtension(basename) {
 				preamble := data[:min(len(data), 30_000)]
 				if latexClass.Match(preamble) && candidate.priorityBefore(main) {
@@ -150,10 +173,15 @@ func (s *Service) importZip(ctx context.Context, userID, filename string, archiv
 	if main.id == "" {
 		main = fallback
 	}
-	if link == nil {
+	if !preserveName {
 		if title, err := projectName(main.title); err == nil {
 			name = title
 		}
+	}
+	if selectedMain.id != "" {
+		main = selectedMain
+	} else if selectedBasename.id != "" {
+		main = selectedBasename
 	}
 	name, err = uniqueImportName(ctx, tx, userID, projectID, name)
 	if err != nil {
@@ -406,7 +434,7 @@ func classifyImport(name string, data []byte) (string, string) {
 		return "image", contentType
 	}
 	if rootExtension(name) || slices.Contains(editableExtensions, ext) || slices.Contains(editableNames, strings.ToLower(name)) {
-		if len(data) <= maxEditableChars*3 && utf8.Valid(data) && bytes.IndexByte(data, 0) == -1 && utf16Length(string(data)) < maxEditableChars {
+		if ValidDocumentText(data) {
 			return "doc", "text/plain; charset=utf-8"
 		}
 	}
@@ -414,6 +442,11 @@ func classifyImport(name string, data []byte) (string, string) {
 		return "file", contentType
 	}
 	return "file", "application/octet-stream"
+}
+
+// ValidDocumentText applies the normal editable text limits to imported source.
+func ValidDocumentText(data []byte) bool {
+	return len(data) <= maxEditableChars*3 && utf8.Valid(data) && bytes.IndexByte(data, 0) == -1 && utf16Length(string(data)) < maxEditableChars
 }
 
 // Defaults mirror libraries/overleaf-editor-core/lib/text_file_defaults.js.

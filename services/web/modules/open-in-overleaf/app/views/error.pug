@@ -10,5 +10,11 @@ block content
 				.col-md-8.offset-md-2.text-center
 					h1 Open in Overleaf
 					p.lead= message
-					p
-						a.btn.btn-primary(href='/devs') View the Overleaf API docs
+					if confirmationToken
+						form(method='post' action='/docs?resume=' + confirmationToken)
+							input(type='hidden' name='_csrf' value=csrfToken)
+							button.btn.btn-primary.me-2(type='submit') Open in Overleaf
+							a.btn.btn-secondary(href='/project') Cancel
+					else
+						p
+							a.btn.btn-primary(href='/devs') View the Overleaf API docs

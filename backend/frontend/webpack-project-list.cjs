@@ -5,6 +5,7 @@ const names = [
   'main-style', 'pages/project-list', 'pages/ide', 'pages/project-invite',
   'pages/project-invite-not-valid', 'pages/token-access', 'pages/user/settings',
   'modules/template-gallery/pages/template-gallery', 'modules/template-gallery/pages/template',
+  'modules/open-in-overleaf/pages/devs/devs',
   'modules/admin-tools/pages/admin-users', 'modules/admin-tools/pages/admin-user',
   'modules/admin-tools/pages/admin-projects', 'modules/admin-tools/pages/admin-project',
   'bootstrap', 'marketing', 'tracking',

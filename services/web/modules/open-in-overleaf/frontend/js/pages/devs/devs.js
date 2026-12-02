@@ -51,6 +51,12 @@ document.addEventListener('DOMContentLoaded', () => {
   for (const code of document.querySelectorAll('.codebox code')) {
     code.innerHTML = highlightLatex(code.textContent)
   }
+  for (const link of document.querySelectorAll('[data-open-in-overleaf]')) {
+    link.addEventListener('click', event => {
+      event.preventDefault()
+      openInOverleaf(link)
+    })
+  }
 })
 
 window.openInOverleaf = openInOverleaf
