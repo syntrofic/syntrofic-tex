@@ -142,7 +142,7 @@ func (s *Service) resume(w http.ResponseWriter, r *http.Request, user, token str
 		return
 	}
 	confirmed := r.Method == http.MethodPost
-	if confirmed && !validConfirmation(w, r, s.externalRequest(r)) {
+	if confirmed && !s.validConfirmation(w, r) {
 		s.problem(w, r, http.StatusForbidden, invalid("This confirmation could not be verified."), "")
 		return
 	}
@@ -176,10 +176,15 @@ func (s *Service) resume(w http.ResponseWriter, r *http.Request, user, token str
 	s.createAndRedirect(w, r, user, p)
 }
 
-func validConfirmation(w http.ResponseWriter, r *http.Request, external bool) bool {
+func (s *Service) validConfirmation(w http.ResponseWriter, r *http.Request) bool {
 	expected := auth.CSRFToken(r.Context())
 	// The global CSRF exemption only applies to this endpoint's published
 	// import forms; the same-origin cross-site confirmation always checks CSRF.
+	// Chrome can report a null Origin after a no-referrer navigation. In that
+	// case the session-bound form token still proves access to the page.
+	origin := r.Header.Get("Origin")
+	external := r.Header.Get("Sec-Fetch-Site") == "cross-site" ||
+		origin != "" && origin != "null" && origin != s.PublicOrigin(r)
 	if external || expected == "" {
 		return false
 	}

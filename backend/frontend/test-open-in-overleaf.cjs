@@ -42,7 +42,13 @@ async function main() {
     await foreign.getByRole('button', { name: 'Import from another site', exact: true }).click()
     await foreign.waitForURL(/\/docs\?resume=/)
     await foreign.getByText('Create a new project using the files submitted from another site?', { exact: true }).waitFor()
-    await foreign.getByRole('button', { name: 'Open in Overleaf', exact: true }).click()
+    const [confirmation] = await Promise.all([
+      foreign.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/docs'),
+      foreign.getByRole('button', { name: 'Open in Overleaf', exact: true }).click(),
+    ])
+    const confirmationHeaders = await confirmation.request().allHeaders()
+    assert.equal(confirmation.status(), 303,
+      `confirmation failed for ${confirmationHeaders.origin} (${confirmationHeaders['sec-fetch-site']})`)
     await goToCompiler(foreign)
     await seeSource(foreign, 'Safe cross-origin browser example')
   } finally {
