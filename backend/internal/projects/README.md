@@ -16,7 +16,9 @@ Owners can invite collaborators, manage member roles and transfer ownership. A C
 
 The legacy settings API serves the original `/read/{token}` and `/{token}` link formats. A confirmed read-only link grants restricted project access that ends when the owner turns legacy link sharing off. An edit link creates an ordinary editor membership after confirmation. PostgreSQL stores encrypted link values and keyed token lookups.
 
-Configure reusable links with `SYNTROFIC_TEX_SHARING_KEY`, using 32 random bytes encoded as unpadded URL-safe Base64. Configure invitation mail with `SYNTROFIC_TEX_PUBLIC_URL`, `SYNTROFIC_TEX_SMTP_ADDRESS`, `SYNTROFIC_TEX_SMTP_FROM`, and, when required by the relay, `SYNTROFIC_TEX_SMTP_USERNAME` and `SYNTROFIC_TEX_SMTP_PASSWORD`. SMTP uses TLS outside a local unauthenticated loopback relay. Invitation and share pages use the original browser templates and send signed-out visitors through Casdoor.
+Configure reusable links with `SYNTROFIC_TEX_SHARING_KEY`, using 32 random bytes encoded as unpadded URL-safe Base64. Configure invitation mail with `SYNTROFIC_TEX_PUBLIC_URL`, `SYNTROFIC_TEX_SMTP_ADDRESS`, `SYNTROFIC_TEX_SMTP_FROM`, and, when required by the relay, `SYNTROFIC_TEX_SMTP_USERNAME` and `SYNTROFIC_TEX_SMTP_PASSWORD`. SMTP uses TLS outside a local unauthenticated loopback relay. Personal invitation pages use the original browser templates and send signed-out recipients through Casdoor.
+
+Public reusable links and legacy read-only links let guests open, compile, and download the linked project without a Casdoor account. A guest's access expires after 24 hours. Closing or changing the applicable link invalidates existing grants and disconnects active guests. Set `SYNTROFIC_TEX_ALLOW_ANONYMOUS_READ_AND_WRITE_SHARING=true` to allow project editing from a legacy edit link. Reusable links grant anonymous read access regardless of the membership role offered to signed-in collaborators.
 
 ## ZIP import and private images
 
