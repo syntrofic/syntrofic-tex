@@ -13,6 +13,7 @@ import (
 	"github.com/Deln0r/ygo"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/reviewhistory"
 )
 
 func (store *Store) TrackedChanges(ctx context.Context, name string) ([]tracked.Ref, error) {
@@ -87,8 +88,14 @@ func (store *Store) ResolveChanges(ctx context.Context, name, actor string, ids 
 			remaining = tracked.Advance(remaining, ops, actor, time.Now(), false, false)
 		}
 		result.Tracked, err = tracked.Save(ctx, tx, key.project, key.document, text, remaining)
-		result.TrackedChanged = err == nil
-		return err
+		if err != nil {
+			return err
+		}
+		result.TrackedChanged = true
+		if !result.Changed {
+			return reviewhistory.RecordRevision(ctx, tx, key.project, actor)
+		}
+		return nil
 	})
 	return result, err
 }

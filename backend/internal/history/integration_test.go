@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,10 +18,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/Deln0r/ygo"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -83,6 +87,10 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 	var events []string
 	router := http.NewServeMux()
 	projectService.Register(router, func(r *http.Request) (string, bool) { return auth.UserID(r.Context()) })
+	store := collaboration.NewStore(db)
+	review := annotations.New(db, nil)
+	review.SetTrackedChanges(store, projectService.LockProjectEvents, nil)
+	review.Register(router)
 	history.New(db, projectService, func(_ context.Context, id, event string, args ...any) {
 		if id != project.ID || len(args) == 0 {
 			t.Fatalf("malformed restoration event %s %v", id, args)
@@ -115,7 +123,6 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 	main, err := projectService.ReadDocument(ctx, owner, project.ID, root)
 	require(t, err)
 	prefix := "% 历史🧪\n"
-	store := collaboration.NewStore(db)
 	document := collaboration.Name(project.ID, root)
 	require(t, store.Seed(ctx, document))
 	_, initial, err := store.ReadState(ctx, document)
@@ -215,6 +222,162 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 	if result := request("GET", "/updates?min_count=1", ownerToken, "", 200); !bytes.Contains(result, []byte(`"kind":"project-restore"`)) {
 		t.Fatalf("history did not record restore activity: %s", result)
 	}
+
+	t.Run("restores review ranges without rewinding discussion", func(t *testing.T) {
+		view, err := projectService.OpenProject(ctx, owner, project.ID)
+		require(t, err)
+		root := *view.RootDocID
+		name := collaboration.Name(project.ID, root)
+		require(t, store.Seed(ctx, name))
+		_, update, err := store.ReadState(ctx, name)
+		require(t, err)
+		replica := ygo.NewDoc()
+		require(t, ygo.ApplyUpdate(replica, update))
+		text := ygo.NewText(replica, "latex")
+		content := text.String()
+		offset := func(value string) int {
+			byteOffset := strings.Index(content, value)
+			if byteOffset < 0 {
+				t.Fatalf("fixture no longer includes %q", value)
+			}
+			return len(utf16.Encode([]rune(content[:byteOffset])))
+		}
+		const kept = "0123456789abcdef01234567"
+		const deleted = "0123456789abcdef01234568"
+		for _, id := range []string{kept, deleted} {
+			start := offset("Language setting")
+			anchor, err := anchors.Create(text, start, start+len("Language setting"))
+			require(t, err)
+			body, err := json.Marshal(map[string]any{"content": id, "documentId": root, "anchor": anchor})
+			require(t, err)
+			request("POST", "/thread/"+id+"/messages", reviewerToken, string(body), 204)
+		}
+		thread := "/doc/" + root + "/thread/" + kept
+		request("POST", thread+"/resolve", reviewerToken, "", 204)
+
+		edit := replica.WriteTxn()
+		title := uint64(offset("Your Paper"))
+		require(t, text.Delete(edit, title, uint64(len("Your Paper"))))
+		require(t, text.Insert(edit, title, "历史稿🧪"))
+		edit.Commit()
+		changed, err := store.CommitUpdate(ctx, name, reviewer, ygo.EncodeStateAsUpdate(replica))
+		require(t, err)
+		state, err := projectService.Snapshot(ctx, owner, project.ID)
+		require(t, err)
+		historicalVersion := state.Revision
+
+		var saved struct {
+			Chunk struct {
+				History struct {
+					Snapshot struct {
+						Files map[string]struct {
+							Content  string `json:"content"`
+							Comments []struct {
+								ID       string
+								Resolved bool
+							}
+							Tracked []json.RawMessage `json:"trackedChanges"`
+						}
+					}
+				}
+			}
+		}
+		latest := request("GET", "/latest/history", reviewerToken, "", 200)
+		require(t, json.Unmarshal(latest, &saved))
+		historicalFile := saved.Chunk.History.Snapshot.Files["main.tex"]
+		if len(historicalFile.Tracked) != 2 || len(historicalFile.Comments) != 2 ||
+			!strings.Contains(historicalFile.Content, "Your Paper") || !strings.Contains(historicalFile.Content, "历史稿🧪") ||
+			!bytes.Contains(latest, []byte(`"resolved":true`)) {
+			t.Fatalf("historical chunk did not preserve ghost text and pending review data: %s", latest)
+		}
+		verifyZip(t, request("GET", fmt.Sprintf("/version/%d/zip", historicalVersion), ownerToken, "", 200), changed.After)
+
+		request("POST", thread+"/reopen", reviewerToken, "", 204)
+		request("POST", "/thread/"+kept+"/messages", ownerToken, `{"content":"Reply written after this version"}`, 204)
+		request("DELETE", "/doc/"+root+"/thread/"+deleted, ownerToken, "", 204)
+		var ids []string
+		for _, mark := range changed.Tracked {
+			ids = append(ids, mark.ID)
+		}
+		payload, err := json.Marshal(map[string][]string{"change_ids": ids})
+		require(t, err)
+		request("POST", "/doc/"+root+"/changes/accept", ownerToken, string(payload), 204)
+
+		inspect := func(documentID string, hasReview bool) {
+			t.Helper()
+			var ranges []struct {
+				ID     string
+				Ranges struct {
+					Changes  []json.RawMessage
+					Comments []struct {
+						ID string
+						Op struct {
+							Position int    `json:"p"`
+							Content  string `json:"c"`
+						}
+					}
+				}
+			}
+			require(t, json.Unmarshal(request("GET", "/ranges", reviewerToken, "", 200), &ranges))
+			for _, result := range ranges {
+				if result.ID != documentID {
+					continue
+				}
+				if !hasReview || len(result.Ranges.Changes) != 2 || len(result.Ranges.Comments) != 1 ||
+					result.Ranges.Comments[0].Op.Content != "Language setting" ||
+					result.Ranges.Comments[0].Op.Position != offset("Language setting") {
+					t.Fatalf("unexpected restored ranges on %q: %+v", documentID, result)
+				}
+				return
+			}
+			if hasReview {
+				t.Fatalf("did not find restored review ranges on %q", documentID)
+			}
+		}
+		readThreads := func() map[string]struct {
+			Resolved bool
+			Resolver string `json:"resolved_by_user_id"`
+			Messages []struct{ ID, Content string }
+		} {
+			t.Helper()
+			var threads map[string]struct {
+				Resolved bool
+				Resolver string `json:"resolved_by_user_id"`
+				Messages []struct{ ID, Content string }
+			}
+			require(t, json.Unmarshal(request("GET", "/threads", reviewerToken, "", 200), &threads))
+			return threads
+		}
+		restorePath := fmt.Sprintf(`{"version":%d,"pathname":"main.tex"}`, historicalVersion)
+		require(t, json.Unmarshal(request("POST", "/revert_file", ownerToken, restorePath, 200), &restored))
+		inspect(restored.ID, true)
+		inPlace := readThreads()[kept]
+		if !inPlace.Resolved || inPlace.Resolver != owner || len(inPlace.Messages) != 2 ||
+			inPlace.Messages[1].Content != "Reply written after this version" || len(readThreads()) != 1 {
+			t.Fatalf("did not restore thread state with current messages: %+v", inPlace)
+		}
+		request("POST", "/doc/"+restored.ID+"/rename", ownerToken, `{"name":"working-main.tex"}`, 204)
+		require(t, json.Unmarshal(request("POST", "/restore_file", ownerToken, restorePath, 200), &restored))
+		inspect(restored.ID, false)
+		require(t, json.Unmarshal(request("POST", "/revert_file", ownerToken, restorePath, 200), &restored))
+		inspect(restored.ID, true)
+		discussions := readThreads()
+		if len(discussions) != 2 || !slices.Contains(events, "new-comment-threads") {
+			t.Fatalf("a surviving thread was not duplicated: %v, events %v", discussions, events)
+		}
+		for id, copy := range discussions {
+			if id != kept && (!copy.Resolved || len(copy.Messages) != 2 || copy.Messages[1].ID == inPlace.Messages[1].ID) {
+				t.Fatalf("new discussion did not copy the original conversation: %+v", copy)
+			}
+		}
+		request("POST", "/revert-project", ownerToken, fmt.Sprintf(`{"version":%d}`, historicalVersion), 200)
+		final, err := projectService.OpenProject(ctx, owner, project.ID)
+		require(t, err)
+		inspect(*final.RootDocID, true)
+		if len(readThreads()) != 1 {
+			t.Fatalf("removed documents still expose live discussions: %+v", readThreads())
+		}
+	})
 }
 
 func verifyZip(t *testing.T, payload []byte, main string) {

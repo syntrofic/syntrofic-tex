@@ -21,6 +21,7 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/reviewhistory"
 )
 
 var hashPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -187,12 +188,16 @@ func (s *Service) latest(w http.ResponseWriter, r *http.Request, tx *sql.Tx, acc
 	if err != nil {
 		return err
 	}
+	reviews, err := reviewhistory.Read(r.Context(), tx, access.id, access.version, "")
+	if err != nil {
+		return err
+	}
 	files := make(map[string]any)
 	for pathname, item := range snapshot.byPath {
 		if item.kind == "folder" {
 			continue
 		}
-		raw, err := s.rawFile(r.Context(), tx, access.id, snapshot, item)
+		raw, err := s.rawFile(r.Context(), tx, access.id, snapshot, item, reviews[item.id])
 		if err != nil {
 			return err
 		}

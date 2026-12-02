@@ -16,7 +16,7 @@ func (s *Service) PublishProjectEvent(ctx context.Context, project, event string
 				s.publishUploadedDocument(ctx, project, document)
 			}
 		}
-	case "new-chat-message", "edit-global-message", "delete-global-message":
+	case "new-chat-message", "edit-global-message", "delete-global-message", "new-comment-threads":
 		s.publishProjectEvent(ctx, project, event, false, args...)
 	default:
 		s.publishProjectEvent(ctx, project, event, true, args...)

@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/reviewhistory"
 )
 
 type updatesResponse struct {
@@ -129,6 +130,10 @@ func (s *Service) changesAfter(ctx context.Context, tx *sql.Tx, access projectAc
 	if err != nil {
 		return response, err
 	}
+	firstReviews, err := reviewhistory.Read(ctx, tx, access.id, from, "")
+	if err != nil {
+		return response, err
+	}
 	versions, err := retainedVersions(ctx, tx, access.id, from, access.version, limit+1, false)
 	if err != nil {
 		return response, err
@@ -142,17 +147,24 @@ func (s *Service) changesAfter(ctx context.Context, tx *sql.Tx, access projectAc
 		if err != nil {
 			return response, err
 		}
-		change, err := s.rawChange(ctx, tx, access.id, first, next)
+		nextReviews, err := reviewhistory.Read(ctx, tx, access.id, version, "")
+		if err != nil {
+			return response, err
+		}
+		change, err := s.rawChange(ctx, tx, access.id, first, next, firstReviews, nextReviews)
 		if err != nil {
 			return response, err
 		}
 		response.Changes = append(response.Changes, change)
 		first = next
+		firstReviews = nextReviews
 	}
 	return response, nil
 }
 
-func (s *Service) rawChange(ctx context.Context, tx *sql.Tx, project string, before, after snapshot) (rawChange, error) {
+func (s *Service) rawChange(ctx context.Context, tx *sql.Tx, project string, before, after snapshot,
+	beforeReviews, afterReviews map[string]reviewhistory.Ranges,
+) (rawChange, error) {
 	change := rawChange{Operations: []map[string]any{}, Timestamp: timestamp(after.changed), Origin: after.origin}
 	if after.author != nil {
 		change.Authors = []string{after.author.ID}
@@ -164,7 +176,7 @@ func (s *Service) rawChange(ctx context.Context, tx *sql.Tx, project string, bef
 		if first.kind == "folder" {
 			continue
 		}
-		if last := after.byPath[pathname]; replaceFile(first, last) {
+		if last := after.byPath[pathname]; replaceFile(first, last, beforeReviews[first.id], afterReviews[last.id]) {
 			change.Operations = append(change.Operations, map[string]any{"pathname": pathname, "newPathname": ""})
 		}
 	}
@@ -174,8 +186,9 @@ func (s *Service) rawChange(ctx context.Context, tx *sql.Tx, project string, bef
 			continue
 		}
 		first := before.byPath[pathname]
-		if replaceFile(first, last) {
-			file, err := s.rawFile(ctx, tx, project, after, last)
+		replace := replaceFile(first, last, beforeReviews[first.id], afterReviews[last.id])
+		if replace {
+			file, err := s.rawFile(ctx, tx, project, after, last, afterReviews[last.id])
 			if err != nil {
 				return change, err
 			}
@@ -185,15 +198,16 @@ func (s *Service) rawChange(ctx context.Context, tx *sql.Tx, project string, bef
 				"pathname": pathname, "textOperation": textOperation(first.body, last.body),
 			})
 		}
-		if !replaceFile(first, last) && fileMetadata(before, first) != fileMetadata(after, last) {
+		if !replace && fileMetadata(before, first) != fileMetadata(after, last) {
 			change.Operations = append(change.Operations, map[string]any{"pathname": pathname, "metadata": fileMetadata(after, last)})
 		}
 	}
 	return change, nil
 }
 
-func replaceFile(first, last entry) bool {
-	return first.id != last.id || (first.kind == "file" && (first.hash != last.hash || first.asset != last.asset))
+func replaceFile(first, last entry, before, after reviewhistory.Ranges) bool {
+	return first.id != last.id || (first.kind == "file" && (first.hash != last.hash || first.asset != last.asset)) ||
+		(first.kind == "doc" && before.Since != after.Since)
 }
 
 type rawFileMetadata struct {
@@ -205,9 +219,9 @@ func fileMetadata(snapshot snapshot, file entry) rawFileMetadata {
 	return rawFileMetadata{Main: file.id == snapshot.rootDocument, MainBibliography: file.id == snapshot.bibliography}
 }
 
-func (s *Service) rawFile(ctx context.Context, tx *sql.Tx, project string, snapshot snapshot, e entry) (map[string]any, error) {
+func (s *Service) rawFile(ctx context.Context, tx *sql.Tx, project string, snapshot snapshot, e entry, review reviewhistory.Ranges) (map[string]any, error) {
 	if e.kind == "doc" {
-		result := map[string]any{"content": e.body}
+		result := review.RawDocument(e.body)
 		if meta := fileMetadata(snapshot, e); meta.Main || meta.MainBibliography {
 			result["metadata"] = meta
 		}

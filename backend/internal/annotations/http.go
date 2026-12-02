@@ -18,6 +18,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/reviewhistory"
 )
 
 const maxMessageBytes = 32 << 10
@@ -185,6 +186,11 @@ func (s *Service) addMessage(w http.ResponseWriter, r *http.Request, tx *sql.Tx,
 		return err
 	}
 	item.Timestamp = created.UnixMilli()
+	if input.Anchor != nil {
+		if err := reviewhistory.RecordRevision(ctx, tx, caller.project, caller.user); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -291,6 +297,9 @@ func (s *Service) setResolved(resolved bool) handler {
 		if err != nil {
 			return err
 		}
+		if err := reviewhistory.RecordRevision(ctx, tx, caller.project, caller.user); err != nil {
+			return err
+		}
 		if err := tx.Commit(); err != nil {
 			return err
 		}
@@ -326,6 +335,9 @@ func (s *Service) deleteThread(w http.ResponseWriter, r *http.Request, tx *sql.T
 	}
 	result, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.review_threads WHERE (project_id,id) = ($1,$2)`, caller.project, id)
 	if err := affected(result, err); err != nil {
+		return err
+	}
+	if err := reviewhistory.RecordRevision(ctx, tx, caller.project, caller.user); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -377,7 +389,16 @@ func (s *Service) ranges(w http.ResponseWriter, r *http.Request, tx *sql.Tx, cal
 }
 
 func (s *Service) threads(w http.ResponseWriter, r *http.Request, tx *sql.Tx, caller access) error {
-	rows, err := tx.QueryContext(r.Context(), `
+	result, err := readThreadData(r.Context(), tx, caller.project, nil)
+	if err != nil {
+		return err
+	}
+	encode(w, result)
+	return nil
+}
+
+func readThreadData(ctx context.Context, tx *sql.Tx, project string, ids []string) (map[string]*thread, error) {
+	rows, err := tx.QueryContext(ctx, `
 		SELECT t.id, t.resolved_at, coalesce(t.resolver_id,''), coalesce(r.email,''), coalesce(r.first_name,''), coalesce(r.last_name,''),
 		       coalesce(m.id,''), coalesce(m.content,''), m.created_at, m.edited_at,
 		       coalesce(m.author_id,''), coalesce(u.email,''), coalesce(u.first_name,''), coalesce(u.last_name,'')
@@ -386,9 +407,10 @@ func (s *Service) threads(w http.ResponseWriter, r *http.Request, tx *sql.Tx, ca
 		  LEFT JOIN syntrofic_tex.review_messages m ON (m.project_id,m.thread_id) = (t.project_id,t.id)
 		  LEFT JOIN syntrofic_tex.users r ON r.id = t.resolver_id
 		  LEFT JOIN syntrofic_tex.users u ON u.id = m.author_id
-		 WHERE t.project_id = $1 ORDER BY t.id, m.created_at, m.id`, caller.project)
+		 WHERE t.project_id = $1 AND ($2::text[] IS NULL OR t.id = ANY($2))
+		 ORDER BY t.id, m.created_at, m.id`, project, ids)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 	result := make(map[string]*thread)
@@ -399,7 +421,7 @@ func (s *Service) threads(w http.ResponseWriter, r *http.Request, tx *sql.Tx, ca
 		var item message
 		if err := rows.Scan(&id, &resolved, &resolver.ID, &resolver.Email, &resolver.FirstName, &resolver.LastName,
 			&item.ID, &item.Content, &created, &edited, &item.User.ID, &item.User.Email, &item.User.FirstName, &item.User.LastName); err != nil {
-			return err
+			return nil, err
 		}
 		entry := result[id]
 		if entry == nil {
@@ -421,9 +443,5 @@ func (s *Service) threads(w http.ResponseWriter, r *http.Request, tx *sql.Tx, ca
 			entry.Messages = append(entry.Messages, item)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	encode(w, result)
-	return nil
+	return result, rows.Err()
 }

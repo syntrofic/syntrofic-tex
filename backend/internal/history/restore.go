@@ -13,7 +13,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/reviewhistory"
 )
 
 type restoreInput struct {
@@ -46,6 +48,7 @@ type restoration struct {
 	result  map[string]entry
 	origin  restoreOrigin
 	events  []projectEvent
+	review  map[string]reviewhistory.Ranges
 }
 
 func beginRestore(ctx context.Context, tx *sql.Tx, access projectAccess, version int64) (*restoration, error) {
@@ -85,6 +88,13 @@ func (s *Service) restoreFile(w http.ResponseWriter, r *http.Request, tx *sql.Tx
 		return projects.ErrNotFound
 	}
 	restore.origin.Kind, restore.origin.Path = "file-restore", input.Path
+	deletedFile := strings.HasSuffix(r.URL.Path, "/restore_file")
+	if !deletedFile && prior.kind == "doc" {
+		restore.review, err = reviewhistory.Read(ctx, tx, access.id, *input.Version, prior.id)
+		if err != nil {
+			return err
+		}
+	}
 
 	pathname, parent := input.Path, path.Dir(input.Path)
 	if parent == "." {
@@ -95,7 +105,7 @@ func (s *Service) restoreFile(w http.ResponseWriter, r *http.Request, tx *sql.Tx
 		return err
 	}
 	selected := restore.current.byPath[pathname]
-	if strings.HasSuffix(r.URL.Path, "/restore_file") && selected.id != "" {
+	if deletedFile && selected.id != "" {
 		pathname = restore.availablePath(parent, path.Base(pathname))
 	} else if selected.kind == "folder" {
 		return projects.ErrConflict
@@ -149,24 +159,12 @@ func (s *Service) restoreProject(w http.ResponseWriter, r *http.Request, tx *sql
 		return err
 	}
 	restore.origin.Kind = "project-restore"
-	var remove []string
-	for pathname, current := range restore.current.byPath {
-		if pathname != "" && !equivalent(current, restore.target.byPath[pathname]) {
-			remove = append(remove, pathname)
-		}
+	restore.review, err = reviewhistory.Read(ctx, tx, access.id, *input.Version, "")
+	if err != nil {
+		return err
 	}
-	// Descendants are removed before folders so both the SQL tree and open
-	// editors see a valid parent/child ordering.
-	slices.SortFunc(remove, func(a, b string) int {
-		if difference := strings.Count(b, "/") - strings.Count(a, "/"); difference != 0 {
-			return difference
-		}
-		return strings.Compare(a, b)
-	})
-	for _, pathname := range remove {
-		if err := restore.remove(ctx, tx, restore.current.byPath[pathname]); err != nil {
-			return err
-		}
+	if err := restore.removeObstructions(ctx, tx); err != nil {
+		return err
 	}
 
 	result := []restoredEntry{}
@@ -177,6 +175,12 @@ func (s *Service) restoreProject(w http.ResponseWriter, r *http.Request, tx *sql
 		}
 		prior := restore.target.byPath[pathname]
 		current := restore.result[pathname]
+		if current.id != "" && (current.kind == "doc" || !equivalent(current, prior)) {
+			if err := restore.remove(ctx, tx, current); err != nil {
+				return err
+			}
+			current = entry{}
+		}
 		if current.id == "" {
 			parent := path.Dir(pathname)
 			if parent == "." {
@@ -197,6 +201,15 @@ func (s *Service) restoreProject(w http.ResponseWriter, r *http.Request, tx *sql
 			bibliography = current.id
 		}
 	}
+	var extras []string
+	for pathname := range restore.result {
+		if pathname != "" && restore.target.byPath[pathname].id == "" {
+			extras = append(extras, pathname)
+		}
+	}
+	if err := restore.removePaths(ctx, tx, extras); err != nil {
+		return err
+	}
 	if err := restore.commit(ctx, tx, root, bibliography); err != nil {
 		return err
 	}
@@ -208,6 +221,42 @@ func (s *Service) restoreProject(w http.ResponseWriter, r *http.Request, tx *sql
 func equivalent(current, prior entry) bool {
 	return current.kind == prior.kind && current.body == prior.body && current.asset == prior.asset &&
 		current.hash == prior.hash && current.imageObject == prior.imageObject
+}
+
+func (r *restoration) removeObstructions(ctx context.Context, tx *sql.Tx) error {
+	blocked := map[string]bool{}
+	for pathname, current := range r.current.byPath {
+		if prior := r.target.byPath[pathname]; prior.id != "" && prior.kind != current.kind {
+			blocked[pathname] = true
+		}
+	}
+	var remove []string
+	for pathname := range r.current.byPath {
+		for element := pathname; element != "" && element != "."; element = path.Dir(element) {
+			if blocked[element] {
+				remove = append(remove, pathname)
+				break
+			}
+		}
+	}
+	return r.removePaths(ctx, tx, remove)
+}
+
+func (r *restoration) removePaths(ctx context.Context, tx *sql.Tx, paths []string) error {
+	// Descendants are removed before folders so the live editor and database
+	// see the same tree as each event is applied.
+	slices.SortFunc(paths, func(a, b string) int {
+		if difference := strings.Count(b, "/") - strings.Count(a, "/"); difference != 0 {
+			return difference
+		}
+		return strings.Compare(a, b)
+	})
+	for _, pathname := range paths {
+		if err := r.remove(ctx, tx, r.result[pathname]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *restoration) availablePath(parent, filename string) string {
@@ -303,6 +352,13 @@ func (r *restoration) add(ctx context.Context, tx *sql.Tx, prior entry, parentID
 			Files: []projects.File{}, Docs: []projects.Document{}}
 		r.events = append(r.events, projectEvent{"reciveNewFolder", []any{parentID, folder, r.access.userID}})
 	case "doc":
+		threads, err := annotations.RestoreDocument(ctx, tx, r.access.id, created.id, r.access.userID, created.body, r.review[prior.id])
+		if err != nil {
+			return entry{}, err
+		}
+		if len(threads) > 0 {
+			r.events = append(r.events, projectEvent{"new-comment-threads", []any{threads}})
+		}
 		doc := projects.Document{ID: created.id, Name: created.name}
 		r.events = append(r.events, projectEvent{"reciveNewDoc", []any{parentID, doc, r.origin, r.access.userID}})
 	case "file":
