@@ -26,6 +26,7 @@ const restrictedTokenVariant = 'SYNTROFIC_RESTRICTED_TOKEN_VARIANT_PLACEHOLDER'
 const tokenCapabilities = '[&quot;SYNTROFIC_TOKEN_CAPABILITIES_PLACEHOLDER&quot;]'
 const tokenPostURL = 'SYNTROFIC_TOKEN_POST_URL_PLACEHOLDER'
 const pandocEnabled = 'SYNTROFIC_PANDOC_ENABLED_PLACEHOLDER'
+const gitBridgeEnabled = 'SYNTROFIC_GIT_BRIDGE_ENABLED'
 const pythonEnabled = 'SYNTROFIC_PYTHON_RUNTIME_PLACEHOLDER'
 const pythonVariant = 'SYNTROFIC_PYTHON_VARIANT_PLACEHOLDER'
 const preferenceSettings = 'SYNTROFIC_USER_SETTINGS_PLACEHOLDER'
@@ -290,6 +291,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     learnedWords,
     projectTags: [],
     showSymbolPalette: true,
+    gitBridgeEnabled,
     showTemplatesServerPro: templateManager,
     symbolPaletteAvailable: true,
     compileSettings: { toJSON: () => compileSettings },
@@ -308,6 +310,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
   }
   const editorReplacements = {
     [projectId]: '{{ .Project.ID }}',
+    [`content="${gitBridgeEnabled}"`]: '{{ if .GitBridgeEnabled }}content=""{{ end }}',
     [`content="${templateManager}"`]: '{{ if .TemplateManager }}content=""{{ end }}',
     [projectName]: '{{ .Project.Name }}',
     [preferenceSettings]: '{{ json .UserSettings }}',
@@ -363,9 +366,12 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     thirdPartyIds: {},
     labsExperiments: [],
     personalAccessTokens: [],
+    gitBridgeEnabled,
     memberOfSSOEnabledGroups: [],
     capabilities: [],
-  }, {}, true)
+  }, {
+    [`content="${gitBridgeEnabled}"`]: '{{ if .GitBridgeEnabled }}content=""{{ end }}',
+  }, true)
 
   const templateSource = 'modules/template-gallery/app/views/'
   const galleryLocals = {

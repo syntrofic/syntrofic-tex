@@ -160,6 +160,7 @@ function LinkingGitBridgeTable() {
                 show={showCreateTokenModal}
                 handleHide={() => {
                     setShowCreateTokenModal(false)
+                    setCurCreateAccessToken('')
                     updateOAuthPersonalAccessTokens()
                 }}
                 accessToken={curCreateAccessToken}
