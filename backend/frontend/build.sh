@@ -18,9 +18,6 @@ git -C "$repo" ls-files -z -- package.json yarn.lock .yarnrc.yml .pnp.register.m
   tar -C "$scratch" -xf -
 
 cd "$scratch"
-# This native checksum extension is used by the upstream Node
-# filestore and is outside the browser bundle. Keep it out of the
-# isolated build graph so Yarn does not attempt a Server CE native rebuild.
 node <<'NODE'
 const fs = require('node:fs')
 const path = require('node:path')
@@ -52,6 +49,8 @@ for (const locale of fs.readdirSync(addedDir)) {
   fs.writeFileSync(original, JSON.stringify({ ...base, ...added }, null, 2) + '\n')
 }
 
+// Exclude the upstream Node filestore checksum extension from the browser
+// build so Yarn does not attempt a Server CE native rebuild.
 const filename = 'libraries/object-persistor/package.json'
 const manifest = JSON.parse(fs.readFileSync(filename, 'utf8'))
 delete manifest.dependencies['fast-crc32c']
