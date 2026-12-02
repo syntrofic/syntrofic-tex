@@ -110,11 +110,8 @@ func validHistoryID(id string) bool {
 	if validID(id) {
 		return true
 	}
-	if id == "" || len(id) > 20 {
-		return false
-	}
-	_, err := strconv.ParseUint(id, 10, 64)
-	return err == nil
+	_, ok := parseLegacyHistoryID(id)
+	return ok
 }
 
 func stableID(parts ...string) string {
@@ -130,36 +127,48 @@ func (i *Importer) readHistory(ctx context.Context, p *importPlan, id string) er
 			r.kinds[e.Path] = e.Kind
 		}
 	}
-	if id != "" {
-		if !validID(id) {
-			return errors.New("upstream history ID does not identify a MongoDB history project")
+	switch postgresID, numeric := parseLegacyHistoryID(id); {
+	case numeric:
+		chunks, blobs, err := i.postgresHistory(ctx, postgresID)
+		if err != nil {
+			return err
 		}
+		r.blobs = blobs
+		for _, chunk := range chunks {
+			if err := r.addChunk(chunk); err != nil {
+				return fmt.Errorf("PostgreSQL history chunk %s: %w", chunk.ID, err)
+			}
+		}
+	case validID(id):
 		identity, _ := bson.ObjectIDFromHex(id)
 		var err error
 		r.blobs, err = i.projectBlobs(ctx, identity)
 		if err != nil {
 			return err
 		}
-		chunks, err := query[sourceChunk](ctx, i.source, "projectHistoryChunks", bson.M{"projectId": identity, "state": bson.M{"$in": []string{"active", "closed"}}}, "_id", "startVersion", "endVersion", "endTimestamp")
+		chunks, err := query[sourceChunk](ctx, i.source, "projectHistoryChunks", bson.M{"projectId": identity, "state": bson.M{"$in": []string{"active", "closed"}}}, "_id", "startVersion", "endVersion")
 		if err != nil {
 			return err
 		}
 		sort.Slice(chunks, func(a, b int) bool { return chunks[a].Start < chunks[b].Start })
 		for _, chunk := range chunks {
-			if err := r.addChunk(chunk); err != nil {
-				return fmt.Errorf("history chunk %s: %w", chunk.ID.Hex(), err)
+			meta := historyChunkMetadata{ID: chunk.ID.Hex(), Start: chunk.Start, End: chunk.End}
+			if err := r.addChunk(meta); err != nil {
+				return fmt.Errorf("MongoDB history chunk %s: %w", meta.ID, err)
 			}
 		}
+	case id != "":
+		return errors.New("invalid upstream history project ID")
 	}
 	r.finish()
 	return nil
 }
 
-func (r *replay) addChunk(meta sourceChunk) error {
+func (r *replay) addChunk(meta historyChunkMetadata) error {
 	if meta.Start < 0 || meta.End < meta.Start || (len(r.versions) == 0 && meta.Start != 0) || (len(r.versions) > 0 && r.versions[len(r.versions)-1].Number != meta.Start) {
 		return errors.New("upstream history chunks are not contiguous")
 	}
-	filename := path.Join("history", "overleaf-chunks", diskProjectKey(r.historyID), meta.ID.Hex())
+	filename := path.Join("history", "overleaf-chunks", diskProjectKey(r.historyID), meta.ID)
 	raw, err := r.importer.readFile(filename, maxChunkBytes)
 	if err != nil {
 		return err
@@ -173,7 +182,7 @@ func (r *replay) addChunk(meta sourceChunk) error {
 	bounded := &io.LimitedReader{R: reader, N: maxChunkBytes + 1}
 	decoder := json.NewDecoder(bounded)
 	if decoder.Decode(&chunk) != nil || decoder.Decode(new(any)) != io.EOF || bounded.N == 0 || int64(len(chunk.Changes)) != meta.End-meta.Start {
-		return errors.New("history chunk contents do not match MongoDB revision bounds")
+		return errors.New("history chunk contents do not match source revision bounds")
 	}
 	snapshot := map[string]replayFile{}
 	for _, name := range sortedKeys(chunk.Snapshot.Files) {
@@ -222,9 +231,14 @@ func (r *replay) addChunk(meta sourceChunk) error {
 				authors = append(authors, user)
 			}
 		}
-		for _, id := range change.LegacyAuthors {
-			if id != nil && len(change.Authors) == 0 {
-				r.plan.UnknownAuthors = append(r.plan.UnknownAuthors, strconv.FormatInt(*id, 10))
+		if len(change.Authors) == 0 {
+			for _, id := range change.LegacyAuthors {
+				if id != nil {
+					key := strconv.FormatInt(*id, 10)
+					if user := r.plan.author(r.importer.historyAuthors, key); user != "" && !slices.Contains(authors, user) {
+						authors = append(authors, user)
+					}
+				}
 			}
 		}
 		if err := r.record(number, change.Time, authors, change.Origin); err != nil {
@@ -283,7 +297,7 @@ func (r *replay) makeFile(name string, file historyFile, number int64) (replayFi
 			return replayFile{}, err
 		}
 		if hasMetadata && len(data) != meta.Bytes {
-			return replayFile{}, errors.New("blob length differs from upstream MongoDB metadata")
+			return replayFile{}, errors.New("blob length differs from upstream metadata")
 		}
 	}
 	if file.ByteLength != nil && len(data) != *file.ByteLength {
@@ -298,7 +312,7 @@ func (r *replay) makeFile(name string, file historyFile, number int64) (replayFi
 		}
 		e.Body = string(data)
 		if hasMetadata && meta.Units != nil && len(utf16.Encode([]rune(e.Body))) != *meta.Units {
-			return replayFile{}, errors.New("blob text length differs from upstream MongoDB metadata")
+			return replayFile{}, errors.New("blob text length differs from upstream metadata")
 		}
 	}
 	if file.RangesHash != "" {

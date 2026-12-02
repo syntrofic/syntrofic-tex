@@ -34,12 +34,14 @@ var (
 func validID(id string) bool { return objectID.MatchString(id) && id != strings.Repeat("0", 24) }
 
 type Importer struct {
-	source       *mongo.Database
-	files        *os.Root
-	db           *sql.DB
-	projects     *projects.Service
-	name, issuer string
-	users        map[string]string
+	source         *mongo.Database
+	files          *os.Root
+	db             *sql.DB
+	projects       *projects.Service
+	historyDB      *sql.DB
+	historyAuthors map[string]string
+	name, issuer   string
+	users          map[string]string
 }
 
 func New(source *mongo.Database, files *os.Root, db *sql.DB, projectService *projects.Service, name, issuer string, users map[string]string) (*Importer, error) {
@@ -171,7 +173,14 @@ func (i *Importer) build(ctx context.Context, id string) (*importPlan, error) {
 	for _, doc := range docs {
 		byID[doc.ID] = doc
 	}
-	if err := i.flatten(p, src.Overleaf.History.ID, src.Root[0], "", "", byID); err != nil {
+	historyID, err := readHistoryID(src.Overleaf.History.ID)
+	if err != nil {
+		return nil, err
+	}
+	if _, numeric := parseLegacyHistoryID(historyID); numeric && i.historyDB == nil {
+		return nil, errHistorySourceRequired
+	}
+	if err := i.flatten(p, historyID, src.Root[0], "", "", byID); err != nil {
 		return nil, err
 	}
 	if err := p.validateTree(); err != nil {
@@ -180,7 +189,7 @@ func (i *Importer) build(ctx context.Context, id string) (*importPlan, error) {
 	if err := i.readDiscussions(ctx, p, mongoID); err != nil {
 		return nil, err
 	}
-	if err := i.readHistory(ctx, p, src.Overleaf.History.ID); err != nil {
+	if err := i.readHistory(ctx, p, historyID); err != nil {
 		return nil, err
 	}
 	p.Labels, err = query[sourceLabel](ctx, i.source, "projectHistoryLabels", bson.M{"project_id": mongoID}, "_id", "user_id", "version", "comment", "created_at")

@@ -36,7 +36,7 @@ type sourceProject struct {
 	Tracking     bson.RawValue   `bson:"track_changes"`
 	Overleaf     struct {
 		History struct {
-			ID string `bson:"id"`
+			ID bson.RawValue `bson:"id"`
 		} `bson:"history"`
 	} `bson:"overleaf"`
 }
@@ -64,10 +64,9 @@ type sourceDoc struct {
 }
 
 type sourceChunk struct {
-	ID      bson.ObjectID `bson:"_id"`
-	Start   int64         `bson:"startVersion"`
-	End     int64         `bson:"endVersion"`
-	EndTime time.Time     `bson:"endTimestamp"`
+	ID    bson.ObjectID `bson:"_id"`
+	Start int64         `bson:"startVersion"`
+	End   int64         `bson:"endVersion"`
 }
 
 type sourceLabel struct {

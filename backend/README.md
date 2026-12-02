@@ -41,7 +41,9 @@ go run ./cmd/syntrofic-tex-import -source local-ayakaleaf -data /path/to/source/
 
 为指定批次附加一个或多个 `-project`。`-mongo-db` 默认为 `sharelatex`。保留 `-source` 名称，便于识别同一来源和重复运行。预检通过为 `ready`，确认后在相同命令末尾添加 `-apply`。每个项目单独提交，重复导入相同源数据为 `already_imported`，遇到已存在的其他项目或已更改的源快照会报告冲突。命令逐行输出 JSON，有项目失败时退出码为 1。
 
-导入写入项目、成员关系、正文、附件、标签、历史、批注、修订和聊天。图片沿用内部图片服务，含图片的项目需要提供下文的图片服务环境变量。源登录凭据、已有分享令牌、待接受邀请与第三方文件连接需要通过目标系统重新配置。此命令读取 MongoDB 存储的历史块，使用上游 PostgreSQL 存储旧历史的项目需要单独转换。
+导入写入项目、成员关系、正文、附件、标签、历史、批注、修订和聊天。图片沿用内部图片服务，含图片的项目需要提供下文的图片服务环境变量。源登录凭据、已有分享令牌、待接受邀请与第三方文件连接需要通过目标系统重新配置。
+
+历史 ID 为整数的项目使用旧版 PostgreSQL 历史库。将与 MongoDB 和文件副本同批次的只读历史库连接注入 `SYNTROFIC_TEX_SOURCE_HISTORY_POSTGRES_URL`。导入器按项目自动选择历史库，读取已确认的 PostgreSQL `chunks` 和 `project_blobs` 元数据，使用相同的 `-data` 目录读取压缩历史块及附件。旧历史只记录数字作者 ID 时，可以通过 `-postgres-history-authors /path/to/history-authors.json` 显式映射，文件格式为 `{"123":"目标用户 ID"}`。未映射的旧作者仍会列在报告中。
 
 ## 本机启动产品路由
 

@@ -44,6 +44,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	mongoDB := flags.String("mongo-db", "sharelatex", "Ayakaleaf database name")
 	data := flags.String("data", "", "root of the read-only upstream data copy")
 	users := flags.String("users", "", "JSON object mapping upstream user IDs to existing Syntrofic user IDs")
+	historyAuthors := flags.String("postgres-history-authors", "", "optional JSON map of older numeric history author IDs to Syntrofic user IDs")
 	apply := flags.Bool("apply", false, "write projects to PostgreSQL; the default is a read-only dry run")
 	var selected projectIDs
 	flags.Var(&selected, "project", "upstream project ID; repeat to select multiple projects")
@@ -59,6 +60,18 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	issuer, mongoURI, postgresURI := os.Getenv("SYNTROFIC_TEX_OIDC_ISSUER"), os.Getenv("SYNTROFIC_TEX_SOURCE_MONGO_URI"), os.Getenv("SYNTROFIC_TEX_DATABASE_URL")
 	if issuer == "" || mongoURI == "" || postgresURI == "" {
 		return errors.New("set SYNTROFIC_TEX_OIDC_ISSUER, SYNTROFIC_TEX_SOURCE_MONGO_URI and SYNTROFIC_TEX_DATABASE_URL")
+	}
+	historyURI := os.Getenv("SYNTROFIC_TEX_SOURCE_HISTORY_POSTGRES_URL")
+	if *historyAuthors != "" && historyURI == "" {
+		return errors.New("set SYNTROFIC_TEX_SOURCE_HISTORY_POSTGRES_URL for a numeric history author mapping")
+	}
+	var aliases map[string]string
+	if *historyAuthors != "" {
+		var err error
+		aliases, err = readMapping(*historyAuthors)
+		if err != nil {
+			return fmt.Errorf("read numeric history author mapping: %w", err)
+		}
 	}
 	mapping, err := readMapping(*users)
 	if err != nil {
@@ -86,12 +99,6 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 		return err
 	}
 	defer pg.Close()
-	if *apply {
-		logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-		if err := postgres.Migrate(ctx, pg, logger); err != nil {
-			return err
-		}
-	}
 	var images *projects.ImageStore
 	if url := os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_URL"); url != "" {
 		images, err = projects.NewImageStore(url, os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_NAME"), os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD"))
@@ -102,6 +109,25 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	service, err := legacyimport.New(mongoClient.Database(*mongoDB), files, pg, projects.NewWithImageStore(pg, images), *source, issuer, mapping)
 	if err != nil {
 		return err
+	}
+	if historyURI != "" {
+		oldHistory, err := postgres.Open(historyURI)
+		if err != nil {
+			return errors.New("invalid SYNTROFIC_TEX_SOURCE_HISTORY_POSTGRES_URL")
+		}
+		defer oldHistory.Close()
+		if err := oldHistory.PingContext(ctx); err != nil {
+			return errors.New("connect to source PostgreSQL history")
+		}
+		if err := service.ConfigurePostgresHistory(oldHistory, aliases); err != nil {
+			return err
+		}
+	}
+	if *apply {
+		logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+		if err := postgres.Migrate(ctx, pg, logger); err != nil {
+			return err
+		}
 	}
 	ids, err := legacyimport.Projects(ctx, mongoClient.Database(*mongoDB), selected)
 	if err != nil {
