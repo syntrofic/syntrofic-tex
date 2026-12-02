@@ -88,35 +88,21 @@ func (s *Service) wordCountHTTP(w http.ResponseWriter, r *http.Request, userID s
 		http.Error(w, "Invalid TeX file path", http.StatusBadRequest)
 		return
 	}
-	if _, err := s.projects.OpenProject(r.Context(), userID, projectID); err != nil {
-		writeHTTPError(w, err)
+	result, err := s.ProjectWordCount(r.Context(), userID, projectID, file)
+	if errors.Is(err, errLargeInput) {
+		http.Error(w, "Project sources exceed word count size limit", http.StatusRequestEntityTooLarge)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 65*time.Second)
-	defer cancel()
-	var result wordCountResult
-	err := s.runTool(ctx, wordCountQueue, wordCountArgs{ProjectID: projectID, UserID: userID, File: file}, &result)
+	if errors.Is(err, projects.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
 	if err != nil {
 		writeHTTPError(w, err)
 		return
 	}
-	if _, err := s.projects.OpenProject(r.Context(), userID, projectID); err != nil {
-		writeHTTPError(w, err)
-		return
-	}
-	if result.Status != http.StatusOK || result.Count == nil {
-		switch result.Status {
-		case http.StatusNotFound:
-			http.NotFound(w, r)
-		case http.StatusRequestEntityTooLarge:
-			http.Error(w, "Project sources exceed word count size limit", http.StatusRequestEntityTooLarge)
-		default:
-			writeHTTPError(w, errors.New("invalid word count response"))
-		}
-		return
-	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
-		Count *WordCount `json:"texcount"`
-	}{Count: result.Count})
+		Count WordCount `json:"texcount"`
+	}{Count: result})
 }
