@@ -25,6 +25,7 @@ const sharingLinkVariant = 'SYNTROFIC_REUSABLE_LINK_VARIANT_PLACEHOLDER'
 const restrictedTokenVariant = 'SYNTROFIC_RESTRICTED_TOKEN_VARIANT_PLACEHOLDER'
 const tokenCapabilities = '[&quot;SYNTROFIC_TOKEN_CAPABILITIES_PLACEHOLDER&quot;]'
 const tokenPostURL = 'SYNTROFIC_TOKEN_POST_URL_PLACEHOLDER'
+const pandocEnabled = 'SYNTROFIC_PANDOC_ENABLED_PLACEHOLDER'
 
 function editorThemes(controller, name) {
   const begin = 'const ' + name + ' = ['
@@ -147,7 +148,7 @@ async function main() {
       templateLinks: settings.templateLinks,
       wikiEnabled: Boolean(settings.proxyLearn),
       templatesEnabled: Boolean(settings.templates?.user_id),
-      enablePandocConversions: settings.enablePandocConversions,
+      enablePandocConversions: pandocEnabled,
     },
   }
 
@@ -164,6 +165,7 @@ async function main() {
       [userId]: '{{ .User.ID }}',
       [pugRuntime.escape(JSON.stringify(sessionEmail))]: '{{ json .User.Email }}',
       [nonce]: '{{ .ScriptNonce }}',
+      [pugRuntime.escape(JSON.stringify(pandocEnabled))]: '{{ if .PandocConversions }}true{{ else }}false{{ end }}',
     }
     for (const [marker, expression] of Object.entries({ ...common, ...replacements })) {
       if (!page.includes(marker)) {
@@ -217,6 +219,9 @@ async function main() {
       'revert-file': settings.splitTestOverrides['revert-file'],
       'revert-project': settings.splitTestOverrides['revert-project'],
       'chat-edit-delete': 'enabled',
+      'export-docx': settings.splitTestOverrides['export-docx'],
+      'export-markdown': settings.splitTestOverrides['export-markdown'],
+      'export-html': settings.splitTestOverrides['export-html'],
     },
     learnedWords: [],
     projectTags: [],
