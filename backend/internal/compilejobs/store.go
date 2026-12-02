@@ -39,7 +39,10 @@ func (s *Service) submit(ctx context.Context, userID string, input Input, allowC
 		return "", errUnsupportedImage
 	}
 	input.Execution = execution
-	input.TimeoutSeconds = s.projects.CompileProfiles().CompileTimeoutSeconds()
+	input.TimeoutSeconds = input.Snapshot.CompileTimeoutSeconds
+	if input.TimeoutSeconds <= 0 {
+		input.TimeoutSeconds = s.projects.CompileProfiles().CompileTimeoutSeconds()
+	}
 	input.Snapshot.Files = slices.Clone(input.Snapshot.Files)
 	for i := range input.Snapshot.Files {
 		file := &input.Snapshot.Files[i]

@@ -24,9 +24,6 @@ import (
 
 const maxProjectEntries = 2000
 
-// FullProjectHistory is enabled by default in Ayakaleaf Pro self-hosted.
-const FullProjectHistory = true
-
 var (
 	ErrNotFound   = errors.New("not found")
 	ErrForbidden  = errors.New("forbidden")

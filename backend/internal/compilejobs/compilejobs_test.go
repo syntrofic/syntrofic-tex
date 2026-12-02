@@ -76,6 +76,9 @@ func TestCompileAndCancelWithPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectService.SetCompileProfiles(catalog)
+	if _, err := db.ExecContext(ctx, `INSERT INTO syntrofic_tex.account_feature_overrides(user_id,compile_timeout) VALUES($1,97)`, userID); err != nil {
+		t.Fatal(err)
+	}
 	project, err := projectService.Create(ctx, userID, "Snapshot and cancel", "example")
 	if err != nil {
 		t.Fatal(err)
@@ -134,6 +137,9 @@ func TestCompileAndCancelWithPostgres(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `UPDATE syntrofic_tex.project_entries SET body = $3, version = version + 1 WHERE project_id = $1 AND id = $2`, project.ID, root.ID, replacement); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.ExecContext(ctx, `UPDATE syntrofic_tex.account_feature_overrides SET compile_timeout=122 WHERE user_id=$1`, userID); err != nil {
+		t.Fatal(err)
+	}
 	var queuedData []byte
 	if err := db.QueryRowContext(ctx, `
 		SELECT input FROM syntrofic_tex.compile_builds WHERE project_id = $1 AND status = 'queued'`, project.ID).Scan(&queuedData); err != nil {
@@ -171,7 +177,7 @@ func TestCompileAndCancelWithPostgres(t *testing.T) {
 	first := awaitChannel(t, ctx, captured)
 	firstRoot := fileAt(first.Snapshot, root.Path)
 	if firstRoot.Version != root.Version || !bytes.Equal(firstRoot.Content, root.Content) ||
-		first.Snapshot.Compiler != "xelatex" || !first.FileLineErrors || first.TimeoutSeconds != 231 {
+		first.Snapshot.Compiler != "xelatex" || !first.FileLineErrors || first.TimeoutSeconds != 97 {
 		t.Fatal("worker loaded edited contents instead of the captured input")
 	}
 	if content := fileAt(first.Snapshot, "frog.jpg").Content; len(content) == 0 || !bytes.Equal(content, fileAt(snapshot, "frog.jpg").Content) {
@@ -202,8 +208,8 @@ func TestCompileAndCancelWithPostgres(t *testing.T) {
 		secondCompile <- compileResponse(http.MethodPost, compilePath, userID, "{}")
 	}()
 	second := awaitChannel(t, ctx, captured)
-	if string(fileAt(second.Snapshot, root.Path).Content) != replacement {
-		t.Fatal("new compile failed to read the latest content")
+	if string(fileAt(second.Snapshot, root.Path).Content) != replacement || second.TimeoutSeconds != 122 {
+		t.Fatal("new compile failed to read the latest content and owner limit")
 	}
 	busy := decodeResponse(t, compileResponse(http.MethodPost, compilePath, userID, "{}"))
 	if busy.Status != "too-recently-compiled" {

@@ -8,14 +8,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
 // VersionAccess identifies a project member and their history entitlement.
 type VersionAccess struct {
-	ProjectID   string
-	UserID      string
-	FullHistory bool
+	ProjectID     string
+	UserID        string
+	Administrator bool
 }
 
 type HistoryBatch struct {
@@ -71,12 +73,16 @@ func versionAuthor(author *user) *string {
 	return &output
 }
 
-func earliestVisibleVersion(ctx context.Context, tx *sql.Tx, access projectAccess, fullHistory bool) (int64, error) {
-	if fullHistory {
+func earliestVisibleVersion(ctx context.Context, tx *sql.Tx, access projectAccess, administrator bool) (int64, error) {
+	if administrator {
 		return 0, nil
 	}
+	features, err := accountfeatures.ForProject(ctx, tx, access.id, texprofiles.DefaultTimeoutSeconds)
+	if err != nil || features.Versioning {
+		return 0, err
+	}
 	var earliest int64
-	err := tx.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		WITH oldest_boundary AS (
 			SELECT version FROM syntrofic_tex.history_revisions
 			 WHERE project_id=$1 AND version>0 AND version<=$2 AND changed_at<CURRENT_TIMESTAMP-interval '24 hours'
@@ -92,7 +98,7 @@ func earliestVisibleVersion(ctx context.Context, tx *sql.Tx, access projectAcces
 	return earliest, err
 }
 
-func checkVisibleVersions(ctx context.Context, tx *sql.Tx, access projectAccess, fullHistory bool, versions ...int64) error {
+func checkVisibleVersions(ctx context.Context, tx *sql.Tx, access projectAccess, administrator bool, versions ...int64) error {
 	for _, version := range versions {
 		if version > access.version {
 			return fmt.Errorf("Version %d not found, the latest is %d", version, access.version)
@@ -101,7 +107,7 @@ func checkVisibleVersions(ctx context.Context, tx *sql.Tx, access projectAccess,
 			return projects.ErrInvalid
 		}
 	}
-	first, err := earliestVisibleVersion(ctx, tx, access, fullHistory)
+	first, err := earliestVisibleVersion(ctx, tx, access, administrator)
 	if err != nil {
 		return err
 	}
@@ -133,7 +139,7 @@ func (s *Service) ListChanges(ctx context.Context, caller VersionAccess, before 
 		}
 		latest = min(latest, *before)
 	}
-	earliest, err := earliestVisibleVersion(ctx, tx, access, caller.FullHistory)
+	earliest, err := earliestVisibleVersion(ctx, tx, access, caller.Administrator)
 	if err != nil {
 		return result, err
 	}
@@ -183,7 +189,7 @@ func (s *Service) CompareVersions(ctx context.Context, caller VersionAccess, fro
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := checkVisibleVersions(ctx, tx, access, caller.FullHistory, from, to); err != nil {
+	if err := checkVisibleVersions(ctx, tx, access, caller.Administrator, from, to); err != nil {
 		return nil, err
 	}
 	if pathname != nil {
@@ -241,7 +247,7 @@ func (s *Service) ReadFileAtVersion(ctx context.Context, caller VersionAccess, p
 		return "", err
 	}
 	defer tx.Rollback()
-	if err := checkVisibleVersions(ctx, tx, access, caller.FullHistory, version); err != nil {
+	if err := checkVisibleVersions(ctx, tx, access, caller.Administrator, version); err != nil {
 		return "", err
 	}
 	snapshot, err := readSnapshot(ctx, tx, access.id, version)
@@ -291,7 +297,7 @@ func (s *Service) SaveVersion(ctx context.Context, caller VersionAccess, request
 	if requested != nil {
 		version = *requested
 	}
-	if err := checkVisibleVersions(ctx, tx, access, caller.FullHistory, version); err != nil {
+	if err := checkVisibleVersions(ctx, tx, access, caller.Administrator, version); err != nil {
 		return SavedVersion{}, err
 	}
 	item, err := insertLabel(ctx, tx, access, version, comment)
@@ -332,7 +338,7 @@ func (s *Service) RestoreVersion(ctx context.Context, caller VersionAccess, vers
 	if !canWrite(access.role) {
 		return errors.New("You cannot edit this project")
 	}
-	if err := checkVisibleVersions(ctx, tx, access, caller.FullHistory, version); err != nil {
+	if err := checkVisibleVersions(ctx, tx, access, caller.Administrator, version); err != nil {
 		return err
 	}
 	if pathname != nil {

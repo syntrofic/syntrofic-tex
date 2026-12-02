@@ -45,6 +45,7 @@ func TestProductProjectMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := createProductTestUser(t, db, "MCP project owner")
+	t.Setenv("SYNTROFIC_TEX_ADMIN_USER_IDS", owner.id)
 	viewer := createProductTestUser(t, db, "MCP read-only collaborator")
 	outsider := createProductTestUser(t, db, "MCP unrelated user")
 	defer func() {
@@ -151,6 +152,15 @@ func TestProductProjectMCP(t *testing.T) {
 	}
 	if oldest := call(reader, "read_file", map[string]any{"path": "main.tex", "version": 1}, false); !strings.Contains(oldest, "\\documentclass") {
 		t.Fatal("a collaborator could not read older self-hosted project history")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO syntrofic_tex.account_feature_overrides(user_id,versioning) VALUES($1,false)`, owner.id); err != nil {
+		t.Fatal(err)
+	}
+	if denial := call(reader, "read_file", map[string]any{"path": "main.tex", "version": 1}, true); !strings.Contains(denial, "full project history") {
+		t.Fatalf("an owner's limited history returned %q to a collaborator", denial)
+	}
+	if oldest := call(writer, "read_file", map[string]any{"path": "main.tex", "version": 1}, false); !strings.Contains(oldest, "\\documentclass") {
+		t.Fatal("the site administrator could not read the same saved revision")
 	}
 	if text := call(reader, "read_file", map[string]any{"path": file}, false); text != "新版本 😃" {
 		t.Fatalf("project reader got %q", text)

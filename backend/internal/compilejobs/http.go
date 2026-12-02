@@ -107,7 +107,7 @@ func (s *Service) compileHTTP(w http.ResponseWriter, r *http.Request, userID str
 		writeHTTPError(w, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.compileWaitTimeout())
+	ctx, cancel := context.WithTimeout(r.Context(), s.compileWaitTimeout(input))
 	defer cancel()
 	completed, err := s.wait(ctx, userID, projectID, id)
 	if errors.Is(err, context.DeadlineExceeded) && r.Context().Err() == nil {

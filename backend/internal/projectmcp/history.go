@@ -7,7 +7,6 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 var (
@@ -69,7 +68,7 @@ func (s *Service) addHistoryTools(server *mcp.Server) {
 }
 
 func versionAccess(a actor) history.VersionAccess {
-	return history.VersionAccess{ProjectID: a.ProjectID, UserID: a.UserID, FullHistory: projects.FullProjectHistory || a.IsAdmin}
+	return history.VersionAccess{ProjectID: a.ProjectID, UserID: a.UserID, Administrator: a.IsAdmin}
 }
 
 func (s *Service) listChanges(ctx context.Context, in changeListInput) (any, error) {

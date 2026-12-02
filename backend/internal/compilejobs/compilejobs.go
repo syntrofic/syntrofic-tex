@@ -130,8 +130,8 @@ func (compileArgs) Kind() string { return "compile_project" }
 
 // The browser and MCP both wait beyond the TeX limit to allow sandbox setup,
 // cleanup, and publishing completed artifacts.
-func (s *Service) compileWaitTimeout() time.Duration {
-	return compileTimeout(s.projects.CompileProfiles(), 0) + time.Minute
+func (s *Service) compileWaitTimeout(input Input) time.Duration {
+	return compileTimeout(s.projects.CompileProfiles(), input.Snapshot.CompileTimeoutSeconds) + time.Minute
 }
 
 func compileTimeout(catalog texprofiles.Catalog, captured int) time.Duration {

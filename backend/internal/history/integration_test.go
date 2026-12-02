@@ -383,7 +383,7 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 
 	t.Run("version tools reuse committed history and editor visibility", func(t *testing.T) {
 		member := history.VersionAccess{ProjectID: project.ID, UserID: reviewer}
-		admin := history.VersionAccess{ProjectID: project.ID, UserID: owner, FullHistory: true}
+		admin := history.VersionAccess{ProjectID: project.ID, UserID: owner, Administrator: true}
 		const mainPath = "main.tex"
 		body, err := versions.ReadFileAtVersion(ctx, member, mainPath, 1)
 		require(t, err)
@@ -412,6 +412,9 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 		}
 		_, err = db.ExecContext(ctx, `UPDATE syntrofic_tex.history_revisions
 			SET changed_at=CURRENT_TIMESTAMP-interval '2 days' WHERE project_id=$1 AND version<$2`, project.ID, latest)
+		require(t, err)
+		_, err = db.ExecContext(ctx, `INSERT INTO syntrofic_tex.account_feature_overrides(user_id,versioning) VALUES($1,false)
+			ON CONFLICT(user_id) DO UPDATE SET versioning=false`, owner)
 		require(t, err)
 		batch, err := versions.ListChanges(ctx, member, nil)
 		require(t, err)
