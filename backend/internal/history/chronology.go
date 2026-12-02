@@ -1,0 +1,224 @@
+package history
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"maps"
+	"slices"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+)
+
+type updatesResponse struct {
+	Updates []update `json:"updates"`
+	Next    *int64   `json:"nextBeforeTimestamp,omitempty"`
+}
+
+type update struct {
+	From       int64            `json:"fromV"`
+	To         int64            `json:"toV"`
+	Meta       changeMeta       `json:"meta"`
+	Labels     []label          `json:"labels"`
+	Pathnames  []string         `json:"pathnames"`
+	ProjectOps []map[string]any `json:"project_ops"`
+}
+
+func retainedVersions(ctx context.Context, tx *sql.Tx, project string, from, to int64, limit int, descending bool) ([]int64, error) {
+	order := "ASC"
+	if descending {
+		order = "DESC"
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT version FROM syntrofic_tex.history_revisions
+		 WHERE project_id = $1 AND version > $2 AND version <= $3
+		 ORDER BY version `+order+` LIMIT $4`, project, from, to, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var versions []int64
+	for rows.Next() {
+		var version int64
+		if err := rows.Scan(&version); err != nil {
+			return nil, err
+		}
+		versions = append(versions, version)
+	}
+	return versions, rows.Err()
+}
+
+func timeline(ctx context.Context, tx *sql.Tx, project string, before int64, count int) (updatesResponse, error) {
+	result := updatesResponse{Updates: []update{}}
+	allLabels, err := readLabels(ctx, tx, project)
+	if err != nil {
+		return result, err
+	}
+	labels := make(map[int64][]label)
+	for _, item := range allLabels {
+		labels[item.Version] = append(labels[item.Version], item)
+	}
+	versions, err := retainedVersions(ctx, tx, project, 0, before, count+1, true)
+	if err != nil {
+		return result, err
+	}
+	if len(versions) > count {
+		result.Next = &versions[count]
+		versions = versions[:count]
+	}
+	var previous snapshot
+	for _, version := range versions {
+		current := previous
+		if current.byID == nil || version != current.version {
+			current, err = readSnapshot(ctx, tx, project, version)
+			if err != nil {
+				return result, err
+			}
+		}
+		previous, err = readSnapshot(ctx, tx, project, version-1)
+		if err == projects.ErrNotFound {
+			// Only the current revision was available at migration time.
+			previous = current
+		} else if err != nil {
+			return result, err
+		}
+		result.Updates = append(result.Updates, revisionUpdate(previous, current, labels[version]))
+	}
+	return result, nil
+}
+
+func revisionUpdate(previous, current snapshot, labels []label) update {
+	if labels == nil {
+		labels = []label{}
+	}
+	item := update{From: previous.version, To: current.version, Meta: metadata(current.revision),
+		Labels: labels, Pathnames: []string{}, ProjectOps: []map[string]any{}}
+	item.Meta.Start = previous.changed.UnixMilli()
+	for _, change := range fileChanges(previous, current) {
+		operation := map[string]string{"pathname": change.Pathname}
+		switch change.Operation {
+		case "edited":
+			item.Pathnames = append(item.Pathnames, change.Pathname)
+		case "removed":
+			item.ProjectOps = append(item.ProjectOps, map[string]any{"remove": operation, "atV": previous.version})
+		case "added":
+			item.ProjectOps = append(item.ProjectOps, map[string]any{"add": operation, "atV": previous.version})
+		case "renamed":
+			operation["newPathname"] = change.NewPathname
+			item.ProjectOps = append(item.ProjectOps, map[string]any{"rename": operation, "atV": previous.version})
+		}
+	}
+	return item
+}
+
+type rawChange struct {
+	Operations []map[string]any `json:"operations"`
+	Timestamp  string           `json:"timestamp"`
+	Authors    []string         `json:"v2Authors,omitempty"`
+	Origin     json.RawMessage  `json:"origin,omitempty"`
+}
+
+type rawChangesResponse struct {
+	Changes []rawChange `json:"changes"`
+	HasMore bool        `json:"hasMore"`
+}
+
+func (s *Service) changesAfter(ctx context.Context, tx *sql.Tx, access projectAccess, from int64, limit int) (rawChangesResponse, error) {
+	response := rawChangesResponse{Changes: []rawChange{}}
+	first, err := readSnapshot(ctx, tx, access.id, from)
+	if err != nil {
+		return response, err
+	}
+	versions, err := retainedVersions(ctx, tx, access.id, from, access.version, limit+1, false)
+	if err != nil {
+		return response, err
+	}
+	if len(versions) > limit {
+		response.HasMore = true
+		versions = versions[:limit]
+	}
+	for _, version := range versions {
+		next, err := readSnapshot(ctx, tx, access.id, version)
+		if err != nil {
+			return response, err
+		}
+		change, err := s.rawChange(ctx, tx, access.id, first, next)
+		if err != nil {
+			return response, err
+		}
+		response.Changes = append(response.Changes, change)
+		first = next
+	}
+	return response, nil
+}
+
+func (s *Service) rawChange(ctx context.Context, tx *sql.Tx, project string, before, after snapshot) (rawChange, error) {
+	change := rawChange{Operations: []map[string]any{}, Timestamp: timestamp(after.changed), Origin: after.origin}
+	if after.author != nil {
+		change.Authors = []string{after.author.ID}
+	}
+	// Remove old paths first, then add new paths, so rename destination
+	// collisions cannot prevent the browser snapshot from replaying a revision.
+	for _, pathname := range slices.Sorted(maps.Keys(before.byPath)) {
+		first := before.byPath[pathname]
+		if first.kind == "folder" {
+			continue
+		}
+		if last := after.byPath[pathname]; replaceFile(first, last) {
+			change.Operations = append(change.Operations, map[string]any{"pathname": pathname, "newPathname": ""})
+		}
+	}
+	for _, pathname := range slices.Sorted(maps.Keys(after.byPath)) {
+		last := after.byPath[pathname]
+		if last.kind == "folder" {
+			continue
+		}
+		first := before.byPath[pathname]
+		if replaceFile(first, last) {
+			file, err := s.rawFile(ctx, tx, project, after, last)
+			if err != nil {
+				return change, err
+			}
+			change.Operations = append(change.Operations, map[string]any{"pathname": pathname, "file": file})
+		} else if last.kind == "doc" && last.body != first.body {
+			change.Operations = append(change.Operations, map[string]any{
+				"pathname": pathname, "textOperation": textOperation(first.body, last.body),
+			})
+		}
+		if !replaceFile(first, last) && fileMetadata(before, first) != fileMetadata(after, last) {
+			change.Operations = append(change.Operations, map[string]any{"pathname": pathname, "metadata": fileMetadata(after, last)})
+		}
+	}
+	return change, nil
+}
+
+func replaceFile(first, last entry) bool {
+	return first.id != last.id || (first.kind == "file" && (first.hash != last.hash || first.asset != last.asset))
+}
+
+type rawFileMetadata struct {
+	Main             bool `json:"main,omitempty"`
+	MainBibliography bool `json:"mainBibliography,omitempty"`
+}
+
+func fileMetadata(snapshot snapshot, file entry) rawFileMetadata {
+	return rawFileMetadata{Main: file.id == snapshot.rootDocument, MainBibliography: file.id == snapshot.bibliography}
+}
+
+func (s *Service) rawFile(ctx context.Context, tx *sql.Tx, project string, snapshot snapshot, e entry) (map[string]any, error) {
+	if e.kind == "doc" {
+		result := map[string]any{"content": e.body}
+		if meta := fileMetadata(snapshot, e); meta.Main || meta.MainBibliography {
+			result["metadata"] = meta
+		}
+		return result, nil
+	}
+	if e.byteLength.Valid && e.hash != "" {
+		return map[string]any{"hash": e.hash, "byteLength": e.byteLength.Int64}, nil
+	}
+	data, err := s.fileBytes(ctx, tx, project, e)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"hash": projects.GitBlobHash(data), "byteLength": len(data)}, nil
+}

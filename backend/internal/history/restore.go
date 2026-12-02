@@ -1,0 +1,355 @@
+package history
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+)
+
+type restoreInput struct {
+	Version *int64 `json:"version"`
+	Path    string `json:"pathname"`
+}
+
+type restoredEntry struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	Path string `json:"path,omitempty"`
+}
+
+type restoreOrigin struct {
+	Kind      string `json:"kind"`
+	Path      string `json:"path,omitempty"`
+	Version   int64  `json:"version"`
+	Timestamp string `json:"timestamp"`
+}
+
+type projectEvent struct {
+	name string
+	args []any
+}
+
+type restoration struct {
+	access  projectAccess
+	current snapshot
+	target  snapshot
+	result  map[string]entry
+	origin  restoreOrigin
+	events  []projectEvent
+}
+
+func beginRestore(ctx context.Context, tx *sql.Tx, access projectAccess, version int64) (*restoration, error) {
+	current, err := readSnapshot(ctx, tx, access.id, access.version)
+	if err != nil {
+		return nil, err
+	}
+	target := current
+	if version != access.version {
+		target, err = readSnapshot(ctx, tx, access.id, version)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &restoration{access: access, current: current, target: target, result: maps.Clone(current.byPath),
+		origin: restoreOrigin{Version: version, Timestamp: timestamp(target.changed)}}, nil
+}
+
+func (s *Service) restoreFile(w http.ResponseWriter, r *http.Request, tx *sql.Tx, access projectAccess) error {
+	if !canWrite(access.role) {
+		return projects.ErrForbidden
+	}
+	var input restoreInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		return err
+	}
+	if input.Version == nil || *input.Version < 0 || !validPath(input.Path) {
+		return projects.ErrInvalid
+	}
+	ctx := r.Context()
+	restore, err := beginRestore(ctx, tx, access, *input.Version)
+	if err != nil {
+		return err
+	}
+	prior := restore.target.byPath[input.Path]
+	if prior.kind != "doc" && prior.kind != "file" {
+		return projects.ErrNotFound
+	}
+	restore.origin.Kind, restore.origin.Path = "file-restore", input.Path
+
+	pathname, parent := input.Path, path.Dir(input.Path)
+	if parent == "." {
+		parent = ""
+	}
+	folder, err := restore.ensureFolder(ctx, tx, parent)
+	if err != nil {
+		return err
+	}
+	selected := restore.current.byPath[pathname]
+	if strings.HasSuffix(r.URL.Path, "/restore_file") && selected.id != "" {
+		pathname = restore.availablePath(parent, path.Base(pathname))
+	} else if selected.kind == "folder" {
+		return projects.ErrConflict
+	} else if selected.id != "" {
+		if err := restore.remove(ctx, tx, selected); err != nil {
+			return err
+		}
+	}
+	added, err := restore.add(ctx, tx, prior, folder.id, pathname)
+	if err != nil {
+		return err
+	}
+	root, bibliography := restore.current.rootDocument, restore.current.bibliography
+	if pathname == input.Path && added.kind == "doc" {
+		if selected.id != "" && selected.id == root || root == "" && prior.id == restore.target.rootDocument {
+			root = added.id
+		}
+		if selected.id != "" && selected.id == bibliography || bibliography == "" && prior.id == restore.target.bibliography {
+			bibliography = added.id
+		}
+	} else if pathname == input.Path && added.kind == "file" {
+		if selected.id != "" && selected.id == root {
+			root = ""
+		}
+		if selected.id != "" && selected.id == bibliography {
+			bibliography = ""
+		}
+	}
+	if err := restore.commit(ctx, tx, root, bibliography); err != nil {
+		return err
+	}
+	s.publishRestoration(ctx, restore)
+	sendJSON(w, restoredEntry{ID: added.id, Type: added.kind})
+	return nil
+}
+
+func (s *Service) restoreProject(w http.ResponseWriter, r *http.Request, tx *sql.Tx, access projectAccess) error {
+	if !canWrite(access.role) {
+		return projects.ErrForbidden
+	}
+	var input restoreInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		return err
+	}
+	if input.Version == nil || *input.Version < 0 {
+		return projects.ErrInvalid
+	}
+	ctx := r.Context()
+	restore, err := beginRestore(ctx, tx, access, *input.Version)
+	if err != nil {
+		return err
+	}
+	restore.origin.Kind = "project-restore"
+	var remove []string
+	for pathname, current := range restore.current.byPath {
+		if pathname != "" && !equivalent(current, restore.target.byPath[pathname]) {
+			remove = append(remove, pathname)
+		}
+	}
+	// Descendants are removed before folders so both the SQL tree and open
+	// editors see a valid parent/child ordering.
+	slices.SortFunc(remove, func(a, b string) int {
+		if difference := strings.Count(b, "/") - strings.Count(a, "/"); difference != 0 {
+			return difference
+		}
+		return strings.Compare(a, b)
+	})
+	for _, pathname := range remove {
+		if err := restore.remove(ctx, tx, restore.current.byPath[pathname]); err != nil {
+			return err
+		}
+	}
+
+	result := []restoredEntry{}
+	var root, bibliography string
+	for _, pathname := range slices.Sorted(maps.Keys(restore.target.byPath)) {
+		if pathname == "" {
+			continue
+		}
+		prior := restore.target.byPath[pathname]
+		current := restore.result[pathname]
+		if current.id == "" {
+			parent := path.Dir(pathname)
+			if parent == "." {
+				parent = ""
+			}
+			current, err = restore.add(ctx, tx, prior, restore.result[parent].id, pathname)
+			if err != nil {
+				return err
+			}
+		}
+		if current.kind != "folder" {
+			result = append(result, restoredEntry{ID: current.id, Type: current.kind, Path: pathname})
+		}
+		if prior.id == restore.target.rootDocument {
+			root = current.id
+		}
+		if prior.id == restore.target.bibliography {
+			bibliography = current.id
+		}
+	}
+	if err := restore.commit(ctx, tx, root, bibliography); err != nil {
+		return err
+	}
+	s.publishRestoration(ctx, restore)
+	sendJSON(w, result)
+	return nil
+}
+
+func equivalent(current, prior entry) bool {
+	return current.kind == prior.kind && current.body == prior.body && current.asset == prior.asset &&
+		current.hash == prior.hash && current.imageObject == prior.imageObject
+}
+
+func (r *restoration) availablePath(parent, filename string) string {
+	extension := path.Ext(filename)
+	stem := strings.TrimSuffix(filename, extension)
+	suffix := " (Restored on " + time.Now().UTC().Format("2 Jan 06 15:04:05") + ")"
+	for attempt := 0; ; attempt++ {
+		duplicate := ""
+		if attempt != 0 {
+			duplicate = " " + strconv.Itoa(attempt+1)
+		}
+		name := shorten(stem, 255-len(suffix)-len(duplicate)-len(extension)) + suffix + duplicate + extension
+		if len(name) > 255 {
+			name = shorten(filename, 255-len(suffix)-len(duplicate)) + suffix + duplicate
+		}
+		if candidate := path.Join(parent, name); r.result[candidate].id == "" {
+			return candidate
+		}
+	}
+}
+
+func shorten(value string, limit int) string {
+	if limit < 0 {
+		return ""
+	}
+	if len(value) > limit {
+		for limit > 0 && !utf8.RuneStart(value[limit]) {
+			limit--
+		}
+		return value[:limit]
+	}
+	return value
+}
+
+func (r *restoration) ensureFolder(ctx context.Context, tx *sql.Tx, pathname string) (entry, error) {
+	if current := r.result[pathname]; current.kind == "folder" {
+		return current, nil
+	} else if current.id != "" || pathname == "" {
+		return entry{}, projects.ErrConflict
+	}
+	parent := path.Dir(pathname)
+	if parent == "." {
+		parent = ""
+	}
+	folder, err := r.ensureFolder(ctx, tx, parent)
+	if err != nil {
+		return entry{}, err
+	}
+	return r.add(ctx, tx, entry{kind: "folder"}, folder.id, pathname)
+}
+
+func (r *restoration) remove(ctx context.Context, tx *sql.Tx, item entry) error {
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM syntrofic_tex.project_entries WHERE project_id = $1 AND id = $2`, r.access.id, item.id); err != nil {
+		return err
+	}
+	delete(r.result, item.pathname)
+	r.events = append(r.events, projectEvent{"removeEntity", []any{item.id, r.origin}})
+	return nil
+}
+
+func (r *restoration) add(ctx context.Context, tx *sql.Tx, prior entry, parentID, pathname string) (entry, error) {
+	created := prior
+	created.id, created.parent, created.name, created.pathname = newID(), parentID, path.Base(pathname), pathname
+	var body, asset *string
+	if created.kind == "doc" {
+		body = &created.body
+	}
+	if created.kind == "file" {
+		asset = &created.asset
+	}
+	err := tx.QueryRowContext(ctx, `
+		INSERT INTO syntrofic_tex.project_entries (project_id, id, parent_id, kind, name, body, asset)
+		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING created_at`,
+		r.access.id, created.id, parentID, created.kind, created.name, body, asset).Scan(&created.created)
+	if err != nil {
+		return entry{}, err
+	}
+	if prior.kind == "file" && prior.hash != "" {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO syntrofic_tex.project_attachments (project_id, entry_id, git_hash, content_type, content, image_object_id)
+			SELECT project_id, $2, git_hash, content_type, content, image_object_id
+			  FROM syntrofic_tex.history_entries WHERE (project_id, entry_id, since_version) = ($1, $3, $4)`,
+			r.access.id, created.id, prior.id, prior.since)
+		if err != nil {
+			return entry{}, err
+		}
+	}
+	r.result[pathname] = created
+	switch created.kind {
+	case "folder":
+		folder := projects.Folder{ID: created.id, Name: created.name, Folders: []projects.Folder{},
+			Files: []projects.File{}, Docs: []projects.Document{}}
+		r.events = append(r.events, projectEvent{"reciveNewFolder", []any{parentID, folder, r.access.userID}})
+	case "doc":
+		doc := projects.Document{ID: created.id, Name: created.name}
+		r.events = append(r.events, projectEvent{"reciveNewDoc", []any{parentID, doc, r.origin, r.access.userID}})
+	case "file":
+		file := projects.File{ID: created.id, Name: created.name, Created: timestamp(created.created), Hash: created.hash}
+		r.events = append(r.events, projectEvent{"reciveNewFile", []any{parentID, file, r.origin, nil, r.access.userID}})
+	}
+	return created, nil
+}
+
+func (r *restoration) commit(ctx context.Context, tx *sql.Tx, root, bibliography string) error {
+	origin, err := json.Marshal(r.origin)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('syntrofic_tex.history_origin', $1, true)`, string(origin)); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+		UPDATE syntrofic_tex.projects
+		   SET revision = revision + 1, last_updated = CURRENT_TIMESTAMP, last_updated_by = $2,
+		       root_doc_id = NULLIF($3, ''), main_bibliography_doc_id = NULLIF($4, '')
+		 WHERE id = $1`, r.access.id, r.access.userID, root, bibliography)
+	if err != nil {
+		return err
+	}
+	if root != r.current.rootDocument {
+		var id *string
+		if root != "" {
+			id = &root
+		}
+		r.events = append(r.events, projectEvent{"rootDocUpdated", []any{id}})
+	}
+	if bibliography != r.current.bibliography {
+		var id *string
+		if bibliography != "" {
+			id = &bibliography
+		}
+		r.events = append(r.events, projectEvent{"mainBibliographyDocUpdated", []any{id}})
+	}
+	return tx.Commit()
+}
+
+func (s *Service) publishRestoration(ctx context.Context, restore *restoration) {
+	if s.publish == nil {
+		return
+	}
+	for _, event := range restore.events {
+		s.publish(ctx, restore.access.id, event.name, event.args...)
+	}
+}
