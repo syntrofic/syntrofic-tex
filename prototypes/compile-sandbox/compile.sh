@@ -13,7 +13,9 @@ synctex view -i '9:1:paper.tex' -o paper.pdf > synctex-view.txt
 page=$(awk -F: '/^Page:/{print $2; exit}' synctex-view.txt)
 x=$(awk -F: '/^x:/{print $2; exit}' synctex-view.txt)
 y=$(awk -F: '/^y:/{print $2; exit}' synctex-view.txt)
-test -n "$page" && test -n "$x" && test -n "$y"
+test -n "$page"
+test -n "$x"
+test -n "$y"
 synctex edit -o "$page:$x:$y:paper.pdf" > synctex-edit.txt
 
 tar -cf - paper.pdf paper.log paper.bbl paper.synctex.gz synctex-view.txt synctex-edit.txt

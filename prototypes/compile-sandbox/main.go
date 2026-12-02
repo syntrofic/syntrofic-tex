@@ -161,13 +161,13 @@ func compile(ctx context.Context, timeout time.Duration, output string) (resultD
 		if runCtx.Err() != nil {
 			return "", fmt.Errorf("compile stopped: %w", runCtx.Err())
 		}
-		return "", fmt.Errorf("compile failed: %w\n%s", err, stderr.String())
+		return "", fmt.Errorf("compile failed: %w\n%s", err, stderr.buffer.String())
 	}
 	if stdout.exceeded {
 		return "", errors.New("compile artifact archive exceeded 2 MiB")
 	}
 
-	artifacts, err := readArtifacts(stdout.Bytes())
+	artifacts, err := readArtifacts(stdout.buffer.Bytes())
 	if err != nil {
 		return "", err
 	}
@@ -227,14 +227,14 @@ func dockerOutput(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 type cappedOutput struct {
-	bytes.Buffer
+	buffer    bytes.Buffer
 	remaining int
 	exceeded  bool
 }
 
 func (output *cappedOutput) Write(data []byte) (int, error) {
 	written := min(len(data), output.remaining)
-	_, _ = output.Buffer.Write(data[:written])
+	_, _ = output.buffer.Write(data[:written])
 	output.remaining -= written
 	output.exceeded = output.exceeded || written < len(data)
 	// Drain the rest so that excess output cannot block the container or grow memory.

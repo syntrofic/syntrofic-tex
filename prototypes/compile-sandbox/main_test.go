@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"io"
 	"strings"
 	"testing"
 )
@@ -52,13 +53,15 @@ func TestCompileArtifactValidation(t *testing.T) {
 
 func TestOutputCapDrainsInput(t *testing.T) {
 	output := cappedOutput{remaining: 4}
-	n, err := output.Write([]byte("synth"))
-	if err != nil || n != len("synth") || output.String() != "synt" || !output.exceeded {
-		t.Fatalf("cap failed, n=%d err=%v content=%q exceeded=%t", n, err, output.String(), output.exceeded)
+	// os/exec forwards subprocess output with io.Copy. The cap must apply there too.
+	input := io.LimitReader(strings.NewReader("synth"), 5)
+	copied, err := io.Copy(&output, input)
+	if err != nil || copied != int64(len("synth")) || output.buffer.String() != "synt" || !output.exceeded {
+		t.Fatalf("cap failed, n=%d err=%v content=%q exceeded=%t", copied, err, output.buffer.String(), output.exceeded)
 	}
-	n, err = output.Write([]byte("rofic"))
-	if err != nil || n != len("rofic") || output.String() != "synt" {
-		t.Fatalf("overflow must be drained, n=%d err=%v content=%q", n, err, output.String())
+	n, err := output.Write([]byte("rofic"))
+	if err != nil || n != len("rofic") || output.buffer.String() != "synt" {
+		t.Fatalf("overflow must be drained, n=%d err=%v content=%q", n, err, output.buffer.String())
 	}
 }
 
