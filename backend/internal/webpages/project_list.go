@@ -49,6 +49,7 @@ type Service struct {
 	remoteGitURLs     map[string]string
 	projectTags       func(context.Context, string) ([]projects.Tag, error)
 	workbenchAccess   func(context.Context, string) (bool, error)
+	isAdmin           func(string) bool
 	dropboxFlash      dropboxFlashLoader
 	preferences       preferenceLoader
 	referenceAccounts func(context.Context, string) (map[string]bool, error)
@@ -179,6 +180,7 @@ type pageData struct {
 	RemoteGitURLs      map[string]string
 	ProjectTags        []projects.Tag
 	AIAvailable        bool
+	IsAdmin            bool
 	DropboxFlash       dropboxsync.Flash
 	Preferences        preferences.State
 	TemplateCategories []templates.Category
@@ -254,6 +256,9 @@ func (s *Service) sessionPage(w http.ResponseWriter, r *http.Request) (pageData,
 		User: user, CSRFToken: csrf, ScriptNonce: nonce, PandocConversions: s.pandocConversions,
 		Preferences: state, PythonEnabled: s.pythonEnabled, GitBridgeEnabled: s.gitBridgeEnabled,
 		DropboxAppName: s.dropboxAppName, RemoteGitURLs: s.remoteGitURLs,
+	}
+	if s.isAdmin != nil {
+		page.IsAdmin = s.isAdmin(user.ID)
 	}
 	s.addTemplateGallery(&page)
 	return page, true

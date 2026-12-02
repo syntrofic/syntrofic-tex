@@ -1,3 +1,7 @@
+## Syntrofic TeX
+
+本仓的 Syntrofic TeX 以 Ayakaleaf Pro 为上游，复用其前端并采用 Go 主服务、Go 编译进程和 PostgreSQL。[本地构建与测试](backend/README.md) · [迁移计划](PLAN.md)
+
 <h1 align="center">
   <br>
   <a href="https://ayakaleaf-pro.ayaka.space"><picture><source media="(prefers-color-scheme: dark)" srcset="doc/logo-dark.png"><img src="doc/logo.png" alt="Ayakaleaf Pro" width="300"></picture></a>

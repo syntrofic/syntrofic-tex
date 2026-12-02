@@ -56,6 +56,10 @@ const templateFormValues = {
 
 const currentSessionTime = 'SYNTROFIC_CURRENT_SESSION_TIME_PLACEHOLDER'
 const otherSessionTime = 'SYNTROFIC_OTHER_SESSION_TIME_PLACEHOLDER'
+const adminResult = 'SYNTROFIC_ADMIN_RESULT_PLACEHOLDER'
+const adminOptions = 'SYNTROFIC_ADMIN_OPTIONS_PLACEHOLDER'
+const adminDetail = 'SYNTROFIC_ADMIN_DETAIL_PLACEHOLDER'
+
 
 function editorThemes(controller, name) {
   const begin = 'const ' + name + ' = ['
@@ -234,6 +238,8 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     })
     // Preserve the glob's consecutive braces without opening a Go template action.
     const glob = pugRuntime.escape(JSON.stringify(settings.fileIgnorePattern))
+    page = page.replaceAll('&quot;canDisplayAdminMenu&quot;:false',
+      '&quot;canDisplayAdminMenu&quot;:{{ if .IsAdmin }}true{{ else }}false{{ end }}')
     page = page.replaceAll(glob, glob.replaceAll('{{', '\\u007b\\u007b'))
     const common = {
       [navMarker]: '{{ if .TemplateCategories }}' + navMarker + '{{ end }}',
@@ -474,6 +480,31 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     [otherSessionRow]: '{{ range .OtherSessions }}<tr><td>—</td><td>{{ . }} UTC</td></tr>{{ end }}',
   }, true)
 
+  const adminSource = 'modules/admin-tools/app/views/'
+  const adminLocals = {
+    title: 'user_management',
+    currentUrl: '/admin/user',
+    projectDashboardReact: false,
+    hasAdminAccess: () => true,
+    hasAdminCapability: () => true,
+    adminUsersOptions: adminOptions,
+  }
+  const adminMarkers = { [adminOptions]: '{{ json .AdminOptions }}' }
+  const admins = {
+    'admin-users': render(adminSource + 'admin-users.pug', {
+      ...adminLocals, initialResult: adminResult,
+    }, { ...adminMarkers, [adminResult]: '{{ json .AdminResult }}' }, true),
+    'admin-user': render(adminSource + 'admin-user.pug', {
+      ...adminLocals, adminUser: adminDetail,
+    }, { ...adminMarkers, [adminDetail]: '{{ json .AdminDetail }}' }, true),
+    'admin-projects': render(adminSource + 'admin-projects.pug', {
+      ...adminLocals, currentUrl: '/admin/project',
+    }, adminMarkers, true),
+    'admin-project': render(adminSource + 'admin-project.pug', {
+      ...adminLocals, currentUrl: '/admin/project', adminProject: adminDetail,
+    }, { [adminDetail]: '{{ json .AdminDetail }}' }, true),
+  }
+
   mkdirSync(output, { recursive: true })
   writeFileSync(path.join(output, 'project-list.gohtml'), projectList)
   writeFileSync(path.join(output, 'editor.gohtml'), editor)
@@ -491,6 +522,9 @@ function renderLocalizedPages(lang, translate, manifest, output) {
   writeFileSync(path.join(output, 'template-details.gohtml'), templateDetailPage)
   writeFileSync(path.join(output, 'template-details-guest.gohtml'), guestTemplateDetailPage)
   writeFileSync(path.join(output, 'template-open.gohtml'), templateOpen)
+  for (const [name, contents] of Object.entries(admins)) {
+    writeFileSync(path.join(output, name + '.gohtml'), contents)
+  }
 }
 
 main().catch(error => {
