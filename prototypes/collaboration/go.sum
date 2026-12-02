@@ -1,0 +1,4 @@
+github.com/Deln0r/ygo v1.57.0 h1:nSGH2t3xpn/RsrBuYWhdC5wGMcjk416BAHRdVxgUQa0=
+github.com/Deln0r/ygo v1.57.0/go.mod h1:keGZ3CEtNsv+3kYp7enCPKdaHAGlnU/KOv0hj1F9sFA=
+github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
+github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=

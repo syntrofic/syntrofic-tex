@@ -1,0 +1,17 @@
+{
+  "name": "syntrofic-tex-collaboration-prototype",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "sh ./build.sh",
+    "test": "node --test test/browser.test.mjs"
+  },
+  "dependencies": {
+    "@codemirror/state": "6.5.4",
+    "@codemirror/view": "6.38.6"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright-core": "1.65.2"
+  }
+}
