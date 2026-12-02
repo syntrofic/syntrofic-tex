@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
+	"strings"
 	"time"
 )
 
@@ -77,33 +79,61 @@ func (s *Service) requestAccess(ctx context.Context, userID, projectID, role str
 	if role != "review" && role != "readAndWrite" {
 		return ErrInvalid
 	}
+	var notification projectMail
 	err := s.modify(ctx, userID, projectID, func(current string) bool {
 		return collaborationRole(current) && roleRank(current) < roleRank(role)
 	}, func(tx *sql.Tx) error {
+		if err := consumeSharingLimit(ctx, tx, "access-request", projectID, userID, 10, 10); err != nil {
+			return err
+		}
+		var existing bool
+		if s.sharing.mail != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM syntrofic_tex.project_access_requests
+				WHERE project_id=$1 AND user_id=$2)`, projectID, userID).Scan(&existing); err != nil {
+				return err
+			}
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_access_requests (project_id,user_id,role)
 			VALUES ($1,$2,$3) ON CONFLICT (project_id,user_id) DO UPDATE SET role=EXCLUDED.role,requested_at=CURRENT_TIMESTAMP
 			WHERE syntrofic_tex.project_access_requests.role<>EXCLUDED.role`, projectID, userID, role)
+		if err != nil || s.sharing.mail == nil || existing {
+			return err
+		}
+		notification, err = ownerRequestMail(ctx, tx, projectID, userID, role)
 		return err
 	})
 	if err == nil {
 		s.publishMembership(projectID, MembershipChange{AccessRequests: true})
+		s.deliverAccessMail(ctx, notification)
 	}
 	return err
 }
 
-func (s *Service) resolveAccessRequest(ctx context.Context, owner, projectID, requester, role string) error {
+func (s *Service) resolveAccessRequest(ctx context.Context, owner, projectID, requester, role string, notify bool) error {
 	if !objectID.MatchString(requester) || role != "" && role != "readAndWrite" && role != "review" {
 		return ErrInvalid
 	}
+	var notification projectMail
 	err := s.modify(ctx, owner, projectID, ownerRole, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.project_access_requests WHERE project_id=$1 AND user_id=$2`, projectID, requester)
-		if err != nil || role == "" {
+		var requestedRole string
+		err := tx.QueryRowContext(ctx, `DELETE FROM syntrofic_tex.project_access_requests WHERE project_id=$1 AND user_id=$2
+			RETURNING role`, projectID, requester).Scan(&requestedRole)
+		if role == "" && errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return notFound(err)
+		}
+		if role != "" {
+			if err := changeMemberRole(ctx, tx, projectID, requester, role, true); err != nil {
+				return err
+			}
+		}
+		if notify && s.sharing.mail != nil {
+			notification, err = accessOutcomeMail(ctx, tx, projectID, requester, role)
 			return err
 		}
-		if err := requireAffected(result); err != nil {
-			return err
-		}
-		return changeMemberRole(ctx, tx, projectID, requester, role, true)
+		return nil
 	})
 	if err == nil {
 		change := MembershipChange{Members: role != "", AccessRequests: true}
@@ -111,8 +141,66 @@ func (s *Service) resolveAccessRequest(ctx context.Context, owner, projectID, re
 			change.ReconnectUsers = []string{requester}
 		}
 		s.publishMembership(projectID, change)
+		s.deliverAccessMail(ctx, notification)
 	}
 	return err
+}
+
+func ownerRequestMail(ctx context.Context, tx *sql.Tx, projectID, requester, role string) (projectMail, error) {
+	var message projectMail
+	var projectName, requesterName, requesterEmail string
+	err := tx.QueryRowContext(ctx, `SELECT p.name,o.email,coalesce(nullif(r.display_name,''),
+		nullif(concat_ws(' ',nullif(r.first_name,''),nullif(r.last_name,'')),''),r.email),r.email
+		FROM syntrofic_tex.projects p JOIN syntrofic_tex.users o ON o.id=p.owner_id
+		JOIN syntrofic_tex.users r ON r.id=$2 WHERE p.id=$1`, projectID, requester).
+		Scan(&projectName, &message.to, &requesterName, &requesterEmail)
+	if err != nil {
+		return projectMail{}, err
+	}
+	if requesterName == "" {
+		requesterName = "A collaborator"
+	}
+	if requesterEmail != "" && !strings.EqualFold(requesterName, requesterEmail) {
+		requesterName += " (" + requesterEmail + ")"
+	}
+	message.subject = "Syntrofic TeX project access request"
+	message.text = oneLine(requesterName) + " requested " + accessRoleName(role) + " access to " + oneLine(projectName) + ". Open the project sharing settings to respond."
+	message.path = "/project/" + projectID + "?share=1"
+	return message, nil
+}
+
+func accessOutcomeMail(ctx context.Context, tx *sql.Tx, projectID, requester, role string) (projectMail, error) {
+	var message projectMail
+	var projectName string
+	err := tx.QueryRowContext(ctx, `SELECT p.name,r.email FROM syntrofic_tex.projects p
+		JOIN syntrofic_tex.users r ON r.id=$2 WHERE p.id=$1`, projectID, requester).Scan(&projectName, &message.to)
+	if err != nil {
+		return projectMail{}, err
+	}
+	if role == "" {
+		message.subject = "Syntrofic TeX project access request declined"
+		message.text = "Your request for additional access to " + oneLine(projectName) + " was declined. You still have your current project access."
+	} else {
+		message.subject = "Syntrofic TeX project access request granted"
+		message.text = "Your access request to " + oneLine(projectName) + " was granted. You now have " + accessRoleName(role) + " access."
+		message.path = "/project/" + projectID
+	}
+	return message, nil
+}
+
+func accessRoleName(role string) string {
+	if role == "review" {
+		return "reviewer"
+	}
+	return "editor"
+}
+
+func (s *Service) deliverAccessMail(ctx context.Context, message projectMail) {
+	if message.to != "" {
+		if err := s.sharing.mail(ctx, message); err != nil {
+			slog.Warn("project access email delivery failed")
+		}
+	}
 }
 
 func requireAffected(result sql.Result) error {

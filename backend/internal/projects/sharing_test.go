@@ -118,12 +118,22 @@ func TestProjectSharing(t *testing.T) {
 	request(invited, "GET", base+"/invites", "", 403, nil)
 	request(invited, "POST", base+"/doc", `{"name":"denied.tex"}`, 403, nil)
 	request(invited, "POST", base+"/request-access", `{"privilegeLevel":"readAndWrite"}`, 204, nil)
+	readProjectMail(t, messages, "owner@example.test", "requested editor access to 共享 TeX 项目")
+	request(invited, "POST", base+"/request-access", `{"privilegeLevel":"readAndWrite"}`, 204, nil)
+	assertNoProjectMail(t, messages)
 	view, err := service.OpenProject(ctx, invited, project.ID)
 	if err != nil || view.MyAccessRequest == nil || view.MyAccessRequest.PrivilegeLevel != "readAndWrite" || len(view.EditAccessRequests) != 0 {
 		t.Fatalf("unexpected editing request: %+v, %v", view.MyAccessRequest, err)
 	}
 	request(invited, "GET", base+"/access-requests", "", 403, nil)
-	request(owner, "POST", base+"/access-requests/"+invited+"/grant", `{"privilegeLevel":"readAndWrite","notify":false}`, 204, nil)
+	request(owner, "DELETE", base+"/access-requests/"+invited, `{"notify":true}`, 204, nil)
+	readProjectMail(t, messages, "target@example.test", "access to 共享 TeX 项目 was declined")
+	request(owner, "DELETE", base+"/access-requests/"+invited, `{"notify":true}`, 204, nil)
+	assertNoProjectMail(t, messages)
+	request(invited, "POST", base+"/request-access", `{"privilegeLevel":"readAndWrite"}`, 204, nil)
+	readProjectMail(t, messages, "owner@example.test", "requested editor access to 共享 TeX 项目")
+	request(owner, "POST", base+"/access-requests/"+invited+"/grant", `{"privilegeLevel":"readAndWrite","notify":true}`, 204, nil)
+	readProjectMail(t, messages, "target@example.test", "access request to 共享 TeX 项目 was granted")
 	request(invited, "POST", base+"/doc", `{"name":"allowed.tex"}`, 200, nil)
 	request(owner, "PUT", base+"/users/"+invited, `{"privilegeLevel":"review"}`, 204, nil)
 	request(invited, "POST", base+"/doc", `{"name":"read-only-write.tex"}`, 403, nil)
@@ -132,6 +142,16 @@ func TestProjectSharing(t *testing.T) {
 	if changes[len(changes)-1].RevokedUser != invited {
 		t.Fatal("removal did not publish the revoked user's ID")
 	}
+	if _, err := db.ExecContext(ctx, `UPDATE syntrofic_tex.project_mail_limits SET used=100 WHERE project_id=$1 AND kind='invite'`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	request(owner, "POST", base+"/invite", `{"email":"target@example.test","privileges":"readOnly"}`, 429, nil)
+	assertNoProjectMail(t, messages)
+	if _, err := db.ExecContext(ctx, `UPDATE syntrofic_tex.project_mail_limits SET used=200 WHERE user_id=$1 AND kind='invite'`, owner); err != nil {
+		t.Fatal(err)
+	}
+	request(owner, "POST", "/project/"+other.ID+"/invite", `{"email":"target@example.test","privileges":"readOnly"}`, 429, nil)
+	assertNoProjectMail(t, messages)
 
 	var link sharingLink
 	request(owner, "GET", base+"/sharing-link", "", 404, nil)
@@ -213,6 +233,16 @@ func captureSMTP(conn net.Conn, messages chan<- []byte) {
 
 func invitationPath(t *testing.T, messages <-chan []byte, recipient, projectName string) string {
 	t.Helper()
+	content := readProjectMail(t, messages, recipient, projectName)
+	_, path, ok := strings.Cut(content, "http://localhost:44358")
+	if !ok || !strings.HasPrefix(path, "/project/") {
+		t.Fatal("invitation omitted the configured link origin")
+	}
+	return strings.TrimSpace(path)
+}
+
+func readProjectMail(t *testing.T, messages <-chan []byte, recipient, phrase string) string {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	select {
@@ -222,16 +252,21 @@ func invitationPath(t *testing.T, messages <-chan []byte, recipient, projectName
 			t.Fatal(err)
 		}
 		content, err := io.ReadAll(quotedprintable.NewReader(message.Body))
-		if err != nil || message.Header.Get("To") != recipient || !strings.Contains(string(content), projectName) {
-			t.Fatalf("incorrect invitation SMTP content: %v", err)
+		if err != nil || message.Header.Get("To") != recipient || !strings.Contains(string(content), phrase) {
+			t.Fatalf("incorrect project email SMTP content: %v", err)
 		}
-		_, path, ok := strings.Cut(string(content), "http://localhost:44358")
-		if !ok || !strings.HasPrefix(path, "/project/") {
-			t.Fatal("invitation omitted the configured link origin")
-		}
-		return strings.TrimSpace(path)
+		return string(content)
 	case <-ctx.Done():
 		t.Fatal("invite was not sent to the local SMTP sink")
 	}
 	return ""
+}
+
+func assertNoProjectMail(t *testing.T, messages <-chan []byte) {
+	t.Helper()
+	select {
+	case <-messages:
+		t.Fatal("unexpected message at the local SMTP sink")
+	default:
+	}
 }

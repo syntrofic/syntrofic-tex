@@ -243,7 +243,7 @@ func (s *Service) resolveAccessRequestHTTP(grant bool) endpoint {
 		if grant && input.Role == "" || !grant && input.Role != "" {
 			return ErrInvalid
 		}
-		return noContent(w, s.resolveAccessRequest(r.Context(), userID, r.PathValue("projectID"), r.PathValue("memberID"), input.Role))
+		return noContent(w, s.resolveAccessRequest(r.Context(), userID, r.PathValue("projectID"), r.PathValue("memberID"), input.Role, input.Notify))
 	}
 }
 

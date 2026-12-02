@@ -108,6 +108,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		status, message = http.StatusServiceUnavailable, ErrImageStoreUnavailable.Error()
 	case errors.Is(err, errInvitationDelivery):
 		status, message = http.StatusServiceUnavailable, errInvitationDelivery.Error()
+	case errors.Is(err, errSharingRateLimited):
+		status, message = http.StatusTooManyRequests, errSharingRateLimited.Error()
 	case errors.Is(err, ErrForbidden):
 		status, message = http.StatusForbidden, http.StatusText(http.StatusForbidden)
 	default:

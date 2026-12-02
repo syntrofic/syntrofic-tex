@@ -22,7 +22,11 @@ type InvitationMailConfig struct {
 	From     string
 }
 
-func (cfg InvitationMailConfig) invitationMailer() (func(context.Context, string, string, string) error, error) {
+type projectMail struct {
+	to, subject, text, path string
+}
+
+func (cfg InvitationMailConfig) invitationMailer() (func(context.Context, projectMail) error, error) {
 	host, port, err := net.SplitHostPort(cfg.Address)
 	if err != nil || host == "" || port == "" {
 		return nil, errors.New("invitation SMTP address must contain host and port")
@@ -38,8 +42,15 @@ func (cfg InvitationMailConfig) invitationMailer() (func(context.Context, string
 		return nil, errors.New("invitation public URL must be an HTTPS origin")
 	}
 	site.Path = ""
-	return func(ctx context.Context, to, projectName, invitePath string) error {
-		body, err := invitationMessage(from, to, projectName, site.String()+invitePath)
+	return func(ctx context.Context, message projectMail) error {
+		to, valid := normalizeInviteEmail(message.to)
+		if !valid {
+			return errors.New("invalid mail recipient")
+		}
+		if message.path != "" {
+			message.text += "\r\n\r\n" + site.String() + message.path
+		}
+		body, err := buildProjectMail(from, to, message)
 		if err != nil {
 			return err
 		}
@@ -101,13 +112,16 @@ func (cfg InvitationMailConfig) invitationMailer() (func(context.Context, string
 	}, nil
 }
 
-func invitationMessage(from, to, projectName, link string) ([]byte, error) {
+func buildProjectMail(from, to string, mail projectMail) ([]byte, error) {
 	var message bytes.Buffer
-	_, _ = fmt.Fprintf(&message, "From: %s\r\nTo: %s\r\nSubject: Syntrofic TeX project invitation\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", from, to)
+	_, _ = fmt.Fprintf(&message, "From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", from, to, oneLine(mail.subject))
 	encoder := quotedprintable.NewWriter(&message)
-	name := strings.ReplaceAll(strings.ReplaceAll(projectName, "\r", " "), "\n", " ")
-	if _, err := fmt.Fprintf(encoder, "You have been invited to join %s on Syntrofic TeX.\r\n\r\n%s\r\n", name, link); err != nil {
+	if _, err := fmt.Fprint(encoder, mail.text+"\r\n"); err != nil {
 		return nil, err
 	}
 	return message.Bytes(), encoder.Close()
+}
+
+func oneLine(text string) string {
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(text)
 }

@@ -12,7 +12,10 @@ import (
 	"strings"
 )
 
-var errInvitationDelivery = errors.New("project invitation email is unavailable")
+var (
+	errInvitationDelivery = errors.New("project invitation email is unavailable")
+	errSharingRateLimited = errors.New("too many project sharing requests")
+)
 
 type MembershipChange struct {
 	Members        bool     `json:"members,omitempty"`
@@ -24,7 +27,7 @@ type MembershipChange struct {
 
 type sharingSettings struct {
 	linkKey []byte
-	mail    func(context.Context, string, string, string) error
+	mail    func(context.Context, projectMail) error
 	publish func(string, MembershipChange)
 }
 
@@ -150,6 +153,12 @@ func (s *Service) writeInvite(ctx context.Context, userID, projectID, previousID
 		if s.sharing.mail == nil {
 			return errInvitationDelivery
 		}
+		if err := consumeSharingLimit(ctx, tx, "invite", projectID, "", 10, 100); err != nil {
+			return err
+		}
+		if err := consumeSharingLimit(ctx, tx, "invite", "", userID, 30, 200); err != nil {
+			return err
+		}
 		invite = ProjectInvite{ID: id(), Email: email, Privileges: role}
 		_, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_invites
 			(id, project_id, email, role, token_hash, expires_at)
@@ -163,10 +172,30 @@ func (s *Service) writeInvite(ctx context.Context, userID, projectID, previousID
 		return ProjectInvite{}, err
 	}
 	s.publishMembership(projectID, MembershipChange{Invites: true})
-	if err := s.sharing.mail(ctx, email, projectName, "/project/"+projectID+"/invite/token/"+token); err != nil {
+	if err := s.sharing.mail(ctx, projectMail{
+		to: email, subject: "Syntrofic TeX project invitation", text: "You have been invited to join " + oneLine(projectName) + " on Syntrofic TeX.",
+		path: "/project/" + projectID + "/invite/token/" + token,
+	}); err != nil {
 		return ProjectInvite{}, errInvitationDelivery
 	}
 	return invite, nil
+}
+
+func consumeSharingLimit(ctx context.Context, tx *sql.Tx, kind, projectID, userID string, minutes, limit int) error {
+	result, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_mail_limits (kind,project_id,user_id)
+		VALUES ($1,NULLIF($2,''),NULLIF($3,'')) ON CONFLICT (kind,project_id,user_id) DO UPDATE SET
+			used=CASE WHEN project_mail_limits.started_at <= CURRENT_TIMESTAMP - make_interval(mins=>$4) THEN 1 ELSE project_mail_limits.used+1 END,
+			started_at=CASE WHEN project_mail_limits.started_at <= CURRENT_TIMESTAMP - make_interval(mins=>$4) THEN CURRENT_TIMESTAMP ELSE project_mail_limits.started_at END
+		WHERE project_mail_limits.used<$5 OR project_mail_limits.started_at <= CURRENT_TIMESTAMP - make_interval(mins=>$4)`,
+		kind, projectID, userID, minutes, limit)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err == nil && count == 0 {
+		return errSharingRateLimited
+	}
+	return err
 }
 
 func (s *Service) revokeInvite(ctx context.Context, userID, projectID, inviteID string) error {
