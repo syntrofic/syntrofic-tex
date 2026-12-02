@@ -31,6 +31,22 @@ const pythonVariant = 'SYNTROFIC_PYTHON_VARIANT_PLACEHOLDER'
 const preferenceSettings = 'SYNTROFIC_USER_SETTINGS_PLACEHOLDER'
 const preferenceTheme = 'SYNTROFIC_INITIAL_THEME_PLACEHOLDER'
 const learnedWords = 'SYNTROFIC_LEARNED_WORDS_PLACEHOLDER'
+const templateCategories = 'SYNTROFIC_TEMPLATE_CATEGORIES'
+const templateEnabled = 'SYNTROFIC_TEMPLATE_ENABLED'
+const templateManager = 'SYNTROFIC_TEMPLATE_MANAGER'
+const templateCategory = 'SYNTROFIC_TEMPLATE_CATEGORY'
+const templateDetail = 'SYNTROFIC_TEMPLATE_DETAIL'
+const templateTitle = 'SYNTROFIC_TEMPLATE_TITLE'
+const templateFormValues = {
+  templateId: 'SYNTROFIC_TEMPLATE_ID',
+  templateVersionId: 'SYNTROFIC_TEMPLATE_VERSION',
+  name: 'SYNTROFIC_TEMPLATE_NAME',
+  compiler: 'SYNTROFIC_TEMPLATE_COMPILER',
+  imageName: 'SYNTROFIC_TEMPLATE_IMAGE',
+  mainFile: 'SYNTROFIC_TEMPLATE_MAIN_FILE',
+  language: 'SYNTROFIC_TEMPLATE_LANGUAGE',
+}
+
 const currentSessionTime = 'SYNTROFIC_CURRENT_SESSION_TIME_PLACEHOLDER'
 const otherSessionTime = 'SYNTROFIC_OTHER_SESSION_TIME_PLACEHOLDER'
 
@@ -103,6 +119,8 @@ function renderLocalizedPages(lang, translate, manifest, output) {
   }
 
   let runtimeEmitted = false
+  const navLink = { text: 'templates', url: '/templates/all', class: 'subdued', translatedText: translate('templates') }
+  const navMarker = pugRuntime.escape((settings.nav.header_extras.length > 0 ? ',' : '') + JSON.stringify(navLink))
   const locals = {
     settings: {
       ...settings,
@@ -151,8 +169,11 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     hasNonAdminDomainCapability: () => false,
     canRedirectToAdminDomain: () => false,
     translate,
-    cloneAndTranslateText: items =>
-      (items || []).map(item => ({ ...item, translatedText: translate(item.text) })),
+    cloneAndTranslateText: items => {
+      const result = (items || []).map(item => ({ ...item, translatedText: translate(item.text) }))
+      if (items === settings.nav.header_extras) result.push(navLink)
+      return result
+    },
     buildCssPath: () => asset('main-style.css'),
     buildJsPath: asset,
     buildBaseAssetPath: () => '/',
@@ -181,9 +202,9 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       editableFilenames: settings.editableFilenames,
       validRootDocExtensions: settings.validRootDocExtensions,
       fileIgnorePattern: settings.fileIgnorePattern,
-      templateLinks: settings.templateLinks,
+      templateLinks: templateCategories,
       wikiEnabled: Boolean(settings.proxyLearn),
-      templatesEnabled: Boolean(settings.templates?.user_id),
+      templatesEnabled: templateEnabled,
       enablePandocConversions: pandocEnabled,
       syntroficPythonRunner: pythonEnabled,
     },
@@ -200,6 +221,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     const glob = pugRuntime.escape(JSON.stringify(settings.fileIgnorePattern))
     page = page.replaceAll(glob, glob.replaceAll('{{', '\\u007b\\u007b'))
     const common = {
+      [navMarker]: '{{ if .TemplateCategories }}' + navMarker + '{{ end }}',
       [csrf]: '{{ .CSRFToken }}',
       [user]: '{{ json .User }}',
       [email]: '{{ .User.Email }}',
@@ -207,12 +229,14 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       [pugRuntime.escape(JSON.stringify(sessionEmail))]: '{{ json .User.Email }}',
       [nonce]: '{{ .ScriptNonce }}',
       [preferenceTheme]: '{{ .Preferences.InitialTheme }}',
+      [pugRuntime.escape(JSON.stringify(templateCategories))]: '{{ if .TemplateCategories }}{{ json .TemplateCategories }}{{ else }}[]{{ end }}',
+      [pugRuntime.escape(JSON.stringify(templateEnabled))]: '{{ if .TemplateCategories }}true{{ else }}false{{ end }}',
       [pugRuntime.escape(JSON.stringify(pandocEnabled))]: '{{ if .PandocConversions }}true{{ else }}false{{ end }}',
       [pugRuntime.escape(JSON.stringify(pythonEnabled))]: '{{ if .PythonEnabled }}true{{ else }}false{{ end }}',
     }
     for (const [marker, expression] of Object.entries({ ...common, ...replacements })) {
       if (!page.includes(marker)) {
-        if (optionalCommonMarkers && Object.hasOwn(common, marker)) continue
+        if (marker === navMarker || (optionalCommonMarkers && Object.hasOwn(common, marker))) continue
         throw new Error('Upstream page no longer renders expected data: ' + source + ' ' + marker)
       }
       page = page.replaceAll(marker, expression)
@@ -266,6 +290,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     learnedWords,
     projectTags: [],
     showSymbolPalette: true,
+    showTemplatesServerPro: templateManager,
     symbolPaletteAvailable: true,
     compileSettings: { toJSON: () => compileSettings },
     defaultLatexCompiler: settings.defaultLatexCompiler,
@@ -283,6 +308,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
   }
   const editorReplacements = {
     [projectId]: '{{ .Project.ID }}',
+    [`content="${templateManager}"`]: '{{ if .TemplateManager }}content=""{{ end }}',
     [projectName]: '{{ .Project.Name }}',
     [preferenceSettings]: '{{ json .UserSettings }}',
     [learnedWords]: '{{ json .LearnedWords }}',
@@ -341,6 +367,52 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     capabilities: [],
   }, {}, true)
 
+  const templateSource = 'modules/template-gallery/app/views/'
+  const galleryLocals = {
+    title: templateTitle,
+    category: templateCategory,
+    currentUrl: '/templates/all',
+    projectDashboardReact: false,
+  }
+  const galleryMarkers = {
+    [templateTitle]: '{{ if .Category }}' + pugRuntime.escape(translate('latex_templates')) + ' — {{ .Title }}{{ else }}' +
+      pugRuntime.escape(translate('templates_page_title')) + '{{ end }}',
+    [`content="${templateCategory}"`]: '{{ if .Category }}content="{{ .Category }}"{{ end }}',
+  }
+  const templateGallery = render(templateSource + 'template-gallery.pug', galleryLocals, galleryMarkers, true)
+  const guestTemplateGallery = render(templateSource + 'template-gallery.pug',
+    { ...galleryLocals, ...guestLocals, user: null }, galleryMarkers, true)
+  const detailsLocals = {
+    title: templateTitle,
+    template: templateDetail,
+    languages: settings.languages,
+    hasAdminAccess: () => templateManager,
+    currentUrl: '/templates/all',
+    projectDashboardReact: false,
+  }
+  const detailsMarkers = {
+    [templateTitle]: pugRuntime.escape(translate('template')) + ': {{ .Template.Name }}',
+    [templateDetail]: '{{ json .Template }}',
+    [`content="${templateManager}"`]: '{{ if .TemplateManager }}content=""{{ end }}',
+    [`&quot;canDisplayAdminMenu&quot;:&quot;${templateManager}&quot;`]: '&quot;canDisplayAdminMenu&quot;:false',
+  }
+  const templateDetailPage = render(templateSource + 'template.pug', detailsLocals, detailsMarkers, true)
+  const guestTemplateDetailPage = render(templateSource + 'template.pug',
+    { ...detailsLocals, ...guestLocals, user: null }, detailsMarkers, true)
+  const templateOpen = render(templateSource + 'new_from_template.pug', {
+    ...templateFormValues,
+    title: 'Opening template',
+    projectDashboardReact: false,
+  }, {
+    [templateFormValues.templateId]: '{{ .Template.ID }}',
+    [templateFormValues.templateVersionId]: '{{ .Template.Version }}',
+    [templateFormValues.name]: '{{ .Template.Name }}',
+    [templateFormValues.compiler]: '{{ .Template.Compiler }}',
+    [templateFormValues.imageName]: '{{ .Template.ImageName }}',
+    [templateFormValues.mainFile]: '{{ .Template.MainFile }}',
+    [templateFormValues.language]: '{{ .Template.Language }}',
+  }, true)
+
   const sessionLocals = {
     title: 'your_sessions',
     currentUrl: '/user/sessions',
@@ -373,6 +445,11 @@ function renderLocalizedPages(lang, translate, manifest, output) {
   writeFileSync(path.join(output, 'settings.gohtml'), accountSettings)
   writeFileSync(path.join(output, 'sessions.gohtml'), sessions)
   writeFileSync(path.join(output, 'sessions-empty.gohtml'), noOtherSessions)
+  writeFileSync(path.join(output, 'template-gallery.gohtml'), templateGallery)
+  writeFileSync(path.join(output, 'template-gallery-guest.gohtml'), guestTemplateGallery)
+  writeFileSync(path.join(output, 'template-details.gohtml'), templateDetailPage)
+  writeFileSync(path.join(output, 'template-details-guest.gohtml'), guestTemplateDetailPage)
+  writeFileSync(path.join(output, 'template-open.gohtml'), templateOpen)
 }
 
 main().catch(error => {

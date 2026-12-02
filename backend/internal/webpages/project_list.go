@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 )
 
 type User struct {
@@ -35,6 +36,7 @@ type Service struct {
 	pandocConversions bool
 	pythonEnabled     bool
 	preferences       preferenceLoader
+	templateGallery   *templates.Service
 }
 
 func (s *Service) SetPandocConversions(enabled bool) {
@@ -131,12 +133,14 @@ func (s *Service) assetHandler() http.Handler {
 }
 
 type pageData struct {
-	User              User
-	CSRFToken         string
-	ScriptNonce       string
-	PandocConversions bool
-	PythonEnabled     bool
-	Preferences       preferences.State
+	User               User
+	CSRFToken          string
+	ScriptNonce        string
+	PandocConversions  bool
+	PythonEnabled      bool
+	Preferences        preferences.State
+	TemplateCategories []templates.Category
+	TemplateManager    bool
 }
 
 func (p pageData) UserSettings() any {
@@ -186,10 +190,12 @@ func (s *Service) sessionPage(w http.ResponseWriter, r *http.Request) (pageData,
 	var nonceBytes [24]byte
 	rand.Read(nonceBytes[:])
 	nonce := base64.StdEncoding.EncodeToString(nonceBytes[:])
-	return pageData{
+	page := pageData{
 		User: user, CSRFToken: csrf, ScriptNonce: nonce, PandocConversions: s.pandocConversions,
 		Preferences: state, PythonEnabled: s.pythonEnabled,
-	}, true
+	}
+	s.addTemplateGallery(&page)
+	return page, true
 }
 
 func renderPage(w http.ResponseWriter, tmpl *template.Template, page pageData, data any, editor bool) {

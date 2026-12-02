@@ -7,7 +7,11 @@ export default function LoggedOutItems({
 }: {
   showSignUpLink: boolean
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  let signInLabel = t('log_in')
+  if (!showSignUpLink) {
+    signInLabel = i18n.language?.startsWith('zh') ? '登录或注册' : 'Sign in or Sign up'
+  }
   const sendMB = useSendProjectListMB()
 
   return (
@@ -30,7 +34,7 @@ export default function LoggedOutItems({
           sendMB('menu-click', { item: 'login', location: 'top-menu' })
         }}
       >
-        {t('log_in')}
+        {signInLabel}
       </NavLinkItem>
     </>
   )
