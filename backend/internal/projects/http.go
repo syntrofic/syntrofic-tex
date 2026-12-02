@@ -1,0 +1,341 @@
+package projects
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"strings"
+)
+
+const maxJSONBody = 64 << 10
+
+type endpoint func(http.ResponseWriter, *http.Request, string) error
+
+func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (string, bool)) {
+	handle := func(pattern string, handler endpoint) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			id, ok := userID(r)
+			w.Header().Set("Cache-Control", "private, no-store")
+			if !ok || invalidOwner(id) != nil {
+				http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+				return
+			}
+			if err := handler(w, r, id); err != nil {
+				writeError(w, r, err)
+			}
+		})
+	}
+	handle("POST /api/project", s.listProjects)
+	handle("GET /user/projects", s.listActiveProjects)
+	handle("POST /project/new", s.createProject)
+	handle("POST /project/{projectID}/rename", s.renameProjectHTTP)
+	handle("POST /project/{projectID}/settings", s.settingsHTTP)
+	for _, state := range []string{"archive", "trash"} {
+		for _, method := range []string{http.MethodPost, http.MethodDelete} {
+			handle(method+" /project/{projectID}/"+state, func(w http.ResponseWriter, r *http.Request, userID string) error {
+				if err := s.setMemberState(r.Context(), userID, r.PathValue("projectID"), state, method == http.MethodPost); err != nil {
+					return err
+				}
+				w.WriteHeader(http.StatusOK)
+				return nil
+			})
+		}
+	}
+	handle("GET /project/{projectID}/entities", s.getEntities)
+	handle("GET /project/{projectID}/metadata", s.getMetadata)
+	handle("POST /project/{projectID}/doc", s.createEntity("doc"))
+	handle("POST /project/{projectID}/folder", s.createEntity("folder"))
+	handle("POST /project/{projectID}/{kind}/{entityID}/rename", s.renameEntityHTTP)
+	handle("POST /project/{projectID}/{kind}/{entityID}/move", s.moveEntityHTTP)
+	for _, kind := range []string{"doc", "file", "folder"} {
+		handle("DELETE /project/{projectID}/"+kind+"/{entityID}", s.deleteEntityHTTP(kind))
+	}
+	for _, prefix := range []string{"/project", "/Project"} {
+		handle("GET "+prefix+"/{projectID}/doc/{entityID}/download", s.downloadDocument)
+		handle("GET "+prefix+"/{projectID}/file/{entityID}", s.downloadFile)
+		handle("GET "+prefix+"/{projectID}/download/zip", s.downloadZIP)
+	}
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, out any) error {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody))
+	d.DisallowUnknownFields()
+	if err := d.Decode(out); err != nil {
+		return ErrInvalid
+	}
+	if err := d.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, value any) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	return json.NewEncoder(w).Encode(value)
+}
+
+func writeError(w http.ResponseWriter, r *http.Request, err error) {
+	status := http.StatusInternalServerError
+	message := http.StatusText(status)
+	switch {
+	case errors.Is(err, ErrInvalid):
+		status, message = http.StatusBadRequest, http.StatusText(http.StatusBadRequest)
+	case errors.Is(err, ErrLimit):
+		status, message = http.StatusBadRequest, ErrLimit.Error()
+	case errors.Is(err, ErrConflict):
+		status, message = http.StatusBadRequest, ErrConflict.Error()
+	case errors.Is(err, errRootFolder):
+		status, message = http.StatusUnprocessableEntity, errRootFolder.Error()
+	case errors.Is(err, ErrNotFound):
+		status, message = http.StatusNotFound, http.StatusText(http.StatusNotFound)
+	case errors.Is(err, ErrForbidden):
+		status, message = http.StatusForbidden, http.StatusText(http.StatusForbidden)
+	default:
+		slog.Error("project request failed", "pattern", r.Pattern)
+	}
+	http.Error(w, message, status)
+}
+
+func (s *Service) listProjects(w http.ResponseWriter, r *http.Request, userID string) error {
+	var input dashboardQuery
+	if err := readJSON(w, r, &input); err != nil {
+		return err
+	}
+	list, err := s.dashboard(r.Context(), userID, input)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, struct {
+		TotalSize int                `json:"totalSize"`
+		Projects  []DashboardProject `json:"projects"`
+	}{len(list), list})
+}
+
+func (s *Service) listActiveProjects(w http.ResponseWriter, r *http.Request, userID string) error {
+	list, err := s.dashboard(r.Context(), userID, dashboardQuery{})
+	if err != nil {
+		return err
+	}
+	type project struct {
+		ID          string `json:"_id"`
+		Name        string `json:"name"`
+		AccessLevel string `json:"accessLevel"`
+	}
+	result := []project{}
+	for _, p := range list {
+		if !p.Archived && !p.Trashed {
+			result = append(result, project{p.ID, p.Name, p.AccessLevel})
+		}
+	}
+	return writeJSON(w, struct {
+		Projects []project `json:"projects"`
+	}{result})
+}
+
+func (s *Service) createProject(w http.ResponseWriter, r *http.Request, userID string) error {
+	var input struct {
+		Name     string `json:"projectName"`
+		Template string `json:"template"`
+	}
+	if err := readJSON(w, r, &input); err != nil {
+		return err
+	}
+	p, err := s.Create(r.Context(), userID, input.Name, input.Template)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, p)
+}
+
+func (s *Service) renameProjectHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
+	var input struct {
+		Name string `json:"newProjectName"`
+	}
+	if err := readJSON(w, r, &input); err != nil {
+		return err
+	}
+	if err := s.renameProject(r.Context(), userID, r.PathValue("projectID"), input.Name); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusOK)
+	return nil
+}
+
+func (s *Service) settingsHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
+	var input settingsRequest
+	if err := readJSON(w, r, &input); err != nil {
+		return err
+	}
+	if err := s.updateSettings(r.Context(), userID, r.PathValue("projectID"), input); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Service) getEntities(w http.ResponseWriter, r *http.Request, userID string) error {
+	projectID := r.PathValue("projectID")
+	entities, err := s.entities(r.Context(), userID, projectID)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, struct {
+		ProjectID string       `json:"project_id"`
+		Entities  []EntityPath `json:"entities"`
+	}{projectID, entities})
+}
+
+func (s *Service) getMetadata(w http.ResponseWriter, r *http.Request, userID string) error {
+	projectID := r.PathValue("projectID")
+	metadata, err := s.metadata(r.Context(), userID, projectID)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, struct {
+		ProjectID   string                      `json:"projectId"`
+		ProjectMeta map[string]documentMetadata `json:"projectMeta"`
+	}{projectID, metadata})
+}
+
+func (s *Service) createEntity(kind string) endpoint {
+	return func(w http.ResponseWriter, r *http.Request, userID string) error {
+		var input struct {
+			Name     string `json:"name"`
+			ParentID string `json:"parent_folder_id"`
+		}
+		if err := readJSON(w, r, &input); err != nil {
+			return err
+		}
+		item, err := s.addEntry(r.Context(), userID, r.PathValue("projectID"), input.ParentID, kind, input.Name)
+		if err != nil {
+			return err
+		}
+		if kind == "folder" {
+			return writeJSON(w, Folder{ID: item.id, Name: item.name, Folders: []Folder{}, Docs: []Document{}, Files: []File{}})
+		}
+		return writeJSON(w, Document{ID: item.id, Name: item.name})
+	}
+}
+
+func validKind(kind string) bool {
+	return kind == "doc" || kind == "file" || kind == "folder"
+}
+
+func (s *Service) renameEntityHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
+	kind := r.PathValue("kind")
+	if !validKind(kind) {
+		return ErrNotFound
+	}
+	var input struct {
+		Name   string `json:"name"`
+		Source string `json:"source"`
+	}
+	if err := readJSON(w, r, &input); err != nil {
+		return err
+	}
+	if err := s.renameEntry(r.Context(), userID, r.PathValue("projectID"), kind, r.PathValue("entityID"), input.Name); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Service) moveEntityHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
+	kind := r.PathValue("kind")
+	if !validKind(kind) {
+		return ErrNotFound
+	}
+	var input struct {
+		FolderID string `json:"folder_id"`
+		Source   string `json:"source"`
+	}
+	if err := readJSON(w, r, &input); err != nil {
+		return err
+	}
+	if err := s.moveEntry(r.Context(), userID, r.PathValue("projectID"), kind, r.PathValue("entityID"), input.FolderID); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Service) deleteEntityHTTP(kind string) endpoint {
+	return func(w http.ResponseWriter, r *http.Request, userID string) error {
+		if err := s.deleteEntry(r.Context(), userID, r.PathValue("projectID"), kind, r.PathValue("entityID")); err != nil {
+			return err
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+}
+
+func (s *Service) downloadDocument(w http.ResponseWriter, r *http.Request, userID string) error {
+	doc, err := s.ReadDocument(r.Context(), userID, r.PathValue("projectID"), r.PathValue("entityID"))
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": doc.Name}))
+	_, err = io.WriteString(w, doc.Content)
+	return err
+}
+
+func (s *Service) downloadFile(w http.ResponseWriter, r *http.Request, userID string) error {
+	projectID, entryID := r.PathValue("projectID"), r.PathValue("entityID")
+	if !objectID.MatchString(projectID) || !objectID.MatchString(entryID) {
+		return ErrNotFound
+	}
+	var file entry
+	err := s.db.QueryRowContext(r.Context(), `
+		SELECT e.name, e.asset, e.created_at
+		  FROM syntrofic_tex.project_entries e
+		  JOIN syntrofic_tex.project_members m ON m.project_id = e.project_id AND m.user_id = $2
+		 WHERE e.project_id = $1 AND e.id = $3 AND e.kind = 'file'`, projectID, userID, entryID).
+		Scan(&file.name, &file.asset, &file.created)
+	if err != nil {
+		return notFound(err)
+	}
+	data, _, err := builtinFile(file.asset)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": file.name}))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, file.name, file.created, bytes.NewReader(data))
+	return nil
+}
+
+func (s *Service) downloadZIP(w http.ResponseWriter, r *http.Request, userID string) error {
+	snapshot, err := s.Snapshot(r.Context(), userID, r.PathValue("projectID"))
+	if err != nil {
+		return err
+	}
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	for _, file := range snapshot.Files {
+		entry, err := writer.Create(file.Path)
+		if err != nil {
+			return err
+		}
+		if _, err := entry.Write(file.Content); err != nil {
+			return err
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	name := strings.TrimSpace(snapshot.Name) + ".zip"
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	_, err = w.Write(archive.Bytes())
+	return err
+}
