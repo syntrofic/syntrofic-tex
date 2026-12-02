@@ -82,6 +82,14 @@ Zotero 和 Mendeley 各自设置客户端 ID 和密钥，主服务会在账户�
 
 使用 `SYNTROFIC_TEX_GIT_PROJECT_TEST_DATABASE_URL` 可在本机运行真实 Git 的克隆、推送、拉取和令牌撤销测试。
 
+## GitHub、GitLab 与 Gitea 项目同步
+
+为启用的服务填写 `SYNTROFIC_TEX_<PROVIDER>_SYNC_CLIENT_ID` 和 `SYNTROFIC_TEX_<PROVIDER>_SYNC_CLIENT_SECRET`，其中 `<PROVIDER>` 是 `GITHUB`、`GITLAB` 或 `GITEA`。设置 `SYNTROFIC_TEX_PUBLIC_URL`，在提供方登记 `/user/<provider>-sync/oauth2/callback` 回调。自建实例通过同一前缀的 `WEB_URL` 和可选的 `API_URL` 指定地址。
+
+`SYNTROFIC_TEX_REMOTE_GIT_KEY` 接收 32 字节密钥的无填充 Base64URL 编码，用于加密 PostgreSQL 中的授权信息。`SYNTROFIC_TEX_REMOTE_GIT_DIR` 保存各仓库的 Git 对象，也可以复用 Git Bridge 持久目录下的 `remotes`。保留数据库和对应 Git 目录，保证远端改写分支后还能比较上次同步的文件版本。
+
+编辑器通过上游的项目同步面板显示待同步提交。只有项目所有者可导出或解除项目关联，有写权限且在远端可推送的成员可同步。冲突会保留在独立远端分支，合并后可从原面板继续同步。
+
 ## 编译 worker
 
 在本地 Linux 或 Linux 虚拟机配置 Docker 与 gVisor `runsc`，提前拉取 [固定 TeX Live 镜像](../prototypes/compile-sandbox/README.md)。使用与主服务相同的 PostgreSQL 数据库，通过 `go run ./cmd/syntrofic-tex worker` 启动编译进程。默认 Docker socket 为 `/var/run/docker.sock`，可以通过 `SYNTROFIC_TEX_DOCKER_SOCKET` 指定本地 Unix socket。使用 `SYNTROFIC_TEX_COMPILE_CONCURRENCY` 调整并行任务数，默认 2。

@@ -185,3 +185,40 @@ func readFiles(store storer.EncodedObjectStorer, commit *object.Commit) ([]File,
 	})
 	return files, err
 }
+
+// ReadCommitFiles reads an immutable Git tree without checking it out.
+func ReadCommitFiles(store storer.EncodedObjectStorer, hash plumbing.Hash) ([]File, error) {
+	commit, err := object.GetCommit(store, hash)
+	if err != nil {
+		return nil, err
+	}
+	return readFiles(store, commit)
+}
+
+// WriteCommit stages a repository tree and returns its new immutable commit.
+// Existing Git modes are retained on matching paths from the first parent.
+func WriteCommit(store storer.EncodedObjectStorer, files []File, parents []plumbing.Hash, author object.Signature, message string) (plumbing.Hash, error) {
+	modes := make(map[string]filemode.FileMode)
+	if len(parents) > 0 {
+		previous, err := object.GetCommit(store, parents[0])
+		if err != nil {
+			return plumbing.ZeroHash, err
+		}
+		if err := walkTree(store, previous.TreeHash, func(path string, entry object.TreeEntry) error {
+			modes[path] = entry.Mode
+			return nil
+		}); err != nil {
+			return plumbing.ZeroHash, err
+		}
+	}
+	tree, err := writeTree(store, files, modes)
+	if err != nil {
+		return plumbing.ZeroHash, err
+	}
+	commit := &object.Commit{Author: author, Committer: author, Message: strings.TrimRight(message, "\n") + "\n", ParentHashes: parents, TreeHash: tree}
+	encoded := store.NewEncodedObject()
+	if err := commit.Encode(encoded); err != nil {
+		return plumbing.ZeroHash, err
+	}
+	return store.SetEncodedObject(encoded)
+}

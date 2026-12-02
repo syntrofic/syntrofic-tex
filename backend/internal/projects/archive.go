@@ -43,16 +43,16 @@ type archiveEntry struct {
 // ImportZIP creates a project from a bounded ZIP archive. The entire project tree
 // and its database attachments become visible in one transaction.
 func (s *Service) ImportZIP(ctx context.Context, userID, filename string, archive io.ReaderAt, size int64) (string, error) {
-	return s.importZip(ctx, userID, filename, archive, size, "")
+	return s.importZip(ctx, userID, filename, archive, size, "", nil)
 }
 
 // ImportConvertedDocument stores a Pandoc-created project, including its
 // LuaLaTeX setting, in the same transaction as the converted files.
 func (s *Service) ImportConvertedDocument(ctx context.Context, userID, archiveName string, archive io.ReaderAt, size int64) (string, error) {
-	return s.importZip(ctx, userID, archiveName, archive, size, "lualatex")
+	return s.importZip(ctx, userID, archiveName, archive, size, "lualatex", nil)
 }
 
-func (s *Service) importZip(ctx context.Context, userID, filename string, archive io.ReaderAt, size int64, compiler string) (string, error) {
+func (s *Service) importZip(ctx context.Context, userID, filename string, archive io.ReaderAt, size int64, compiler string, link func(*sql.Tx, string, int64) error) (string, error) {
 	if err := invalidOwner(userID); err != nil {
 		return "", err
 	}
@@ -150,8 +150,10 @@ func (s *Service) importZip(ctx context.Context, userID, filename string, archiv
 	if main.id == "" {
 		main = fallback
 	}
-	if title, err := projectName(main.title); err == nil {
-		name = title
+	if link == nil {
+		if title, err := projectName(main.title); err == nil {
+			name = title
+		}
 	}
 	name, err = uniqueImportName(ctx, tx, userID, projectID, name)
 	if err != nil {
@@ -162,6 +164,11 @@ func (s *Service) importZip(ctx context.Context, userID, filename string, archiv
 		WHERE id = $1`, projectID, name, stringPointer(main.id), compiler)
 	if err != nil {
 		return "", err
+	}
+	if link != nil {
+		if err := link(tx, projectID, 1); err != nil {
+			return "", err
+		}
 	}
 	commitStarted = true
 	if err := tx.Commit(); err != nil {
