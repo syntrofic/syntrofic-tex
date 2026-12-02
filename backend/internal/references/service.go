@@ -45,10 +45,11 @@ type Config struct {
 }
 
 type Service struct {
-	db        *sql.DB
-	projects  *projects.Service
-	cipher    cipher.AEAD
-	providers map[string]provider
+	db          *sql.DB
+	projects    *projects.Service
+	cipher      cipher.AEAD
+	providers   map[string]provider
+	fileSources fileSources
 }
 
 type provider interface {

@@ -92,6 +92,8 @@ Zotero 和 Mendeley 各自设置客户端 ID 和密钥，主服务会在账户�
 
 编辑器可导入个人库或群组库到项目中的 BibTeX 文件。库连接归属于账号，链接文件的导入者才可手动刷新。测试通过本地 HTTP 模拟服务执行授权、分页和刷新。
 
+用 `SYNTROFIC_TEX_LINKED_FILE_TYPES=url,project_file,project_output_file` 可选择启用原版的额外链接来源。导入或刷新需要目标项目的编辑权限。项目来源还需要源项目的读取权限。构建产物刷新会重新编译源项目。公开 URL 及其重定向只连接已验证的公网地址。
+
 ## Git Bridge
 
 设置 `SYNTROFIC_TEX_ENABLE_GIT_BRIDGE=true` 启用原版账户设置里的 Git 令牌和编辑器里的克隆入口。给 `SYNTROFIC_TEX_GIT_BRIDGE_DIR` 配置 Go 主服务可读写的持久目录。备份时同时保存此目录与 PostgreSQL，后者记录 Git 对象对应的分支头及项目版本。
@@ -123,6 +125,8 @@ Zotero 和 Mendeley 各自设置客户端 ID 和密钥，主服务会在账户�
 ## 编译 worker
 
 在本地 Linux 或 Linux 虚拟机配置 Docker 与 gVisor `runsc`，提前拉取 [固定 TeX Live 镜像](../prototypes/compile-sandbox/README.md)。使用与主服务相同的 PostgreSQL 数据库，通过 `go run ./cmd/syntrofic-tex worker` 启动编译进程。默认 Docker socket 为 `/var/run/docker.sock`，可以通过 `SYNTROFIC_TEX_DOCKER_SOCKET` 指定本地 Unix socket。使用 `SYNTROFIC_TEX_COMPILE_CONCURRENCY` 调整并行任务数，默认 2。
+
+`SYNTROFIC_TEX_COMPILE_TIMEOUT_SECONDS` 设置 TeX 执行时限，默认与自托管上游相同，为 180 秒。主服务和 worker 使用相同配置，队列保存任务提交时的值，浏览器与 MCP 等待状态时另留出沙箱准备和收尾时间。
 
 同一 worker 提供 SyncTeX 双向定位和 TeXcount。SyncTeX 使用已授权构建的映射，TeXcount 读取已保存的源码，可在首次编译前执行。自动编译可复用同一快照和编译参数的 PDF。同一用户在项目内修改 TeX 正文时，编译可继续使用上次成功构建的目录、交叉引用和参考文献辅助文件。更换主文档、编译选项或非 TeX 输入会重新生成辅助文件。编辑器的从头重新编译操作清空此项目的个人缓存，之前的构建产物可以继续读取。
 

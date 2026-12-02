@@ -19,11 +19,20 @@ var (
 // LinkedReference is the source metadata exposed by the original file tree.
 // Account credentials are stored separately and never travel with the project.
 type LinkedReference struct {
-	Provider   string    `json:"provider"`
-	GroupID    string    `json:"group_id,omitempty"`
-	Format     string    `json:"format,omitempty"`
-	ImporterID string    `json:"importer_id"`
-	ImportedAt time.Time `json:"importedAt"`
+	Provider      string    `json:"provider"`
+	GroupID       string    `json:"group_id,omitempty"`
+	Format        string    `json:"format,omitempty"`
+	URL           string    `json:"url,omitempty"`
+	SourceProject string    `json:"source_project_id,omitempty"`
+	SourceEntity  string    `json:"source_entity_path,omitempty"`
+	SourceOutput  string    `json:"source_output_file_path,omitempty"`
+	BuildID       string    `json:"build_id,omitempty"`
+	ImporterID    string    `json:"importer_id,omitempty"`
+	ImportedAt    time.Time `json:"importedAt"`
+}
+
+func (ref LinkedReference) AccountLinked() bool {
+	return ref.Provider == "mendeley" || ref.Provider == "zotero"
 }
 
 func (s *Service) CheckLinkedFileAccess(ctx context.Context, userID, projectID string) error {
@@ -38,7 +47,7 @@ func (s *Service) LinkedReference(ctx context.Context, userID, projectID, fileID
 	if err != nil {
 		return LinkedReference{}, err
 	}
-	if ref.linked.ImporterID != userID {
+	if ref.linked.AccountLinked() && ref.linked.ImporterID != userID {
 		return LinkedReference{}, ErrReferenceImporter
 	}
 	return *ref.linked, nil
@@ -68,16 +77,22 @@ func readLinkedReference(ctx context.Context, query interface {
 	return ref, nil
 }
 
-// SaveLinkedReference publishes the generated bibliography atomically with
-// its source and advances the normal project revision and editor tree.
+// SaveLinkedReference stores the file and its source in the same project revision.
 func (s *Service) SaveLinkedReference(ctx context.Context, userID, projectID, parentID, name, refreshing string, source LinkedReference, contents []byte) (File, error) {
 	if len(contents) > maxAttachmentBytes {
 		return File{}, ErrUploadTooLarge
 	}
-	if !utf8.Valid(contents) || (source.Provider != "zotero" && source.Provider != "mendeley") {
+	switch source.Provider {
+	case "zotero", "mendeley", "url", "project_file", "project_output_file":
+	default:
 		return File{}, ErrInvalid
 	}
-	if refreshing == "" && (!validUploadName(name) || !strings.EqualFold(path.Ext(name), ".bib")) {
+	if source.AccountLinked() {
+		if !utf8.Valid(contents) || refreshing == "" && !strings.EqualFold(path.Ext(name), ".bib") {
+			return File{}, ErrInvalid
+		}
+	}
+	if refreshing == "" && !validUploadName(name) {
 		return File{}, ErrInvalid
 	}
 	if contents == nil {
@@ -87,6 +102,8 @@ func (s *Service) SaveLinkedReference(ctx context.Context, userID, projectID, pa
 	defer unlock()
 
 	var previous entry
+	var stagedImage string
+	var commitAttempted bool
 	linked := File{ID: id(), Hash: GitBlobHash(contents)}
 	err := s.modify(ctx, userID, projectID, editorRole, func(tx *sql.Tx) error {
 		if refreshing != "" {
@@ -94,11 +111,18 @@ func (s *Service) SaveLinkedReference(ctx context.Context, userID, projectID, pa
 			if err != nil {
 				return err
 			}
-			if current.linked.ImporterID != userID {
+			if current.linked.AccountLinked() && current.linked.ImporterID != userID {
 				return ErrReferenceImporter
 			}
+			if current.linked.Provider != source.Provider {
+				return ErrConflict
+			}
+			build := source.BuildID
 			previous, parentID, name = current, current.parentID, current.name
 			source = *current.linked
+			if build != "" && source.Provider == "project_output_file" {
+				source.BuildID = build
+			}
 		} else {
 			parent, err := folderID(ctx, tx, projectID, parentID)
 			if err != nil {
@@ -121,7 +145,10 @@ func (s *Service) SaveLinkedReference(ctx context.Context, userID, projectID, pa
 				return ErrLimit
 			}
 		}
-		source.ImporterID, source.ImportedAt = userID, time.Now().UTC()
+		source.ImportedAt = time.Now().UTC()
+		if source.AccountLinked() {
+			source.ImporterID = userID
+		}
 		encoded, err := json.Marshal(source)
 		if err != nil {
 			return err
@@ -131,7 +158,9 @@ func (s *Service) SaveLinkedReference(ctx context.Context, userID, projectID, pa
 				return err
 			}
 		}
-		if _, err := s.insertImportedAttachment(ctx, tx, projectID, linked.ID, parentID, name, "file", "text/plain; charset=utf-8", contents); err != nil {
+		kind, contentType := linkedAttachmentType(name, contents, source.AccountLinked())
+		stagedImage, err = s.insertImportedAttachment(ctx, tx, projectID, linked.ID, parentID, name, kind, contentType, contents)
+		if err != nil {
 			return err
 		}
 		var created time.Time
@@ -141,9 +170,16 @@ func (s *Service) SaveLinkedReference(ctx context.Context, userID, projectID, pa
 			return err
 		}
 		linked.Name, linked.Created, linked.LinkedFileData = name, upstreamTimestamp(created), &source
-		return touchProject(ctx, tx, projectID, userID)
+		if err := touchProject(ctx, tx, projectID, userID); err != nil {
+			return err
+		}
+		commitAttempted = true
+		return nil
 	})
 	if err != nil {
+		if stagedImage != "" && !commitAttempted {
+			s.discardStagedImages([]string{stagedImage})
+		}
 		return File{}, err
 	}
 	if previous.id != "" {
@@ -151,6 +187,55 @@ func (s *Service) SaveLinkedReference(ctx context.Context, userID, projectID, pa
 	}
 	s.publishTree(ctx, projectID, "reciveNewFile", parentID, linked, "upload", source, userID)
 	return linked, nil
+}
+
+func linkedAttachmentType(name string, contents []byte, bibliography bool) (string, string) {
+	if bibliography {
+		return "file", "text/plain; charset=utf-8"
+	}
+	kind, contentType, _ := editorUploadType(name, contents)
+	if kind == "image" {
+		return kind, contentType
+	}
+	if kind == "doc" {
+		return "file", "text/plain; charset=utf-8"
+	}
+	return "file", contentType
+}
+
+// LinkedSourceFile reads the source project under the caller's current membership.
+func (s *Service) LinkedSourceFile(ctx context.Context, userID, projectID, value string) ([]byte, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := readRecord(ctx, tx, userID, projectID); err != nil {
+		return nil, err
+	}
+	item, err := findPath(ctx, tx, projectID, strings.TrimPrefix(value, "/"))
+	if err != nil {
+		return nil, err
+	}
+	if item.kind == "doc" {
+		var body string
+		err := tx.QueryRowContext(ctx, `SELECT body FROM syntrofic_tex.project_entries WHERE project_id=$1 AND id=$2`, projectID, item.id).Scan(&body)
+		return []byte(body), err
+	}
+	if item.kind != "file" {
+		return nil, ErrInvalid
+	}
+	err = tx.QueryRowContext(ctx, `SELECT coalesce(e.asset,''),coalesce(a.git_hash,''),a.content,coalesce(a.image_object_id,'')
+		FROM syntrofic_tex.project_entries e LEFT JOIN syntrofic_tex.project_attachments a ON a.project_id=e.project_id AND a.entry_id=e.id
+		WHERE e.project_id=$1 AND e.id=$2`, projectID, item.id).
+		Scan(&item.asset, &item.hash, &item.data, &item.imageObjectID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.attachmentBytes(ctx, item)
 }
 
 func (s *Service) ReindexLinkedReferences(ctx context.Context, projectID, clientID string) {

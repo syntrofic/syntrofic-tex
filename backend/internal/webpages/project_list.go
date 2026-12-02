@@ -36,6 +36,12 @@ type ReferenceAccounts struct {
 	Mendeley bool `json:"mendeley"`
 }
 
+type LinkedFileFeatures struct {
+	URL           bool
+	ProjectFile   bool
+	ProjectOutput bool
+}
+
 type Service struct {
 	projectList       *template.Template
 	artifacts         fs.FS
@@ -53,6 +59,7 @@ type Service struct {
 	dropboxFlash      dropboxFlashLoader
 	preferences       preferenceLoader
 	referenceAccounts func(context.Context, string) (map[string]bool, error)
+	linkedFiles       LinkedFileFeatures
 	templateGallery   *templates.Service
 }
 
@@ -67,6 +74,8 @@ func (s *Service) SetPythonEnabled(enabled bool) {
 func (s *Service) SetReferenceAccounts(load func(context.Context, string) (map[string]bool, error)) {
 	s.referenceAccounts = load
 }
+
+func (s *Service) SetLinkedFileFeatures(features LinkedFileFeatures) { s.linkedFiles = features }
 
 func (s *Service) SetWorkbenchAccess(check func(context.Context, string) (bool, error)) {
 	s.workbenchAccess = check
@@ -185,6 +194,7 @@ type pageData struct {
 	Preferences        preferences.State
 	TemplateCategories []templates.Category
 	TemplateManager    bool
+	LinkedFiles        LinkedFileFeatures
 }
 
 func (p pageData) UserSettings() any {
@@ -256,6 +266,7 @@ func (s *Service) sessionPage(w http.ResponseWriter, r *http.Request) (pageData,
 		User: user, CSRFToken: csrf, ScriptNonce: nonce, PandocConversions: s.pandocConversions,
 		Preferences: state, PythonEnabled: s.pythonEnabled, GitBridgeEnabled: s.gitBridgeEnabled,
 		DropboxAppName: s.dropboxAppName, RemoteGitURLs: s.remoteGitURLs,
+		LinkedFiles: s.linkedFiles,
 	}
 	if s.isAdmin != nil {
 		page.IsAdmin = s.isAdmin(user.ID)

@@ -16,8 +16,10 @@ import (
 )
 
 type productIntegrationClients struct {
-	references *http.Client
-	dropbox    *http.Client
+	openInFetch     func(context.Context, string, int64) ([]byte, error)
+	linkedFileFetch func(context.Context, string, int64) ([]byte, error)
+	references      *http.Client
+	dropbox         *http.Client
 }
 
 func newProductWithDropboxClient(ctx context.Context, db *sql.DB, client *http.Client) (http.Handler, error) {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/remotefiles"
 )
 
 var projectID = regexp.MustCompile(`^[a-f0-9]{24}$`)
@@ -129,8 +130,14 @@ type importRequest struct {
 	ParentID string `json:"parent_folder_id"`
 	Provider string `json:"provider"`
 	Data     *struct {
-		GroupID string `json:"group_id"`
-		Format  string `json:"format"`
+		GroupID       string `json:"group_id"`
+		Format        string `json:"format"`
+		URL           string `json:"url"`
+		SourceProject string `json:"source_project_id"`
+		SourceEntity  string `json:"source_entity_path"`
+		SourceOutput  string `json:"source_output_file_path"`
+		BuildID       string `json:"build_id"`
+		CLSIServerID  string `json:"clsiServerId"`
 	} `json:"data"`
 }
 
@@ -140,7 +147,7 @@ func (s *Service) createHTTP(w http.ResponseWriter, r *http.Request, user string
 		writeLinkedError(w, projects.ErrInvalid)
 		return
 	}
-	if !s.Enabled(input.Provider) || !validSource(input.Provider, input.Data.GroupID, input.Data.Format) {
+	if !s.LinkedFileEnabled(input.Provider) && (!s.Enabled(input.Provider) || !validSource(input.Provider, input.Data.GroupID, input.Data.Format)) {
 		writeLinkedError(w, projects.ErrInvalid)
 		return
 	}
@@ -149,7 +156,17 @@ func (s *Service) createHTTP(w http.ResponseWriter, r *http.Request, user string
 		writeLinkedError(w, err)
 		return
 	}
-	source := projects.LinkedReference{Provider: input.Provider, GroupID: input.Data.GroupID, Format: input.Data.Format}
+	source := projects.LinkedReference{Provider: input.Provider}
+	switch input.Provider {
+	case LinkedURL:
+		source.URL = input.Data.URL
+	case LinkedProjectFile:
+		source.SourceProject, source.SourceEntity = input.Data.SourceProject, input.Data.SourceEntity
+	case LinkedProjectOutput:
+		source.SourceProject, source.SourceOutput, source.BuildID = input.Data.SourceProject, input.Data.SourceOutput, input.Data.BuildID
+	default:
+		source.GroupID, source.Format = input.Data.GroupID, input.Data.Format
+	}
 	file, err := s.importFile(r.Context(), user, project, input.ParentID, input.Name, "", source)
 	if err != nil {
 		writeLinkedError(w, err)
@@ -173,7 +190,7 @@ func (s *Service) refreshHTTP(w http.ResponseWriter, r *http.Request, user strin
 		writeLinkedError(w, err)
 		return
 	}
-	if !s.Enabled(source.Provider) {
+	if !s.Enabled(source.Provider) && !s.LinkedFileEnabled(source.Provider) {
 		writeLinkedError(w, projects.ErrInvalid)
 		return
 	}
@@ -226,6 +243,20 @@ func validSource(provider, group, format string) bool {
 }
 
 func (s *Service) importFile(ctx context.Context, user, project, parent, name, previous string, source projects.LinkedReference) (projects.File, error) {
+	action := "create"
+	if previous != "" {
+		action = "refresh"
+	}
+	if err := s.allowLinkedOperation(ctx, project, action); err != nil {
+		return projects.File{}, err
+	}
+	if s.LinkedFileEnabled(source.Provider) {
+		body, err := s.loadLinkedFile(ctx, user, &source, previous != "")
+		if err != nil {
+			return projects.File{}, err
+		}
+		return s.projects.SaveLinkedReference(ctx, user, project, parent, name, previous, source, body)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	credentials, err := s.account(ctx, source.Provider, user)
@@ -270,14 +301,18 @@ func writeLinkedError(w http.ResponseWriter, err error) {
 		status, message = http.StatusBadRequest, "You are not the user who originally imported this file"
 	case errors.Is(err, projects.ErrUnlinkedFile), errors.Is(err, projects.ErrConflict):
 		status, message = http.StatusConflict, "This file cannot be replaced"
-	case errors.Is(err, projects.ErrInvalid):
+	case errors.Is(err, projects.ErrInvalid), errors.Is(err, remotefiles.ErrAddress):
 		status, message = http.StatusBadRequest, "The submitted data is not valid"
 	case errors.Is(err, projects.ErrLimit):
 		status, message = http.StatusBadRequest, "Too many files"
-	case errors.Is(err, errTooLarge), errors.Is(err, projects.ErrUploadTooLarge):
+	case errors.Is(err, errTooLarge), errors.Is(err, projects.ErrUploadTooLarge), errors.Is(err, remotefiles.ErrTooLarge):
 		status, message = http.StatusUnprocessableEntity, "File too large"
-	case errors.Is(err, errRemote):
+	case errors.Is(err, errRemote), errors.Is(err, remotefiles.ErrUnavailable):
 		status, message = http.StatusBadGateway, "The remote service produced an error"
+	case errors.Is(err, errLinkRate):
+		status, message = http.StatusTooManyRequests, "Too many linked file requests"
+	case errors.Is(err, errLinkCompile):
+		status, message = http.StatusUnprocessableEntity, errLinkCompile.Error()
 	}
 	responseJSON(w, status, map[string]string{"message": message})
 }

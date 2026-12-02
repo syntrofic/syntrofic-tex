@@ -61,6 +61,10 @@ const otherSessionTime = 'SYNTROFIC_OTHER_SESSION_TIME_PLACEHOLDER'
 const adminResult = 'SYNTROFIC_ADMIN_RESULT_PLACEHOLDER'
 const adminOptions = 'SYNTROFIC_ADMIN_OPTIONS_PLACEHOLDER'
 const adminDetail = 'SYNTROFIC_ADMIN_DETAIL_PLACEHOLDER'
+const openInOrigin = 'https://syntrofic-open-in-origin.invalid'
+const openInArchive = 'SYNTROFIC_OPEN_IN_ARCHIVE_PLACEHOLDER'
+const openInMessage = 'SYNTROFIC_OPEN_IN_MESSAGE_PLACEHOLDER'
+const openInConfirmation = 'SYNTROFIC_OPEN_IN_CONFIRMATION_PLACEHOLDER'
 
 
 function editorThemes(controller, name) {
@@ -228,6 +232,9 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       templatesEnabled: templateEnabled,
       enablePandocConversions: pandocEnabled,
       syntroficPythonRunner: pythonEnabled,
+      hasLinkUrlFeature: 'SYNTROFIC_LINK_URL',
+      hasLinkedProjectFileFeature: 'SYNTROFIC_LINK_PROJECT_FILE',
+      hasLinkedProjectOutputFileFeature: 'SYNTROFIC_LINK_PROJECT_OUTPUT',
     },
   }
 
@@ -262,6 +269,9 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       [pugRuntime.escape(JSON.stringify(pandocEnabled))]: '{{ if .PandocConversions }}true{{ else }}false{{ end }}',
       [pugRuntime.escape(JSON.stringify(aiAvailable))]: '{{ if .AIAvailable }}true{{ else }}false{{ end }}',
       [pugRuntime.escape(JSON.stringify(pythonEnabled))]: '{{ if .PythonEnabled }}true{{ else }}false{{ end }}',
+      [pugRuntime.escape(JSON.stringify('SYNTROFIC_LINK_URL'))]: '{{ if .LinkedFiles.URL }}true{{ else }}false{{ end }}',
+      [pugRuntime.escape(JSON.stringify('SYNTROFIC_LINK_PROJECT_FILE'))]: '{{ if .LinkedFiles.ProjectFile }}true{{ else }}false{{ end }}',
+      [pugRuntime.escape(JSON.stringify('SYNTROFIC_LINK_PROJECT_OUTPUT'))]: '{{ if .LinkedFiles.ProjectOutput }}true{{ else }}false{{ end }}',
     }
     for (const [marker, expression] of Object.entries({ ...common, ...replacements })) {
       if (!page.includes(marker)) {
@@ -481,6 +491,32 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     [otherSessionRow]: '{{ range .OtherSessions }}<tr><td>—</td><td>{{ . }} UTC</td></tr>{{ end }}',
   }, true)
 
+  const openInSource = 'modules/open-in-overleaf/app/views/'
+  const openInDevLocals = {
+    title: 'Overleaf API', currentUrl: '/devs', projectDashboardReact: false,
+    olBaseUrl: openInOrigin, olDemoZipB64: openInArchive,
+  }
+  const openInErrorLocals = {
+    title: 'Open in Overleaf', currentUrl: '/docs', projectDashboardReact: false, message: openInMessage,
+  }
+  const openInDevReplacements = {
+    [openInOrigin]: '{{ .BaseURL }}', [openInArchive]: '{{ .DemoZIP }}',
+  }
+  const openInErrorReplacements = { [openInMessage]: '{{ .Message }}' }
+  const openInPages = {
+    'open-in-devs': render(openInSource + 'devs.pug', openInDevLocals, openInDevReplacements, true),
+    'open-in-devs-guest': render(openInSource + 'devs.pug', {
+      ...openInDevLocals, ...guestLocals,
+    }, openInDevReplacements, true),
+    'open-in-error': render(openInSource + 'error.pug', openInErrorLocals, openInErrorReplacements, true),
+    'open-in-error-guest': render(openInSource + 'error.pug', {
+      ...openInErrorLocals, ...guestLocals,
+    }, openInErrorReplacements, true),
+    'open-in-confirm': render(openInSource + 'error.pug', {
+      ...openInErrorLocals, confirmationToken: openInConfirmation,
+    }, { ...openInErrorReplacements, [openInConfirmation]: '{{ .Confirmation }}' }, true),
+  }
+
   const adminSource = 'modules/admin-tools/app/views/'
   const adminLocals = {
     title: 'user_management',
@@ -491,7 +527,15 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     adminUsersOptions: adminOptions,
   }
   const adminMarkers = { [adminOptions]: '{{ json .AdminOptions }}' }
+  const systemMessage = 'SYNTROFIC_ADMIN_MESSAGE_PLACEHOLDER'
+  const messageMarkup = '<ul class="system-messages"><li class="system-message row-spaced">' + systemMessage + '</li></ul>'
   const admins = {
+    'admin-site': render('app/views/admin/index.pug', {
+      ...adminLocals, title: 'System Admin', currentUrl: '/admin',
+      systemMessages: [{ content: systemMessage }], openSockets: {},
+    }, {
+      [messageMarkup]: '{{ range .AdminDetail }}' + messageMarkup.replace(systemMessage, '{{ .Content }}') + '{{ end }}',
+    }, true),
     'admin-users': render(adminSource + 'admin-users.pug', {
       ...adminLocals, initialResult: adminResult,
     }, { ...adminMarkers, [adminResult]: '{{ json .AdminResult }}' }, true),
@@ -505,6 +549,10 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       ...adminLocals, currentUrl: '/admin/project', adminProject: adminDetail,
     }, { [adminDetail]: '{{ json .AdminDetail }}' }, true),
   }
+
+  const closedLocals = { title: 'maintenance', projectDashboardReact: false }
+  const closedPage = render('app/views/general/closed.pug', closedLocals, {}, true)
+  const closedGuestPage = render('app/views/general/closed.pug', { ...closedLocals, ...guestLocals, user: null }, {}, true)
 
   mkdirSync(output, { recursive: true })
   writeFileSync(path.join(output, 'project-list.gohtml'), projectList)
@@ -523,9 +571,14 @@ function renderLocalizedPages(lang, translate, manifest, output) {
   writeFileSync(path.join(output, 'template-details.gohtml'), templateDetailPage)
   writeFileSync(path.join(output, 'template-details-guest.gohtml'), guestTemplateDetailPage)
   writeFileSync(path.join(output, 'template-open.gohtml'), templateOpen)
+  for (const [name, contents] of Object.entries(openInPages)) {
+    writeFileSync(path.join(output, name + '.gohtml'), contents)
+  }
   for (const [name, contents] of Object.entries(admins)) {
     writeFileSync(path.join(output, name + '.gohtml'), contents)
   }
+  writeFileSync(path.join(output, 'closed.gohtml'), closedPage)
+  writeFileSync(path.join(output, 'closed-guest.gohtml'), closedGuestPage)
 }
 
 main().catch(error => {

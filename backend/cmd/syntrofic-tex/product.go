@@ -18,12 +18,15 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/openin"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projectmcp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/realtime"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/references"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/remotefiles"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/remotesync"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/webpages"
 )
@@ -60,6 +63,8 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 
 	router := http.NewServeMux()
 	identity.Register(router)
+	siteOperations := siteops.New(db)
+	siteOperations.RegisterStatus(router)
 	userPreferences := preferences.New(db)
 	userPreferences.Register(router)
 	userID := func(r *http.Request) (string, bool) { return auth.UserID(r.Context()) }
@@ -84,6 +89,17 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	}
 	projectService.ConfigureGuestSharing(identity.SecureCookies(), os.Getenv("SYNTROFIC_TEX_ALLOW_ANONYMOUS_READ_AND_WRITE_SHARING") == "true")
 	projectService.Register(router, userID)
+	fetchPrefill := clients.openInFetch
+	if fetchPrefill == nil {
+		fetchPrefill = remotefiles.Fetch
+	}
+	prefill, err := openin.New(db, projectService, openin.Config{
+		PublicURL: os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"), Fetch: fetchPrefill,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("configure Open in Overleaf: %w", err)
+	}
+	prefill.Register(router)
 	gitBridgeEnabled := os.Getenv("SYNTROFIC_TEX_ENABLE_GIT_BRIDGE") == "true"
 	gitTokens := gitaccess.New(db, gitBridgeEnabled)
 	gitTokens.Register(router)
@@ -176,6 +192,9 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		return nil, fmt.Errorf("configure compile service: %w", err)
 	}
 	compilations.Register(router)
+	if err := referenceService.ConfigureLinkedFiles(os.Getenv("SYNTROFIC_TEX_LINKED_FILE_TYPES"), compilations, clients.linkedFileFetch); err != nil {
+		return nil, fmt.Errorf("configure linked files: %w", err)
+	}
 	if pandocConversionsEnabled() {
 		compilations.RegisterDocumentConversions(router)
 	}
@@ -194,7 +213,7 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		gallery.Register(router)
 	}
 
-	admins, err := newAdmin(db, projectService, ai, gallery, projectHistory)
+	admins, err := newAdmin(db, projectService, ai, gallery, projectHistory, siteOperations, liveEditor.SignalEditorMaintenance)
 	if err != nil {
 		return nil, fmt.Errorf("configure site administration: %w", err)
 	}
@@ -202,6 +221,7 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		admins.Register(router)
 	}
 	csrf := func(r *http.Request) string { return auth.CSRFToken(r.Context()) }
+	var maintenancePage http.Handler
 	if frontendDir != "" {
 		pages, err := webpages.New(frontendDir, func(r *http.Request) (webpages.User, bool) {
 			u, ok := auth.CurrentUser(r.Context())
@@ -216,6 +236,11 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		pages.SetPythonEnabled(pythonRunsEnabled())
 		pages.SetGitBridgeEnabled(gitBridgeEnabled)
 		pages.SetReferenceAccounts(referenceService.Linked)
+		pages.SetLinkedFileFeatures(webpages.LinkedFileFeatures{
+			URL:           referenceService.LinkedFileEnabled(references.LinkedURL),
+			ProjectFile:   referenceService.LinkedFileEnabled(references.LinkedProjectFile),
+			ProjectOutput: referenceService.LinkedFileEnabled(references.LinkedProjectOutput),
+		})
 		pages.SetProjectTags(projectService.ListTags)
 		if admins != nil {
 			if err := registerAdminPages(router, pages, admins); err != nil {
@@ -232,6 +257,13 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		}
 		if err := pages.RegisterAccountSessions(router, identity); err != nil {
 			return nil, fmt.Errorf("configure upstream account sessions: %w", err)
+		}
+		if err := pages.RegisterOpenInOverleaf(router, prefill); err != nil {
+			return nil, fmt.Errorf("configure original project import pages: %w", err)
+		}
+		maintenancePage, err = pages.MaintenancePage()
+		if err != nil {
+			return nil, fmt.Errorf("configure the maintenance page: %w", err)
 		}
 		pages.Register(router)
 		if err := pages.RegisterEditor(router, projectService.OpenProject, identity.RecordEditorActivity); err != nil {
@@ -253,7 +285,16 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	if dropbox != nil {
 		go dropbox.Run(ctx)
 	}
-	browser := identity.Middleware(projectService.GuestMiddleware(httpapp.ProtectSessionWrites(csrf, router)))
+	go prefill.Run(ctx)
+	liveEditor.ConfigureMaintenance(siteOperations)
+	browserCSRF := func(r *http.Request) string {
+		if r.Method == http.MethodPost && r.URL.Path == "/docs" {
+			return "" // The external form stages requests. The resume form checks CSRF itself.
+		}
+		return csrf(r)
+	}
+	webRoutes := siteOperations.Guard(httpapp.ProtectSessionWrites(browserCSRF, router), identity.CallbackPath(), maintenancePage)
+	browser := identity.Middleware(projectService.GuestMiddleware(webRoutes))
 	if !gitBridgeEnabled {
 		return browser, nil
 	}
