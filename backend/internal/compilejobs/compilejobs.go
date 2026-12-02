@@ -58,10 +58,15 @@ type Service struct {
 	projects    *projects.Service
 	queue       *river.Client[*sql.Tx]
 	conversions bool
+	python      bool
 }
 
 func (s *Service) EnableDocumentConversions() {
 	s.conversions = true
+}
+
+func (s *Service) EnablePython() {
+	s.python = true
 }
 
 func New(db *sql.DB, projectService *projects.Service) (*Service, error) {
@@ -143,6 +148,22 @@ func (s *Service) RunWorker(ctx context.Context, executor Executor, concurrency 
 				return conversionCleanupArgs{}, &river.InsertOpts{Queue: conversionQueue}
 			},
 			&river.PeriodicJobOpts{ID: "expire_document_conversions", RunOnStart: true},
+		))
+	}
+	if s.python {
+		python, ok := executor.(pythonExecutor)
+		if !ok {
+			return errors.New("compile worker has no Python executor")
+		}
+		river.AddWorker(workers, &pythonWorker{service: s, executor: python})
+		river.AddWorker(workers, &pythonCleanupWorker{db: s.db})
+		queues[pythonQueue] = river.QueueConfig{MaxWorkers: min(concurrency, 2)}
+		periodic = append(periodic, river.NewPeriodicJob(
+			river.PeriodicInterval(time.Minute),
+			func() (river.JobArgs, *river.InsertOpts) {
+				return pythonCleanupArgs{}, &river.InsertOpts{Queue: pythonQueue}
+			},
+			&river.PeriodicJobOpts{ID: "expire_python_runs", RunOnStart: true},
 		))
 	}
 	worker, err := river.NewClient(riverdatabasesql.New(s.db), &river.Config{

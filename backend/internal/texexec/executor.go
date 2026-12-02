@@ -35,7 +35,8 @@ const (
 var compileScript string
 
 type Executor struct {
-	socket string
+	socket      string
+	pythonImage string
 }
 
 var _ compilejobs.Executor = (*Executor)(nil)
@@ -118,6 +119,11 @@ func (e *Executor) runSandbox(ctx context.Context, directory string, timeout tim
 
 func (e *Executor) runSandboxInImage(ctx context.Context, directory string, timeout time.Duration,
 	maxOutput int, image, user, entrypoint string, args ...string) (output []byte, err error) {
+	return e.runSandboxCustom(ctx, directory, timeout, maxOutput, image, user, nil, nil, entrypoint, args...)
+}
+
+func (e *Executor) runSandboxCustom(ctx context.Context, directory string, timeout time.Duration,
+	maxOutput int, image, user string, logs io.Writer, options []string, entrypoint string, args ...string) (output []byte, err error) {
 	name := filepath.Base(directory)
 
 	// A deadline during create can leave a container behind. Naming it first
@@ -139,8 +145,9 @@ func (e *Executor) runSandboxInImage(ctx context.Context, directory string, time
 		"--tmpfs", "/work:size=192m,mode=1777,nosuid,nodev,noexec",
 		"--tmpfs", "/tmp:size=32m,mode=1777,nosuid,nodev,noexec",
 		"--env", "TEXMFVAR=/work/texmf-var", "--env", "TEXMFCONFIG=/work/texmf-config",
-		"--env", "XDG_CACHE_HOME=/work/cache",
-		"--entrypoint", entrypoint, image}
+		"--env", "XDG_CACHE_HOME=/work/cache"}
+	sandbox = append(sandbox, options...)
+	sandbox = append(sandbox, "--entrypoint", entrypoint, image)
 	createCtx, cancelCreate := context.WithTimeout(ctx, 15*time.Second)
 	_, err = e.docker(createCtx, append(sandbox, args...)...)
 	cancelCreate()
@@ -153,6 +160,9 @@ func (e *Executor) runSandboxInImage(ctx context.Context, directory string, time
 	cmd := e.command(runCtx, "start", "--attach", name)
 	stdout, stderr := boundedOutput{limit: maxOutput}, boundedOutput{limit: maxRuntimeLog}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if logs != nil {
+		cmd.Stderr = logs
+	}
 	if err := cmd.Run(); err != nil {
 		switch {
 		case runCtx.Err() != nil:
