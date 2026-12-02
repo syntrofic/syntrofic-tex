@@ -22,6 +22,7 @@ type editorPageData struct {
 func (s *Service) RegisterEditor(
 	mux *http.ServeMux,
 	open func(context.Context, string, string) (projects.ProjectView, error),
+	recordActivity func(context.Context) error,
 ) error {
 	if open == nil {
 		return errors.New("editor page requires an authorized project opener")
@@ -91,6 +92,9 @@ func (s *Service) RegisterEditor(
 				http.Error(w, "AI settings are unavailable", http.StatusServiceUnavailable)
 				return
 			}
+		}
+		if !anonymous && recordActivity != nil {
+			_ = recordActivity(r.Context())
 		}
 		renderPage(w, templates, page, editorPageData{pageData: page, Project: project}, true)
 	})

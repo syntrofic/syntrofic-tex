@@ -64,7 +64,7 @@ func TestBuiltEditorInBrowser(t *testing.T) {
 			return projects.ProjectView{}, projects.ErrForbidden
 		}
 		return project, nil
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 

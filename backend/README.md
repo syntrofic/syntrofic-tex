@@ -65,6 +65,12 @@ go run ./cmd/syntrofic-tex-import -source local-ayakaleaf -data /path/to/source/
 
 图片保持在内部图片服务。需要本地验收包含图片的导入时，向服务与 worker 同时注入 `SYNTROFIC_TEX_IMAGE_SERVICE_URL`、`SYNTROFIC_TEX_IMAGE_SERVICE_NAME` 和 `SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD`，使用本地图片 API。编译快照只保存图片的不可变引用及校验信息。
 
+## 管理后台
+
+将已通过 Casdoor 登录的站内账号 ID 加入 `SYNTROFIC_TEX_ADMIN_USER_IDS`，使用逗号分隔。配置的管理员通过原版页面查看用户和项目、处理保留的回收站数据、管理 AI 权限与用量、清除站内会话并查看审计记录。账号身份和登录凭据由 Casdoor 管理。
+
+管理后台需要同一份本地前端构建。设置 `SYNTROFIC_TEX_ADMIN_PRODUCT_TEST_DATABASE_URL` 与 `SYNTROFIC_TEX_ADMIN_TEST_FRONTEND_DIR` 可运行 `TestProductOriginalAdminPages`，使用本地模拟 OIDC 和独立的 PostgreSQL 数据库。
+
 ## Dropbox 同步
 
 设置 `SYNTROFIC_TEX_DROPBOX_APP_KEY`、`SYNTROFIC_TEX_DROPBOX_APP_SECRET`、`SYNTROFIC_TEX_PUBLIC_URL` 和 `SYNTROFIC_TEX_DROPBOX_ENCRYPTION_KEY`，使用 Dropbox App Folder 应用。加密密钥是 32 字节的无填充 Base64URL。可用 `SYNTROFIC_TEX_DROPBOX_APP_NAME` 配置原版编辑器显示的应用文件夹名称。

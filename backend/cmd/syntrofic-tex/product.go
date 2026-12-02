@@ -186,6 +186,13 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		gallery.Register(router)
 	}
 
+	admins, err := newAdmin(db, projectService, ai)
+	if err != nil {
+		return nil, fmt.Errorf("configure site administration: %w", err)
+	}
+	if admins != nil {
+		admins.Register(router)
+	}
 	csrf := func(r *http.Request) string { return auth.CSRFToken(r.Context()) }
 	if frontendDir != "" {
 		pages, err := webpages.New(frontendDir, func(r *http.Request) (webpages.User, bool) {
@@ -202,6 +209,11 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		pages.SetGitBridgeEnabled(gitBridgeEnabled)
 		pages.SetReferenceAccounts(referenceService.Linked)
 		pages.SetProjectTags(projectService.ListTags)
+		if admins != nil {
+			if err := registerAdminPages(router, pages, admins); err != nil {
+				return nil, fmt.Errorf("configure original admin pages: %w", err)
+			}
+		}
 		pages.SetWorkbenchAccess(canUseWorkbench)
 		pages.SetRemoteGitURLs(remoteGitURLs)
 		if dropbox != nil {
@@ -214,7 +226,7 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 			return nil, fmt.Errorf("configure upstream account sessions: %w", err)
 		}
 		pages.Register(router)
-		if err := pages.RegisterEditor(router, projectService.OpenProject); err != nil {
+		if err := pages.RegisterEditor(router, projectService.OpenProject, identity.RecordEditorActivity); err != nil {
 			return nil, fmt.Errorf("configure upstream editor: %w", err)
 		}
 		if err := pages.RegisterInvitations(router, projectService); err != nil {

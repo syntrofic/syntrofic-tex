@@ -1,0 +1,54 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/admin"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/webpages"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/workbench"
+)
+
+func newAdmin(db *sql.DB, projectService *projects.Service, ai *workbench.Service) (*admin.Service, error) {
+	ids := os.Getenv("SYNTROFIC_TEX_ADMIN_USER_IDS")
+	if strings.TrimSpace(ids) == "" {
+		return nil, nil
+	}
+	return admin.New(db, admin.Config{
+		IDs: ids, Projects: projectService, Workbench: ai,
+	})
+}
+
+func registerAdminPages(router *http.ServeMux, pages *webpages.Service, admins *admin.Service) error {
+	return pages.RegisterAdminPages(router, admins.IsAdmin,
+		func(ctx context.Context, view, id string, query url.Values) (webpages.AdminView, error) {
+			var page webpages.AdminView
+			var err error
+			switch view {
+			case "admin-users":
+				page.Result, page.Options, err = admins.UsersPage(ctx, query)
+			case "admin-user":
+				var user admin.UserDetailsPage
+				user, err = admins.UserPage(ctx, id)
+				page.Detail = user
+				page.Options = admin.UsersOptions{
+					SessionUserID: user.SessionUserID, CasdoorManaged: true, ProjectAdminRestricted: true,
+				}
+			case "admin-projects":
+				page.Options, err = admins.ProjectsPage(ctx)
+			case "admin-project":
+				page.Detail, err = admins.ProjectPage(ctx, id)
+			}
+			if errors.Is(err, admin.ErrNotFound) {
+				return webpages.AdminView{}, fs.ErrNotExist
+			}
+			return page, err
+		})
+}
