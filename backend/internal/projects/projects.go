@@ -581,14 +581,16 @@ func (f SnapshotFile) Size() int {
 }
 
 type Snapshot struct {
-	ProjectID        string
-	Name             string
-	Revision         int64
-	RootDocumentPath string
-	Compiler         string
-	ImageName        string
-	Png2PDF          bool
-	Files            []SnapshotFile
+	ProjectID          string
+	Name               string
+	Revision           int64
+	RootDocumentPath   string
+	SpellCheckLanguage string
+	Folders            []string
+	Compiler           string
+	ImageName          string
+	Png2PDF            bool
+	Files              []SnapshotFile
 }
 
 // Snapshot reads an authorized project's complete set of files in one PostgreSQL snapshot.
@@ -633,7 +635,10 @@ func (s *Service) snapshot(ctx context.Context, userID, projectID string, mode s
 	}
 	out := Snapshot{
 		ProjectID: p.id, Name: p.name, Revision: p.revision, Compiler: p.compiler, ImageName: p.imageName,
-		Png2PDF: p.png2pdf, Files: []SnapshotFile{},
+		Png2PDF: p.png2pdf, SpellCheckLanguage: p.spellCheckLanguage, Files: []SnapshotFile{},
+	}
+	if mode != snapshotText {
+		out.Folders = snapshotFolders(rootID, children)
 	}
 	for _, file := range walkEntries(rootID, children) {
 		if mode == snapshotText && file.kind != "doc" {

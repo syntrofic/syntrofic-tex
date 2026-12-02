@@ -5,6 +5,8 @@ go 1.25.0
 require (
 	github.com/jackc/pgx/v5 v5.12.0
 	github.com/pressly/goose/v3 v3.27.0
+	github.com/yuin/goldmark v1.8.7
+	golang.org/x/net v0.50.0
 )
 
 require (
