@@ -4,7 +4,7 @@ Go 通过 chromedp 的 DevTools 专用管道启动 Chromium，向浏览器自己
 
 本机 Chromium 和 ARM64 Linux 的断网 gVisor 容器都使用同一合成样例。Go 掌管 HTTP 夹具、浏览器生命周期和输出校验。Pyodide 的 JS 胶水运行在 Chromium 内，应用进程无需 Node。Wazero 的 WASI 宿主与 Goja 的 ECMAScript VM 缺少 Pyodide 所需的浏览器对象和 Emscripten 桥接。 [wazero](https://github.com/wazero/wazero) · [Goja](https://github.com/dop251/goja) · [Emscripten 运行环境](https://emscripten.org/docs/compiling/Deploying-Pages.html)
 
-原型的权限范围由独立容器和临时浏览器配置决定。远程用户浏览器的会话和跨站访问权限无法从这台沙箱复制。原型通过写文件和返回固定结果验证宿主能力，尚未接入编辑器 Run、项目快照和上传确认流程。
+原型的权限范围由独立容器和临时浏览器配置决定。远程用户浏览器的会话和跨站访问权限无法从这台沙箱复制。原型通过写文件和返回固定结果验证宿主能力。产品编辑器 Run 使用服务端 CPython。时限、项目快照和 Pyodide 文件见 PLAN.md 的编辑器 Python 运行路径一节。
 
 ## 复验
 

@@ -17,6 +17,8 @@ go run ./cmd/syntrofic-tex serve
 | --- | --- |
 | `GET /healthz` | HTTP `204`，表示 HTTP 进程存活。 |
 | `GET /readyz` | PostgreSQL 连通时返回 HTTP `204`。连接串缺失、连接失败或超时均返回 HTTP `503`。 |
+| `GET /legal/source` | 已设置 `SYNTROFIC_TEX_SOURCE_ARCHIVE` 时返回 AGPL 说明。未设置时返回 HTTP `404`。 |
+| `GET /source.tar.gz` | 已设置 `SYNTROFIC_TEX_SOURCE_ARCHIVE` 时返回当前修订的对应源码。未设置时返回 HTTP `404`。 |
 
 ## 数据库迁移
 
@@ -184,6 +186,8 @@ docker pull quay.io/jupyter/scipy-notebook:python-3.13.14@sha256:85973d03f05c14f
 
 Python 在断网的 gVisor 沙箱执行。编辑器显示实时输出和错误，可停止运行，并通过原版上传入口确认生成文件。需要定制依赖时，通过 `SYNTROFIC_TEX_PYTHON_IMAGE` 注入本地已存在的固定镜像摘要。
 
+这条路径就是编辑器 Run。`syntroficPythonRunner` 为真时，面板调用上述 HTTP API。该标志为假时，编辑器使用上游 `pyodide.worker.ts`，供与上游面板对照。`prototypes/python-browser` 单独探测 `js`、`pyodide.ffi` 和 `pyodide.http`。gVisor 上的 `TestPinnedPythonRunner` 子测试 `browser modules unavailable` 要求 `js`、`pyodide.ffi`、`pyodide.http` 和 `micropip` 报 `ModuleNotFoundError`。换成 Chromium 执行器前要完成的 120 秒时限、项目快照挂载和 Pyodide 运行时文件见 [PLAN.md](../PLAN.md) 的编辑器 Python 运行路径一节。
+
 ## 本地集成测试
 
 为各组测试准备独立的临时 PostgreSQL 数据库，分别注入对应连接串，再运行 `go test -race ./...`。测试会运行迁移并写入测试数据。
@@ -207,3 +211,30 @@ Python 在断网的 gVisor 沙箱执行。编辑器显示实时输出和错误�
 启用真实模板 worker 后，给独立的浏览器测试数据库配置 `SYNTROFIC_TEX_TEST_TEMPLATES_BROWSER_DATABASE_URL` 和 `SYNTROFIC_TEX_TEST_TEMPLATES_REAL_WORKER=1`，运行 `TestProductTemplateGalleryInOriginalBrowser`。本地图片 API 测试替身验证预览的保存和下载。
 
 设置 `SYNTROFIC_TEX_PYTHON_TEST_DATABASE_URL` 并为该数据库启动启用 Python 的 worker，可跑通编辑器、River、PostgreSQL 和 gVisor 的本地链路。
+
+## 发布包
+
+在仓库根目录运行 `scripts/build-release.sh`。脚本编译 `syntrofic-tex`，调用 `backend/frontend/build.sh` 构建前端，并把结果写入 `dist/release`。`SYNTROFIC_TEX_RELEASE_DIR` 可改输出目录。
+
+目录里有四个文件。`syntrofic-tex` 的子命令是 `serve`、`migrate` 和 `worker`。`frontend.tar.gz` 打包前端构建目录。`source.tar.gz` 是这一修订的对应源码。Syntrofic TeX 是 Ayakaleaf Pro `pro-v6.3.4` 的修改版本，许可证为 AGPL-3.0。`manifest.json` 记录 git HEAD、工作区是否有未提交改动、Go 版本、Node 版本、每个产物的 SHA-256，以及源码中固定的 TeX Live 2026.1、Pandoc 3.9 和 Jupyter SciPy 镜像引用。
+
+```sh
+./scripts/build-release.sh
+./dist/release/syntrofic-tex version
+```
+
+`version` 的输出等于 `manifest.json` 里的 `revision`，也等于 `source.tar.gz` 里的 `REVISION`。工作区干净时，修订号是完整的 git HEAD。有未提交改动时，修订号在 HEAD 后面加上 `-dirty`。部署时把 `source.tar.gz` 提供给网络用户，见 [提供对应源码](../docs/deploy.md#提供对应源码)。
+
+同一台机器上连续运行两次，产物 SHA-256 相同。两次运行要使用同一个 Go 版本和同一个 Node 版本，并且中间不改源码。脚本设置 `CGO_ENABLED=0`、`-trimpath` 和 `-buildvcs=false`。调用环境中的 `GOFLAGS` 不参与这次构建。前端使用固定临时目录 `/tmp/syntrofic-tex-frontend-release`。`frontend.tar.gz` 和 `source.tar.gz` 都按路径排序，并把文件时间、属主和权限写成固定值。
+
+在命令前设置 `GOOS` 和 `GOARCH` 可以交叉编译。目标不是本机系统时，脚本不执行二进制，只把目标系统写入清单。
+
+核对校验和：
+
+```sh
+./scripts/verify-release.sh
+```
+
+脚本比对 `manifest.json` 里的 SHA-256。不一致时退出码为 1。部署和回滚见 [部署与回滚](../docs/deploy.md)。
+
+发布包不包含 Docker Compose，也不运行上游 Overleaf 的 GHCR 发布流程。Poppler 和 PNG 转换镜像在部署机器上本地构建，清单不记录它们的摘要。

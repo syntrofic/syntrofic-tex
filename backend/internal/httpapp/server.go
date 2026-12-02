@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/sourceoffer"
 )
 
 const (
@@ -17,8 +18,14 @@ const (
 	shutdownTimeout  = 10 * time.Second
 )
 
-func NewHandler(ping func(context.Context) error, application http.Handler) http.Handler {
+func NewHandler(ping func(context.Context) error, application http.Handler, source http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	if source == nil {
+		source = http.NotFoundHandler()
+	}
+	// Own every method so the application cannot answer these paths.
+	mux.Handle(sourceoffer.ArchivePath, source)
+	mux.Handle(sourceoffer.NoticePath, source)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusNoContent)

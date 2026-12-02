@@ -3,6 +3,7 @@ ARG PYTHON_BASE=docker.io/library/python:3.13.14-slim-bookworm@sha256:67a1e1f215
 FROM --platform=$BUILDPLATFORM $PYTHON_BASE AS wheelhouse
 ARG TARGETARCH
 COPY requirements.txt /requirements.txt
+COPY lock-wheels/ /lock-wheels/
 RUN set -eu; \
     case "$TARGETARCH" in \
       amd64) arch=x86_64; oldest=5; set -- --platform manylinux2010_x86_64 --platform manylinux1_x86_64 ;; \
@@ -14,6 +15,7 @@ RUN set -eu; \
     python3 -m pip download --disable-pip-version-check --no-cache-dir --dest /wheels \
       "$@" --python-version 3.13.14 --implementation cp --abi cp313 --no-deps \
       --index-url https://pypi.org/simple --only-binary=:all: \
+      --find-links /lock-wheels \
       --require-hashes --requirement /requirements.txt
 
 FROM $PYTHON_BASE

@@ -4,7 +4,29 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$here/../.." && pwd)
 destination=${SYNTROFIC_TEX_FRONTEND_BUILD_DIR:-$here/dist}
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/syntrofic-tex-frontend.XXXXXX")
+if [[ -n ${SYNTROFIC_TEX_FRONTEND_SCRATCH:-} ]]; then
+  scratch=$SYNTROFIC_TEX_FRONTEND_SCRATCH
+  parent=${scratch%/*}
+  name=${scratch##*/}
+  case "$parent" in
+    /tmp|/private/tmp) ;;
+    *)
+      printf 'SYNTROFIC_TEX_FRONTEND_SCRATCH must be a directory directly under /tmp\n' >&2
+      exit 1
+      ;;
+  esac
+  case "$name" in
+    syntrofic-tex-frontend-[A-Za-z0-9._-]*) ;;
+    *)
+      printf 'SYNTROFIC_TEX_FRONTEND_SCRATCH name must start with syntrofic-tex-frontend-\n' >&2
+      exit 1
+      ;;
+  esac
+  rm -rf -- "$scratch"
+  mkdir -p -- "$scratch"
+else
+  scratch=$(mktemp -d "${TMPDIR:-/tmp}/syntrofic-tex-frontend.XXXXXX")
+fi
 scratch=$(cd -- "$scratch" && pwd -P)
 trap 'rm -rf -- "$scratch"' EXIT
 cp -- "$here/webpack-project-list.cjs" "$here/render-project-list.cjs" "$scratch/"
@@ -75,7 +97,7 @@ cd "$scratch/services/web"
 wasm_assets="$scratch/dist/public/static/syntrofic-tex"
 mkdir -p -- "$wasm_assets"
 cd "$repo/backend"
-GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' \
+GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' \
   -o "$wasm_assets/editor.wasm" ./cmd/editor-wasm
 cp -- "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$wasm_assets/wasm_exec.js"
 

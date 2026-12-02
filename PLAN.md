@@ -29,7 +29,7 @@ Syntrofic TeX 基于 [Ayakaleaf Pro `pro-v6.3.4`](https://github.com/ayaka-notes
 | 编译执行 | 独立 Go 编译进程，Docker、gVisor `runsc` 的 `systrap` 模式，TeX Live 和 `latexmk` | 编译进程领取任务、挂载输入、限制资源、收集产物。容器运行时权限仅授予编译进程。TeX Live 从 Ayakaleaf 镜像起步，交付时锁定镜像摘要。 [gVisor Docker 接入](https://gvisor.dev/docs/user_guide/quick_start/docker/) · [运行平台](https://gvisor.dev/docs/user_guide/platforms/) · [TeX Live 镜像](https://github.com/ayaka-notes/texlive-full) |
 | 文档导入与导出 | Pandoc 官方 3.9 镜像、River、gVisor | 调度 Word 与 Markdown 导入，以及 Word、Markdown、HTML 导出。读取指定项目快照，在沙箱内转换，限时提供有权限的下载。 [Pandoc 官方镜像](https://github.com/pandoc/dockerfiles) |
 | 模板库 | Poppler、Goldmark、内部图片服务 | 从同一成功构建发布源文件与 PDF，用沙箱生成两种尺寸的预览图，支持从公开版本复制到私人项目。 |
-| Python Runner | Jupyter SciPy 镜像、River、gVisor | 保存运行输入、流式传回输出和错误，处理取消并将生成文件交回编辑器。 |
+| Python Runner | Jupyter SciPy 镜像、River、gVisor | 用服务端 CPython 保存运行输入、流式传回输出和错误，处理取消并将生成文件交回编辑器。 |
 | 外部文献库 | Zotero Web API、Mendeley Catalog API、Go OAuth1/OAuth2 | 连接账号、列出个人或群组文献库，将导出的 BibTeX 写入文件树并按导入者权限刷新。 |
 | Git 集成 | go-git | 实现仓库操作、项目映射和权限。用 Git smart HTTP 提供克隆、拉取及推送，同一事务提交项目树和分支头。 [go-git](https://github.com/go-git/go-git) |
 | 运维观测 | Go 标准库 `log/slog`、Prometheus Go 客户端 | 提供结构化日志、健康检查和指标，观察协作连接错误、队列积压、编译时长及失败率。 [log/slog](https://pkg.go.dev/log/slog) · [Prometheus Go 客户端](https://github.com/prometheus/client_golang) |
@@ -57,14 +57,15 @@ AI 和远端存储集成在第四阶段按上游协议、数据格式和实例�
 - 个人主题、字体、语言及拼写词典已写入 PostgreSQL。原版账户与会话页面通过跨浏览器上下文测试。账户身份字段由 Casdoor 管理，本应用可撤销其他本站会话。
 - 真实 Pandoc 3.9 和 gVisor 通过了 Word 与 Markdown 导入、Word/Markdown/HTML 导出、中文与内嵌图片往返。Chrome 从原版菜单导入 Markdown 并下载了 Word 文件。
 - 本机运行 Ayakaleaf Pro 6.3.4 ARM64 镜像作为对照。普通账号、同一示例项目、Chrome 浅色模式与 1400×900 视口下，项目列表和编辑器首屏的截图逐像素一致。浏览器另行验证了系统主题切换和原版符号面板的插入操作。 [上游镜像](https://github.com/ayaka-notes/ayakaleaf-pro/pkgs/container/overleaf-pro)
+- 同一对照已覆盖浅色与深色，以及 1400×900 和 390×844。浅色的项目列表、编辑器、展开的文件树、新建文件和外观页与上游逐像素一致。深色的项目列表、新建文件和外观页也一致。窄屏浅色的项目列表、编辑器和展开的文件树一致，窄屏深色的项目列表和展开的文件树也一致。深色桌面编辑器和展开后的文件树各有 1485 个像素不同。窄屏深色编辑器有 1990 个像素不同。分享对话框在浅色有 45331 个像素不同，在深色有 40274 个像素不同。
 - 已迁移模板发布、公开浏览、模板版本 PDF 和 ZIP、复制为项目以及管理操作。Chrome 已从原版编辑器走通编译、发布、浏览、下载、复制、修改及删除，并由真实 TeX Live 和 Poppler 沙箱生成 PDF 和预览。
-- Python Runner 的 Go API 和 River worker 已通过本地 PostgreSQL 与 gVisor 验证。Chrome 已在原版面板验证即时编辑、运行、实时输出、停止和嵌套文件回写。沙箱已对齐常见末尾表达式的显示，并在长输出时保留最终异常。可选固定依赖镜像补齐 Shapely、Biopython、Astropy、XGBoost、OpenCV、lxml 和 PyMuPDF。Pyodide 的浏览器专用 JavaScript API 和完整内置包覆盖仍待处理。
+- Python Runner 的 Go API 和 River worker 已通过本地 PostgreSQL 与 gVisor 验证。Chrome 已在原版面板验证即时编辑、运行、实时输出、停止和嵌套文件回写。沙箱已对齐常见末尾表达式的显示，并在长输出时保留最终异常。兼容镜像已纳入 Shapely、Biopython、Astropy、XGBoost、OpenCV、lxml 和 PyMuPDF，并加入五份锁文件 wheel，即 asciitree 0.3.3、atomicwrites 1.4.1、peewee 3.17.9、screed 1.1.3 和 vrplib 2.0.1。通用 wheel 已进入三批，第一批 22 个，第二批 28 个，第三批 47 个。盘点里的 125 个通用 wheel 已有 123 个进入锁文件。`pytest-httpx` 0.30.0 要求 `httpx` 0.27，与锁定的 `httpx` 0.28.1 冲突，所以没有安装。`python-magic` 0.4.27 在导入时加载 `libmagic.so.1`。基础镜像里没有这个库，所以没有安装。双架构原生 wheel 第一批加入 25 个包，第二批加入 40 个包。锁文件从 206 个发行包增至 247 个。`mypy` 带入 `mypy-extensions` 1.2.0。ARM64 镜像 sha256:12bd610cbaa94cf544335c82d68adbfbe917bd23af34aee8d58b995686989597 的断网 smoke 与 TestCompatiblePythonImage 已通过。对照 pyodide-packages.csv 的 `wheels-both`，112 个候选里未进入锁文件的有 9 个。`lightgbm`、`casadi`、`opencv-python` 和 `soundfile` 需要基础镜像里没有的系统库。镜像继续使用已锁定的 `opencv-python-headless`。`pygame-ce` 和 `pyxel` 依赖 SDL。`tiktoken` 编码时要从网络下载词表。`sourmash` 在 gVisor 里解释器退出时收到 SIGSEGV。发行包 `xgboost` 要求 `nvidia-nccl-cu12`。镜像使用已锁定的 `xgboost-cpu`。这 9 个不安装。固定运行时拒绝导入 js、pyodide.ffi、pyodide.http 和 micropip。编辑器 Run 使用服务端 CPython。浏览器 Pyodide 探针的位置见编辑器 Python 运行路径一节。
 - 已用固定版本的 Ayakaleaf MongoDB 快照验证迁移预检、正式写入与重复执行，并用独立的 PostgreSQL 源、目标库验证旧版数字历史 ID 和已确认历史分片。导入器保留项目和文件 ID、成员、附件、快照、作者、标签、聊天及批注和修订。历史元数据可来自 MongoDB 或旧 PostgreSQL，同批导出的历史对象与附件都从本地磁盘读取。
 - Git Bridge 已通过标准 Git 客户端、生效的个人令牌及 PostgreSQL 集成测试，验证克隆、推送、拉取在线编辑和即时撤销令牌。并发在线编辑时拒绝覆盖，并保留浏览器已有的文档 ID。
 - 项目 MCP 复用同一 Git 令牌，保留原版 33 个工具的入口。文件、新建目录、项目设置、聊天、评论、修订、历史和编译均从 Go 使用同一项目数据与权限。编译输出签名链接有效期为五分钟，使用本地 PostgreSQL、River 和官方 MCP 客户端验证。
 - Zotero 和 Mendeley 已接上 Go 主服务。授权换发、个人与群组库、项目权限和 BibTeX 刷新通过本地模拟服务验收，原版 Chrome 已验证授权、群组库选择、导入、刷新和解绑。历史版本回退保留文献来源和导入者。
 - 原版项目列表和编辑器从 PostgreSQL 加载当前账号的标签。Chrome 验证了复制项目并保留选中标签，数据库测试覆盖新文件 ID、二进制附件、主文档、编译器及文献刷新权限。
-- 远端 Git 同步已接入主服务。真实本地 Gitea 验证了原版 Chrome 中的 OAuth 授权、文件导入和私有仓库导出，还验证了同步分歧及手动合并。GitHub 和 GitLab 的账号与仓库 API 通过本地协议模拟。
+- 远端 Git 同步已接入主服务。回环地址上的真实 Gitea 通过了服务集成，并在原版 Chrome 中验证了 OAuth 授权、文件导入、私有仓库导出、同步分歧及手动合并。未填写 GitHub 站点地址时，授权地址为 https://github.com/login/oauth/authorize，API 地址为 https://api.github.com。GitHub 和 GitLab 的账号与仓库 API 仍通过本地协议模拟。
 - Dropbox 原版账户和编辑器面板已通过 Chrome 验证。本地模拟服务覆盖 OAuth、手动同步、签名 webhook、读写角色以及冲突时保留两份内容。
 - AI 的 Chat Completions、Responses、编译修复、工具调用续接和账号用量已通过本地模型模拟测试。Chrome 在原版助手面板验证同意、发出消息、读取流式回答和刷新后保留同意状态。
 - 原版回收站和多项目 ZIP 通过本地 Chrome 验证。移入与恢复仍按成员分别处理，已确认永久删除的项目保留受限数据，并断开现有协作连接。管理后台的用户、项目列表和详情已用 Chrome 打开，普通账号无法取得页面数据或入口。PostgreSQL 测试验证了 AI 权限与配额、会话撤销、管理审计以及回收站项目的管理员恢复。
@@ -74,8 +75,33 @@ AI 和远端存储集成在第四阶段按上游协议、数据格式和实例�
 - 原版 `/devs` 与 `/docs` 接收 LaTeX 片段、URL 文件和 ZIP，支持指定编译器与主文档。跨站导入在本站确认后创建项目。可选的编辑器链接文件支持来自公开 URL、其他项目文件和编译产物的创建及刷新，刷新时复核源项目权限。旧版 MongoDB 导入已验证这三类链接及 Zotero、Mendeley 的来源数据，已保存的历史修订按源记录保留对应元数据。
 - 可选的 `/learn` 复用原版导航、侧栏和文档页面。Go 访问 MediaWiki API 并按页面缓存，过滤远端 HTML 的可执行内容。本地模拟 MediaWiki 验证了路由、页面缺失和回退到缓存，Chrome 验证了原版页面和站内链接。
 - 两个固定摘要的 TeX Live 配置已用 Chrome 与实际 gVisor 编译验证。透明 PNG 转成 PDF 后保留透明度及排版宽度。旧版数据导入已用 MongoDB 和 PostgreSQL 验证账户偏好、字典、标签、教程和映射后的分享链接，并在撤销后重跑导入确认链接继续失效。
+- TeX Live 2025.1 与 2026.1 已在同一 gVisor 沙箱中编译同一份中文文稿。两份日志都出现对应年份和 Fandol，并生成 PDF 与参考文献。
 - 本地两个独立 PostgreSQL 测试数据库已通过 `pg_dump` 与 `pg_restore` 验证。恢复后可读取协作状态、历史版本、成员权限、链接元数据、附件及迁移记录。复制本地图片 API 的对象目录和 Git Bridge 的仓库目录后，也验证了私有 PNG 原字节与恢复前推送的 Git 提交。
-- 仍在逐项比对上游完整操作流程。跨年份 TeX Live、多主题和不同视口的截图、真实外部服务授权及 Pyodide 专有行为需要独立验收。
+- `scripts/backup-instance.sh` 与 `scripts/restore-instance.sh` 已在本地已迁移的数据库上验证。源库先写入 41 个 goose 迁移和一条已知用户，再执行备份。备份目录包含 `database.dump`、图片对象、Git Bridge 目录和 `source-identity`。脚本拒绝恢复到源库。恢复到另一个空库后，用户显示名和 goose 版本 41 一致，图片对象和 Git 仓库的核对通过。记录在 `/tmp/syntrofic-operator-backup-restore.log`。
+- 本地发布由 scripts/build-release.sh 生成目录，并由 scripts/verify-release.sh 按 manifest.json 核对每个产物的 SHA-256。目录内是 syntrofic-tex、frontend.tar.gz、source.tar.gz 和 manifest.json。docs/deploy.md 写明接受发布包、解压前端、迁移、健康检查和回滚。回滚时先恢复这次迁移前的数据库、图片对象目录和 Git Bridge 目录，再换回上一份二进制与前端。
+- serve 在设置 SYNTROFIC_TEX_SOURCE_ARCHIVE 后提供 /legal/source 和 /source.tar.gz。前者说明对 Ayakaleaf Pro pro-v6.3.4 的修改，后者返回这一修订的对应源码。归档内的 REVISION 必须与二进制修订号一致，否则 serve 退出。未设置该变量时，这两个地址返回 404。
+- GitHub、GitLab、Zotero、Mendeley 和 Dropbox 还没有可上线的 OAuth 客户端密钥。Casdoor 生产入口未配置。RackNerd 的正式复制仍未执行。
+
+## 编辑器 Python 运行路径
+
+产品编辑器的 Run 使用服务端 CPython。主服务和 worker 都设置 `SYNTROFIC_TEX_ENABLE_PYTHON=true` 后，页面元数据 `syntroficPythonRunner` 为真。此时 `PythonRunner` 构造 `ServerPythonClient`。客户端请求 `POST /project/{id}/python`，JSON 正文只有已保存文档的 `documentId`。River worker 在断网 gVisor 里执行 `python3`。未设置 `SYNTROFIC_TEX_PYTHON_IMAGE` 时，镜像是代码里的 Jupyter SciPy 镜像。已验收的兼容镜像要通过这个变量传入。`pythonDuration` 当前是 45 秒。标准输出、标准错误和结果以 NDJSON 返回。生成文件按编号下载，再经原版上传入口确认。
+
+`syntroficPythonRunner` 为假时，编辑器使用上游 `PyodideWorkerClient` 和 `pyodide.worker.ts`。Worker 在用户浏览器里加载 Pyodide，并把项目正文写入 `/project/`。这条路径保留上游编辑器的浏览器运行行为，供与上游面板对照。
+
+`prototypes/python-browser` 是浏览器 Pyodide 探针。产品编辑器的 Run 使用服务端 CPython。探针用 chromedp 打开隔离的 Chromium，在 Web Worker 里加载 Pyodide 0.29.3。样例检查 `js`、`Uint8Array`、`pyodide.ffi`、顶层 `await`、同源 `fetch`、`pyodide.http.pyfetch` 和本地 wheel。成功时 `globalThis.probe` 的 `value` 为 `true`，标准输出包含 `worker-host: ok`，虚拟文件为 `asset from Go\n`。夹具页面由该 Go 进程内嵌。运行时文件从 `-assets` 目录按路径提供。
+
+`TestPinnedPythonRunner` 的子测试 `browser modules unavailable` 锁定默认运行时。它需要 `SYNTROFIC_TEX_TEST_DOCKER_SOCKET` 指向本机 runsc。导入 `js`、`pyodide.ffi`、`pyodide.http` 和 `micropip` 时，结果状态为 failure，`errorType` 为 `ModuleNotFoundError`。标准错误要有 `js ModuleNotFoundError`、`pyodide.ffi ModuleNotFoundError`、`pyodide.http ModuleNotFoundError` 和 `micropip ModuleNotFoundError`。另一行是 `Only packages in this Python runtime are available. Runtime package installation is unavailable.` 同时设置 `SYNTROFIC_TEX_CHROME` 和 `SYNTROFIC_TEX_FRONTEND_DIR` 时，`TestProductPythonRunner` 在原版面板上点击 Run。该请求进入上面的服务端 API。
+
+### 换成 Chromium 执行器前要完成的条件
+
+这些条件属于以后的 Chromium 执行器。产品编辑器的 Run 使用服务端 CPython。
+
+1. 把单次运行时限改为 120 秒。探针默认 45 秒。gVisor 验收中，45 秒的第一次运行到期，带 `-timeout 120s` 的运行通过。产品代码里的 `pythonDuration` 当前是 45 秒。
+2. 把当次项目快照挂进浏览器文件系统。生成文件继续走运行 API 的编号下载和原版上传确认。探针的浏览器文件系统里只有夹具、样例和 `-assets` 中的运行时。
+3. 由产品进程提供已校验的 Pyodide 0.29.3 运行时。至少包含 `pyodide.mjs`、`pyodide.asm.js`、`pyodide.asm.wasm`、`pyodide-lock.json` 和 `python_stdlib.zip`。npm 包 `pyodide@0.29.3` 的 SHA-256 为 `924f3167d6bf5e553bda392615eaa82edd82a9cffc32a1cc49853a926b148c5c`。
+4. 在断网 gVisor 中启动 Chromium。外层已是 runsc 时使用 `-inside-gvisor`，并关闭 Chromium 嵌套沙箱。探针与运行时放在同一只读挂载。验收浏览器是 Debian Bookworm 的 `chromium-headless-shell` `156.0.8078.114-1~deb12u1`。
+5. 把 `globalThis.probe` 映射到现有 NDJSON 事件和编号文件。`ServerPythonClient` 继续只提交 `documentId`。
+6. 默认镜像继续通过 `browser modules unavailable`。四个导入在默认路径上得到 `ModuleNotFoundError`。
 
 ## 实施与验收
 

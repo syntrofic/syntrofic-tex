@@ -6,18 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/buildinfo"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/sourceoffer"
 )
 
-const usage = "usage: syntrofic-tex [serve|migrate|worker]"
+const usage = "usage: syntrofic-tex [serve|migrate|worker|version]"
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -42,6 +45,9 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	switch command {
 	case "help", "-h", "--help":
 		fmt.Println(usage)
+		return nil
+	case "version", "--version":
+		fmt.Println(buildinfo.Revision)
 		return nil
 	case "serve", "migrate", "worker":
 	default:
@@ -88,5 +94,17 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	return httpapp.Serve(ctx, address, httpapp.NewHandler(ping, application), logger)
+	source, err := correspondingSource(buildinfo.Revision)
+	if err != nil {
+		return err
+	}
+	return httpapp.Serve(ctx, address, httpapp.NewHandler(ping, application, source), logger)
+}
+
+func correspondingSource(revision string) (http.Handler, error) {
+	path := os.Getenv("SYNTROFIC_TEX_SOURCE_ARCHIVE")
+	if path == "" {
+		return sourceoffer.Absent(), nil
+	}
+	return sourceoffer.Open(path, revision)
 }

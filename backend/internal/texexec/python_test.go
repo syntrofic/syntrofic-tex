@@ -194,6 +194,38 @@ Path("existing.txt").write_bytes(b"old")
 			t.Fatalf("same-byte rewrite did not appear as a generated file: %+v (%v)", result, err)
 		}
 	})
+	// This subtest locks the product editor Run path to server CPython.
+	// js, pyodide.ffi, pyodide.http, and micropip stay on the upstream worker
+	// and prototypes/python-browser. PLAN.md lists the Chromium executor checklist.
+	t.Run("browser modules unavailable", func(t *testing.T) {
+		var lines []compilejobs.PythonLine
+		result, err := executor.RunPython(t.Context(), input(`
+import importlib
+import sys
+for name in ("js", "pyodide.ffi", "pyodide.http", "micropip"):
+    try:
+        importlib.import_module(name)
+    except ModuleNotFoundError as error:
+        print(f"{name} {type(error).__name__}", file=sys.stderr)
+    else:
+        raise RuntimeError(name)
+raise ModuleNotFoundError("js")
+`), func(line compilejobs.PythonLine) error {
+			lines = append(lines, line)
+			return nil
+		})
+		if err != nil || result.Status != compilejobs.StatusFailure || result.ErrorType != "ModuleNotFoundError" {
+			t.Fatalf("browser modules were available: status=%q errorType=%q error=%v lines=%+v", result.Status, result.ErrorType, err, lines)
+		}
+		for _, name := range []string{"js", "pyodide.ffi", "pyodide.http", "micropip"} {
+			if !slices.Contains(lines, compilejobs.PythonLine{Stream: "stderr", Line: name + " ModuleNotFoundError"}) {
+				t.Fatalf("missing %s failure in %+v", name, lines)
+			}
+		}
+		if !slices.Contains(lines, compilejobs.PythonLine{Stream: "stderr", Line: "Only packages in this Python runtime are available. Runtime package installation is unavailable."}) {
+			t.Fatalf("missing package hint in %+v", lines)
+		}
+	})
 	if executor.pythonImage == PythonImage {
 		t.Run("scientific plotting", func(t *testing.T) {
 			result, err := executor.RunPython(t.Context(), input(`

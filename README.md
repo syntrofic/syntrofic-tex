@@ -1,6 +1,6 @@
 ## Syntrofic TeX
 
-本仓的 Syntrofic TeX 以 Ayakaleaf Pro 为上游，复用其前端并采用 Go 主服务、Go 编译进程和 PostgreSQL。[本地构建与测试](backend/README.md) · [迁移计划](PLAN.md)
+本仓的 Syntrofic TeX 以 Ayakaleaf Pro 为上游，复用其前端并采用 Go 主服务、Go 编译进程和 PostgreSQL。编辑器 Python Run 使用服务端 CPython。浏览器 Pyodide 作为上游对照，说明见[迁移计划](PLAN.md)的编辑器 Python 运行路径一节。[本地构建与测试](backend/README.md) · [部署与回滚](docs/deploy.md) · [迁移计划](PLAN.md)
 
 <h1 align="center">
   <br>

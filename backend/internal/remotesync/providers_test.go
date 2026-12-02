@@ -124,3 +124,18 @@ func TestGitHubAndGitLabProviderRoutes(t *testing.T) {
 		})
 	}
 }
+
+func TestEmptyGitHubWebURLSelectsPublicHosts(t *testing.T) {
+	public, err := url.Parse("https://editor.example.test")
+	check(t, err)
+	provider, err := newProvider(public, ProviderConfig{
+		Name: GitHub, WebURL: "", ClientID: "fixture-client", ClientSecret: "fixture-secret",
+	})
+	check(t, err)
+	if provider.oauth.Endpoint.AuthURL != "https://github.com/login/oauth/authorize" {
+		t.Fatalf("authorize URL = %q", provider.oauth.Endpoint.AuthURL)
+	}
+	if got := provider.api.String(); got != "https://api.github.com" {
+		t.Fatalf("API URL = %q", got)
+	}
+}
