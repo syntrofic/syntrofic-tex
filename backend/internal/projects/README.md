@@ -8,7 +8,13 @@
 - `SnapshotForCompile(ctx, userID, projectID)` retains private images and the bundled starter image as references with a verified size and SHA-256. `ResolveImage(ctx, file)` reads and verifies image bytes immediately before worker staging.
 - `ListTags(ctx, userID)` supplies the original project dashboard's initial tag data.
 
-Project creation uses the original starter templates. The starter JPEG is a built-in fixture, served only to callers who can read the project. Invitations and link sharing, individual upload from the file tree, and realtime delivery of file tree and metadata changes are separate migration work.
+Project creation uses the original starter templates. The starter JPEG is a built-in fixture, served only to callers who can read the project.
+
+## Invitations and sharing
+
+Owners can invite collaborators, manage member roles and transfer ownership. A Casdoor account with an email verified by its identity provider can accept a personal invitation for that address within 30 days. Users who accept a reusable link become project members. Turning off a link prevents new users from accepting it. The owner manages existing members separately.
+
+Configure reusable links with `SYNTROFIC_TEX_SHARING_KEY`, using 32 random bytes encoded as unpadded URL-safe Base64. Configure invitation mail with `SYNTROFIC_TEX_PUBLIC_URL`, `SYNTROFIC_TEX_SMTP_ADDRESS`, `SYNTROFIC_TEX_SMTP_FROM`, and, when required by the relay, `SYNTROFIC_TEX_SMTP_USERNAME` and `SYNTROFIC_TEX_SMTP_PASSWORD`. SMTP uses TLS outside a local unauthenticated loopback relay. Invitation and share pages use the original browser templates and send signed-out visitors through Casdoor.
 
 ## ZIP import and private images
 

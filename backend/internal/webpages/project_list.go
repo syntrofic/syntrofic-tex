@@ -131,6 +131,10 @@ func (s *Service) sessionPage(w http.ResponseWriter, r *http.Request) (pageData,
 }
 
 func renderPage(w http.ResponseWriter, tmpl *template.Template, page pageData, data any, editor bool) {
+	renderPageResponse(w, tmpl, page, data, editor, http.StatusOK)
+}
+
+func renderPageResponse(w http.ResponseWriter, tmpl *template.Template, page pageData, data any, editor bool, status int) {
 	var body bytes.Buffer
 	if err := tmpl.Execute(&body, data); err != nil {
 		http.Error(w, "Project page is unavailable", http.StatusInternalServerError)
@@ -151,5 +155,6 @@ func renderPage(w http.ResponseWriter, tmpl *template.Template, page pageData, d
 		)
 	}
 	w.Header().Set("Content-Security-Policy", policy)
+	w.WriteHeader(status)
 	_, _ = body.WriteTo(w)
 }

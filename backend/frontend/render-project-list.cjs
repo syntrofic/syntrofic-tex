@@ -20,6 +20,8 @@ const nonce = 'SYNTROFIC_PROJECT_NONCE_PLACEHOLDER'
 const projectId = 'SYNTROFIC_EDITOR_ID_PLACEHOLDER'
 const projectName = 'SYNTROFIC_EDITOR_NAME_PLACEHOLDER'
 const compileSettings = 'SYNTROFIC_EDITOR_COMPILE_SETTINGS_PLACEHOLDER'
+const invitationToken = 'SYNTROFIC_INVITATION_TOKEN_PLACEHOLDER'
+const sharingLinkVariant = 'SYNTROFIC_REUSABLE_LINK_VARIANT_PLACEHOLDER'
 
 function editorThemes(controller, name) {
   const begin = 'const ' + name + ' = ['
@@ -98,6 +100,7 @@ async function main() {
     inactiveTutorials: [],
     groupSubscriptionsPendingEnrollment: [],
     portalTemplates: [],
+    moduleIncludes: () => '',
     user: { toJSON: () => user },
     getSessionUser: () => ({ email: sessionEmail }),
     getUserEmail: () => email,
@@ -144,22 +147,23 @@ async function main() {
     },
   }
 
-  function render(source, pageLocals, replacements) {
+  function render(source, pageLocals, replacements, optionalCommonMarkers = false) {
     runtimeEmitted = false
     let page = pug.renderFile(path.join(webDirectory, source), { ...locals, ...pageLocals })
     // Preserve the glob's consecutive braces without opening a Go template action.
     const glob = pugRuntime.escape(JSON.stringify(settings.fileIgnorePattern))
     page = page.replaceAll(glob, glob.replaceAll('{{', '\\u007b\\u007b'))
-    for (const [marker, expression] of Object.entries({
+    const common = {
       [csrf]: '{{ .CSRFToken }}',
       [user]: '{{ json .User }}',
       [email]: '{{ .User.Email }}',
       [userId]: '{{ .User.ID }}',
       [pugRuntime.escape(JSON.stringify(sessionEmail))]: '{{ json .User.Email }}',
       [nonce]: '{{ .ScriptNonce }}',
-      ...replacements,
-    })) {
+    }
+    for (const [marker, expression] of Object.entries({ ...common, ...replacements })) {
       if (!page.includes(marker)) {
+        if (optionalCommonMarkers && Object.hasOwn(common, marker)) continue
         throw new Error('Upstream page no longer renders expected data: ' + source + ' ' + marker)
       }
       page = page.replaceAll(marker, expression)
@@ -201,6 +205,10 @@ async function main() {
       floatingMenu: true,
     },
     capabilities: [],
+    splitTestVariants: {
+      'sharing-updates': 'enabled',
+      'sharing-updates-new-link': sharingLinkVariant,
+    },
     learnedWords: [],
     projectTags: [],
     compileSettings: { toJSON: () => compileSettings },
@@ -216,12 +224,28 @@ async function main() {
     editorThemes: editorThemes(controller, 'THEME_LIST'),
     legacyEditorThemes: editorThemes(controller, 'LEGACY_THEME_LIST'),
     otMigrationStage: 0,
-    moduleIncludes: () => '',
   }, {
     [projectId]: '{{ .Project.ID }}',
     [projectName]: '{{ .Project.Name }}',
     [compileSettings]: '{&quot;compileTimeout&quot;:{{ .Project.Features.CompileTimeout }}}',
+    [sharingLinkVariant]: '{{ if .Project.SharingLinksEnabled }}enabled{{ else }}disabled{{ end }}',
   })
+
+  const invite = render('app/views/project/invite/show.pug', {
+    title: 'Project Invite',
+    showThinFooter: true,
+    token: invitationToken,
+    projectName,
+    projectId,
+  }, {
+    [invitationToken]: '{{ .Token }}',
+    [projectId]: '{{ .ProjectID }}',
+    [projectName]: '{{ .ProjectName }}',
+  }, true)
+  const invalidInvite = render('app/views/project/invite/not-valid.pug', {
+    title: 'Invalid Invite',
+    showThinFooter: true,
+  }, {}, true)
 
   mkdirSync(destination, { recursive: true })
   const assets = path.join(destination, 'public')
@@ -237,6 +261,8 @@ async function main() {
   )
   writeFileSync(path.join(destination, 'project-list.gohtml'), projectList)
   writeFileSync(path.join(destination, 'editor.gohtml'), editor)
+  writeFileSync(path.join(destination, 'project-invite.gohtml'), invite)
+  writeFileSync(path.join(destination, 'project-invite-not-valid.gohtml'), invalidInvite)
 }
 
 main().catch(error => {
