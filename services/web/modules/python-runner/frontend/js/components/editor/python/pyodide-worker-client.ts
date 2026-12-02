@@ -8,6 +8,7 @@ import type {
 } from './pyodide-worker-messages'
 import type { BatchUploadItem } from '@/infrastructure/batch-file-uploader'
 import type { FileUploader } from './python-runner'
+import { uploadPythonOutputs } from './upload-python-outputs'
 
 export type OutputCallback = (
   stream: OutputStream,
@@ -167,44 +168,24 @@ export class PyodideWorkerClient {
         return
 
       case 'run-code-result': {
-        let success = response.success
-        const failedUploads: string[] = []
-
-        if (success && response.outputFiles.length > 0) {
-          const items: BatchUploadItem[] = response.outputFiles.map(file => ({
-            file: new Blob([file.content as Uint8Array<ArrayBuffer>]),
-            name: path.basename(file.relativePath),
-            relativePath: file.relativePath,
-          }))
-
-          try {
-            const results = await this.fileUploader(items)
-            for (const result of results) {
-              if (result.status === 'error') {
-                failedUploads.push(result.relativePath!)
-                this.outputCallback?.(
-                  'stderr',
-                  `Failed to upload output file ${result.relativePath!}: ${result.error}`,
-                  response.fileId,
-                  response.executionId
-                )
-              }
-            }
-            if (failedUploads.length > 0) {
-              success = false
-            }
-          } catch (err) {
-            const message = err instanceof Error ? err.message : String(err)
+        const items: BatchUploadItem[] = response.success
+          ? response.outputFiles.map(file => ({
+              file: new Blob([file.content as Uint8Array<ArrayBuffer>]),
+              name: path.basename(file.relativePath),
+              relativePath: file.relativePath,
+            }))
+          : []
+        const failedUploads = await uploadPythonOutputs(
+          items,
+          this.fileUploader,
+          message =>
             this.outputCallback?.(
               'stderr',
-              `Failed to upload output files: ${message}`,
+              message,
               response.fileId,
               response.executionId
             )
-            failedUploads.push(...items.map(item => item.relativePath!))
-            success = false
-          }
-        }
+        )
 
         const errorType =
           failedUploads.length > 0 ? 'UploadFileError' : response.errorType
@@ -213,7 +194,7 @@ export class PyodideWorkerClient {
           type: 'run-finished',
           fileId: response.fileId,
           executionId: response.executionId,
-          success,
+          success: response.success && failedUploads.length === 0,
           outputs: response.outputs,
           failedUploads,
           imports: response.imports,

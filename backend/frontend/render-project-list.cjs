@@ -26,6 +26,8 @@ const restrictedTokenVariant = 'SYNTROFIC_RESTRICTED_TOKEN_VARIANT_PLACEHOLDER'
 const tokenCapabilities = '[&quot;SYNTROFIC_TOKEN_CAPABILITIES_PLACEHOLDER&quot;]'
 const tokenPostURL = 'SYNTROFIC_TOKEN_POST_URL_PLACEHOLDER'
 const pandocEnabled = 'SYNTROFIC_PANDOC_ENABLED_PLACEHOLDER'
+const pythonEnabled = 'SYNTROFIC_PYTHON_RUNTIME_PLACEHOLDER'
+const pythonVariant = 'SYNTROFIC_PYTHON_VARIANT_PLACEHOLDER'
 const preferenceSettings = 'SYNTROFIC_USER_SETTINGS_PLACEHOLDER'
 const preferenceTheme = 'SYNTROFIC_INITIAL_THEME_PLACEHOLDER'
 const learnedWords = 'SYNTROFIC_LEARNED_WORDS_PLACEHOLDER'
@@ -183,6 +185,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       wikiEnabled: Boolean(settings.proxyLearn),
       templatesEnabled: Boolean(settings.templates?.user_id),
       enablePandocConversions: pandocEnabled,
+      syntroficPythonRunner: pythonEnabled,
     },
   }
 
@@ -205,6 +208,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       [nonce]: '{{ .ScriptNonce }}',
       [preferenceTheme]: '{{ .Preferences.InitialTheme }}',
       [pugRuntime.escape(JSON.stringify(pandocEnabled))]: '{{ if .PandocConversions }}true{{ else }}false{{ end }}',
+      [pugRuntime.escape(JSON.stringify(pythonEnabled))]: '{{ if .PythonEnabled }}true{{ else }}false{{ end }}',
     }
     for (const [marker, expression] of Object.entries({ ...common, ...replacements })) {
       if (!page.includes(marker)) {
@@ -254,6 +258,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       'revert-file': settings.splitTestOverrides['revert-file'],
       'revert-project': settings.splitTestOverrides['revert-project'],
       'chat-edit-delete': 'enabled',
+      'overleaf-code': pythonVariant,
       'export-docx': settings.splitTestOverrides['export-docx'],
       'export-markdown': settings.splitTestOverrides['export-markdown'],
       'export-html': settings.splitTestOverrides['export-html'],
@@ -283,6 +288,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     [learnedWords]: '{{ json .LearnedWords }}',
     [compileSettings]: '{&quot;compileTimeout&quot;:{{ .Project.Features.CompileTimeout }}}',
     [sharingLinkVariant]: '{{ if .Project.SharingLinksEnabled }}enabled{{ else }}disabled{{ end }}',
+    [pythonVariant]: '{{ if .PythonEnabled }}enabled{{ else }}disabled{{ end }}',
     [`content="${restrictedTokenVariant}"`]: '{{ if .Project.RestrictedTokenMember }}content=""{{ end }}',
     [tokenCapabilities]: '[{{ if not .Project.RestrictedTokenMember }}&quot;chat&quot;{{ if .Project.SharingLinksEnabled }},{{ end }}{{ end }}' +
       '{{ if .Project.SharingLinksEnabled }}&quot;link-sharing&quot;{{ end }}]',

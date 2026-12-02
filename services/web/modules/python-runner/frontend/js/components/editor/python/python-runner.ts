@@ -1,11 +1,11 @@
-// Per-file Python execution manager. Each PythonRunner owns a PyodideWorkerClient
-// and exposes a subscribe/getState API for use with useSyncExternalStore,
-// so React components can reactively read execution status and output.
+// Per-file Python execution manager with a subscribe/getState API for React.
 import path from 'path-browserify'
 import { v4 as uuid } from 'uuid'
 import { debugConsole } from '@/utils/debugging'
 import { sendMB } from '@/infrastructure/event-tracking'
 import { PyodideWorkerClient } from './pyodide-worker-client'
+import type { LifecycleCallback, OutputCallback } from './pyodide-worker-client'
+import { ServerPythonClient } from './server-python-client'
 import { showPythonFilesSavedToast } from './python-output-toasts'
 import type { OutputStream } from './pyodide-worker-messages'
 import type {
@@ -55,7 +55,7 @@ export const DEFAULT_STATE: PythonRunnerState = {
 
 export class PythonRunner {
   readonly fileId: string
-  private client: PyodideWorkerClient | null = null
+  private client: PyodideWorkerClient | ServerPythonClient | null = null
   private readonly baseAssetPath: string
   private readonly createWorker: () => Worker
   private readonly getExecutionContext: () => Promise<ExecutionContext | null>
@@ -71,7 +71,8 @@ export class PythonRunner {
     baseAssetPath: string,
     getExecutionContext: () => Promise<ExecutionContext | null>,
     createWorker: () => Worker,
-    fileUploader: FileUploader
+    fileUploader: FileUploader,
+    private readonly serverProjectId?: string
   ) {
     this.fileId = fileId
     this.baseAssetPath = baseAssetPath
@@ -115,9 +116,11 @@ export class PythonRunner {
 
     this.updateState({ status: 'loading', error: null })
 
-    this.client = new PyodideWorkerClient({
-      baseAssetPath: this.baseAssetPath,
-      createWorker: this.createWorker,
+    const callbacks: {
+      onLifecycle: LifecycleCallback
+      onOutput: OutputCallback
+      fileUploader: FileUploader
+    } = {
       fileUploader: this.fileUploader,
       onLifecycle: event => {
         switch (event.type) {
@@ -177,7 +180,14 @@ export class PythonRunner {
           output: appendCapped(this.state.output, { stream, line }),
         })
       },
-    })
+    }
+    this.client = this.serverProjectId
+      ? new ServerPythonClient({ ...callbacks, projectId: this.serverProjectId })
+      : new PyodideWorkerClient({
+          ...callbacks,
+          baseAssetPath: this.baseAssetPath,
+          createWorker: this.createWorker,
+        })
   }
 
   async run() {
@@ -199,6 +209,7 @@ export class PythonRunner {
     if (
       !context ||
       !this.client ||
+      this.activeExecution != null ||
       (this.state.status as ExecutionStatus) === 'loading'
     ) {
       return

@@ -45,8 +45,10 @@ export const PythonExecutionContext = createContext<
 export const PythonExecutionProvider: FC<PropsWithChildren> = ({
   children,
 }) => {
-  const { openDocs } = useEditorManagerContext()
+  const { getCurrentDocumentId, getCurrentDocValue, openDocs } =
+    useEditorManagerContext()
   const { projectId, projectSnapshot } = useProjectContext()
+  const serverRunner = getMeta('ol-ExposedSettings').syntroficPythonRunner
   const { pathInFolder } = useFileTreePathContext()
   const { fileTreeData } = useFileTreeData()
   const runnersRef = useRef(new Map<string, PythonRunner>())
@@ -62,11 +64,18 @@ export const PythonExecutionProvider: FC<PropsWithChildren> = ({
   const fileTreeDataRef = useRef(fileTreeData)
   fileTreeDataRef.current = fileTreeData
 
-  // Refreshes the project snapshot and resolves the source code and all project
-  // files for the given fileId, to be passed to the executor for running.
   const getExecutionContext = useCallback(
     async (fileId: string): Promise<ExecutionContext | null> => {
-      await openDocs.awaitBufferedOps(AbortSignal.timeout(5000))
+      if (serverRunner) {
+        await openDocs.awaitBufferedOps(AbortSignal.timeout(5000))
+        if (openDocs.hasUnsavedChanges()) {
+          throw new Error('Changes have not been saved')
+        }
+        const code =
+          getCurrentDocumentId() === fileId ? getCurrentDocValue() : null
+        return { code: code ?? '', files: [] }
+      }
+
       await projectSnapshot.refresh()
 
       const relativePath = pathInFolderRef.current(fileId)
@@ -78,7 +87,6 @@ export const PythonExecutionProvider: FC<PropsWithChildren> = ({
       if (code == null) {
         return null
       }
-
       const docPaths = projectSnapshot.getDocPaths()
       const files = docPaths
         .map(docPath => {
@@ -91,7 +99,13 @@ export const PythonExecutionProvider: FC<PropsWithChildren> = ({
 
       return { code, files }
     },
-    [openDocs, projectSnapshot]
+    [
+      getCurrentDocValue,
+      getCurrentDocumentId,
+      openDocs,
+      projectSnapshot,
+      serverRunner,
+    ]
   )
 
   const getPythonRunner = useCallback(
@@ -126,13 +140,14 @@ export const PythonExecutionProvider: FC<PropsWithChildren> = ({
         baseAssetPathRef.current,
         () => getExecutionContext(fileId),
         createPyodideWorker,
-        uploadOutputFiles
+        uploadOutputFiles,
+        serverRunner ? projectId : undefined
       )
       runner.init()
       runnersRef.current.set(fileId, runner)
       return runner
     },
-    [getExecutionContext, projectId]
+    [getExecutionContext, projectId, serverRunner]
   )
 
   useEffect(() => {
