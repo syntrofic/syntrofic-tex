@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,6 +100,63 @@ await pending
 		})
 		if !errors.Is(err, context.Canceled) || len(result.Files) != 0 {
 			t.Fatalf("Python was not interrupted: %+v, %v", result, err)
+		}
+	})
+	for _, test := range []struct {
+		name, source, value string
+	}{
+		{"boolean", "True", "true"},
+		{"integer-valued float", "1.0", "1"},
+		{"decimal threshold", "1e-6", "0.000001"},
+		{"scientific notation", "1e-7", "1e-7"},
+		{"positive infinity", `float("inf")`, "Infinity"},
+		{"signed zero", "-0.0", "0"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var lines []compilejobs.PythonLine
+			result, err := executor.RunPython(t.Context(), input("print(True)\n"+test.source), func(line compilejobs.PythonLine) error {
+				lines = append(lines, line)
+				return nil
+			})
+			if err != nil || result.Status != compilejobs.StatusSuccess || len(lines) != 2 ||
+				lines[0].Line != "True" || lines[1].Line != test.value {
+				t.Fatalf("unexpected scalar rendering: status=%q error=%v lines=%+v", result.Status, err, lines)
+			}
+		})
+	}
+	t.Run("bounded tail and final error", func(t *testing.T) {
+		var lines []compilejobs.PythonLine
+		result, err := executor.RunPython(t.Context(), input(`
+import atexit
+atexit.register(lambda: [print("exit output", index) for index in range(6000)])
+for index in range(6000):
+    print("before failure", index, "x" * 128)
+raise ValueError("final exception survives output flood")
+`), func(line compilejobs.PythonLine) error {
+			lines = append(lines, line)
+			return nil
+		})
+		if err != nil || result.Status != compilejobs.StatusFailure || len(lines) > 5000 || len(lines) < 100 {
+			t.Fatalf("unexpected log status=%q lines=%d error=%v", result.Status, len(lines), err)
+		}
+		total := 0
+		for _, event := range lines {
+			total += len(event.Line) + 1
+		}
+		if total > 1<<20 || lines[0].Stream != "stdout" || !strings.HasPrefix(lines[0].Line, "before failure 0 ") ||
+			!slices.Contains(lines[len(lines)-100:], compilejobs.PythonLine{Stream: "stdout", Line: "exit output 5999"}) ||
+			!slices.Contains(lines[len(lines)-100:], compilejobs.PythonLine{Stream: "stderr", Line: "ValueError: final exception survives output flood"}) {
+			t.Fatalf("missing late output or error: bytes=%d final=%+v", total, lines[len(lines)-4:])
+		}
+	})
+	t.Run("same-byte rewrite", func(t *testing.T) {
+		result, err := executor.RunPython(t.Context(), input(`
+from pathlib import Path
+Path("existing.txt").write_bytes(b"old")
+`), nil)
+		if err != nil || result.Status != compilejobs.StatusSuccess || len(result.Files) != 1 ||
+			result.Files[0].Path != "existing.txt" || string(result.Files[0].Content) != "old" {
+			t.Fatalf("same-byte rewrite did not appear as a generated file: %+v (%v)", result, err)
 		}
 	})
 	if executor.pythonImage == PythonImage {

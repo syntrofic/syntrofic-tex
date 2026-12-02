@@ -1,4 +1,5 @@
 import hashlib
+from collections import deque
 import io
 import json
 import os
@@ -17,13 +18,22 @@ MAX_FILES = 50
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_TOTAL_BYTES = 100 * 1024 * 1024
 MAX_LOG_BYTES = 1024 * 1024
+MAX_LOG_LINES = 5000
 MAX_LINE_BYTES = 16 * 1024
+# Reserve room for the eventual visible tail, a displaced stderr diagnostic and
+# the optional missing-package hint, within the original stream limits.
+LIVE_LOG_BYTES = MAX_LOG_BYTES // 2
+LIVE_LOG_LINES = MAX_LOG_LINES - 102
+TAIL_LOG_BYTES = MAX_LOG_BYTES - LIVE_LOG_BYTES - (2 * (MAX_LINE_BYTES + 1))
+TAIL_LOG_LINES = 100
 
 
 SCRIPT = r"""
 import ast
 import asyncio
+from decimal import Decimal
 import inspect
+import math
 import os
 from pathlib import Path
 import sys
@@ -76,8 +86,26 @@ if (compiled.co_flags | (last.co_flags if last else 0)) & inspect.CO_COROUTINE:
 else:
     exec(compiled, namespace)
     value = eval(last, namespace) if last else None
+def format_last_value(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        value = float(value)
+        if math.isnan(value):
+            return "NaN"
+        if math.isinf(value):
+            return "Infinity" if value > 0 else "-Infinity"
+        if value == 0:
+            return "0"
+        digits = repr(value)
+        if 1e-6 <= abs(value) < 1e21:
+            return format(Decimal(digits), "f").removesuffix(".0")
+        mantissa, exponent = digits.split("e")
+        return f"{mantissa}e{int(exponent):+d}"
+    return str(value)
+
 if value is not None:
-    print(value)
+    print(format_last_value(value))
 """
 
 
@@ -96,22 +124,39 @@ def run_script(script):
         stderr=subprocess.PIPE,
         close_fds=True,
     )
-    sent = 0
+    sent_bytes = 0
+    sent_lines = 0
+    tail_bytes = 0
+    tail = deque()
+    last_stderr = None
     failure = "generic"
     partial = {"stdout": b"", "stderr": b""}
 
     def emit(stream, data):
-        nonlocal sent, failure
+        nonlocal sent_bytes, sent_lines, tail_bytes, last_stderr, failure
+        line = data[:MAX_LINE_BYTES].decode("utf-8", errors="replace").rstrip("\r")
+        # Invalid UTF-8 can expand to several bytes per character on decode.
+        line = line.encode("utf-8")[:MAX_LINE_BYTES].decode("utf-8", errors="ignore")
+        size = len(line.encode("utf-8")) + 1
         if stream == "stderr":
             if b"ModuleNotFoundError:" in data:
                 failure = "ModuleNotFoundError"
             elif b"SyntaxError:" in data and failure == "generic":
                 failure = "SyntaxError"
-        if sent < MAX_LOG_BYTES:
-            available = min(MAX_LINE_BYTES, MAX_LOG_BYTES - sent)
-            line = data[:available]
-            sent += len(line) + 1
-            publish(stream, line.decode("utf-8", errors="replace").rstrip("\r"))
+        if not tail and sent_bytes + size <= LIVE_LOG_BYTES and sent_lines < LIVE_LOG_LINES:
+            sent_bytes += size
+            sent_lines += 1
+            publish(stream, line)
+            if stream == "stderr" and line:
+                last_stderr = None
+            return
+        entry = (stream, line, size)
+        if stream == "stderr" and line:
+            last_stderr = entry
+        tail.append(entry)
+        tail_bytes += size
+        while len(tail) > TAIL_LOG_LINES or tail_bytes > TAIL_LOG_BYTES:
+            tail_bytes -= tail.popleft()[2]
 
     with selectors.DefaultSelector() as selector:
         selector.register(child.stdout, selectors.EVENT_READ, "stdout")
@@ -133,8 +178,13 @@ def run_script(script):
                 for line in pieces[:-1]:
                     emit(stream, line)
                 partial[stream] = pieces[-1]
-    if child.wait() == 0:
+    status = child.wait()
+    for stream, line, _ in tail:
+        publish(stream, line)
+    if status == 0:
         return None
+    if last_stderr is not None and not any(entry is last_stderr for entry in tail):
+        publish(last_stderr[0], last_stderr[1])
     if failure == "ModuleNotFoundError":
         publish("stderr", "Only packages in this Python runtime are available. Runtime package installation is unavailable.")
     return failure
@@ -150,13 +200,16 @@ def included_files(root):
                 yield candidate, metadata.st_size
 
 
-def find_outputs():
+def find_outputs(initial_mtime):
     outputs = []
     total = 0
     for candidate, size in included_files(WORKSPACE):
         relative = candidate.relative_to(WORKSPACE).as_posix()
         original = Path("/input") / relative
-        if original.is_file() and size == original.stat().st_size:
+        # A script can intentionally write the same bytes. Use the staged
+        # timestamp as well as the contents to recognize that output.
+        if (original.is_file() and size == original.stat().st_size
+                and candidate.stat().st_mtime_ns == initial_mtime.get(relative)):
             with candidate.open("rb") as current, original.open("rb") as previous:
                 if hashlib.file_digest(current, "sha256").digest() == hashlib.file_digest(previous, "sha256").digest():
                     continue
@@ -211,11 +264,13 @@ for entry in Path("/input").iterdir():
         shutil.copytree(entry, target)
     else:
         shutil.copyfile(entry, target)
+initial_mtime = {file.relative_to(WORKSPACE).as_posix(): file.stat().st_mtime_ns
+                 for file, _ in included_files(WORKSPACE)}
 error_type = run_script(sys.argv[1])
 generated = []
 if not error_type:
     try:
-        generated = find_outputs()
+        generated = find_outputs(initial_mtime)
     except ValueError as error:
         publish("info", str(error))
         error_type = "OutputLimitExceeded"
