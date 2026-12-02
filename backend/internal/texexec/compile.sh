@@ -7,6 +7,9 @@ line_errors=$5
 
 mkdir -p /work/project /work/result
 cp -R /input/. /work/project/
+if [ -d /converted ]; then
+  cp -R /converted/. /work/project/
+fi
 if [ -d /auxiliary ]; then
   cp -R /auxiliary/. /work/result/
 fi

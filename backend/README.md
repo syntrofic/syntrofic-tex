@@ -120,6 +120,15 @@ Zotero 和 Mendeley 各自设置客户端 ID 和密钥，主服务会在账户�
 
 同一 worker 提供 SyncTeX 双向定位和 TeXcount。SyncTeX 使用已授权构建的映射，TeXcount 读取已保存的源码，可在首次编译前执行。自动编译可复用同一快照和编译参数的 PDF。同一用户在项目内修改 TeX 正文时，编译可继续使用上次成功构建的目录、交叉引用和参考文献辅助文件。更换主文档、编译选项或非 TeX 输入会重新生成辅助文件。编辑器的从头重新编译操作清空此项目的个人缓存，之前的构建产物可以继续读取。
 
+主服务与 worker 共用 `SYNTROFIC_TEX_TEXLIVE_PROFILES`，取值为包含 `name`、`image`、`description`、`user` 的 JSON 数组。`name` 使用原编辑器的 TeX Live 选项名，例如 `texlive-full:2025.1`，`image` 使用本机已有的 `repository@sha256:…` 或 `sha256:…`，`user` 默认 `tex`。`SYNTROFIC_TEX_TEXLIVE_DEFAULT` 指定新项目的默认选项，未设置时使用固定的 TeX Live Full 2026.1。旧项目保留所选版本；使用已移除版本的项目可在编辑器中选择可用版本后编译。
+
+通过 `SYNTROFIC_TEX_PNG2PDF_IMAGE` 给主服务和 worker 同时配置本机固定转换镜像，编辑器就会显示原版「优化图片」设置。pdfLaTeX 编译会在另一个断网沙箱无损转换符合大小条件的慢速 PNG，保留项目源文件字节。`SYNTROFIC_TEX_PNG2PDF_MIN_BYTES` 默认 1048576。镜像和优化设置分别计入预览与辅助文件的缓存键。
+
+```sh
+docker build -t syntrofic-tex-png2pdf:0.6.3 - < internal/texexec/png2pdf.Dockerfile
+export SYNTROFIC_TEX_PNG2PDF_IMAGE="$(docker image inspect --format '{{.Id}}' syntrofic-tex-png2pdf:0.6.3)"
+```
+
 ### 文档转换
 
 给 Go 主服务和 worker 同时设置 `SYNTROFIC_TEX_ENABLE_PANDOC=true`。启动 worker 前，在本地 Docker 中准备固定的 Pandoc 镜像。

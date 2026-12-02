@@ -83,7 +83,7 @@ func (s *Service) cloneProject(ctx context.Context, userID, sourceID, name strin
 		return clonedProject{}, err
 	}
 	projectID, rootID := id(), id()
-	if err := createEmptyTree(ctx, tx, userID, name, projectID, rootID); err != nil {
+	if err := s.createEmptyTree(ctx, tx, userID, name, projectID, rootID); err != nil {
 		return clonedProject{}, err
 	}
 	mapping := cloneEntries(children, sourceRoot, rootID)

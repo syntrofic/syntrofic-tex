@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -14,12 +15,16 @@ import (
 )
 
 func (e *Executor) WordCount(ctx context.Context, snapshot projects.Snapshot) (compilejobs.WordCount, error) {
+	profile, ok := e.profiles.Resolve(snapshot.ImageName)
+	if !ok {
+		return compilejobs.WordCount{}, errors.New("project TeX Live image is not configured")
+	}
 	directory, err := stage(snapshot)
 	if err != nil {
 		return compilejobs.WordCount{}, err
 	}
 	defer os.RemoveAll(directory)
-	output, err := e.runSandbox(ctx, directory, 45*time.Second, 512<<10,
+	output, err := e.runSandboxInImage(ctx, directory, 45*time.Second, 512<<10, profile.Image, profile.User,
 		"/bin/sh", "-c", "cd /input && exec texcount -nocol -inc \"./$1\"", "texcount", snapshot.RootDocumentPath)
 	if err != nil {
 		return compilejobs.WordCount{}, err

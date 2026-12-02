@@ -85,7 +85,7 @@ func (s *Service) CreateFromTemplate(ctx context.Context, userID, name, language
 	}
 
 	projectID, rootID := id(), id()
-	if err := createEmptyTree(ctx, tx, userID, name, projectID, rootID); err != nil {
+	if err := s.createEmptyTree(ctx, tx, userID, name, projectID, rootID); err != nil {
 		return "", err
 	}
 	name, err = uniqueImportName(ctx, tx, userID, projectID, name)

@@ -34,6 +34,11 @@ type build struct {
 func (b build) active() bool { return b.Status == statusQueued || b.Status == statusRunning }
 
 func (s *Service) submit(ctx context.Context, userID string, input Input, allowCache bool) (string, error) {
+	execution, ok := s.projects.CompileProfiles().Execution(input.Snapshot.ImageName, input.Snapshot.Compiler, input.Snapshot.Png2PDF && !input.Draft)
+	if !ok {
+		return "", errUnsupportedImage
+	}
+	input.Execution = execution
 	input.Snapshot.Files = slices.Clone(input.Snapshot.Files)
 	for i := range input.Snapshot.Files {
 		file := &input.Snapshot.Files[i]
@@ -120,7 +125,7 @@ func (s *Service) submit(ctx context.Context, userID string, input Input, allowC
 
 func previewKey(input []byte) string {
 	hash := sha256.New()
-	hash.Write([]byte("texlive-2026.1-sandbox-v1\x00"))
+	hash.Write([]byte("tex-sandbox-v2\x00"))
 	hash.Write(input)
 	return hex.EncodeToString(hash.Sum(nil))
 }
@@ -237,7 +242,7 @@ func (s *Service) claim(ctx context.Context, buildID string, attempt int) (Input
 	if err := json.Unmarshal(data, &input); err != nil {
 		return Input{}, errors.New("invalid stored compile input")
 	}
-	if len(cache) != 0 && !input.ColdCompile {
+	if len(cache) != 0 && !input.ColdCompile && input.Execution.Image != "" {
 		if err := json.Unmarshal(cache, &input.AuxiliaryFiles); err != nil || !validAuxiliaries(input.AuxiliaryFiles) {
 			input.AuxiliaryFiles = nil
 		}
@@ -258,9 +263,11 @@ func (s *Service) finish(ctx context.Context, buildID string, attempt int, resul
 	var projectID, userID string
 	var auxKey sql.NullString
 	err = tx.QueryRowContext(ctx, `
-		UPDATE syntrofic_tex.compile_builds SET status = $3, finished_at = CURRENT_TIMESTAMP
+		UPDATE syntrofic_tex.compile_builds SET status = $3, finished_at = CURRENT_TIMESTAMP,
+			cache_key = CASE WHEN $4 THEN NULL ELSE cache_key END,
+			auxiliary_key = CASE WHEN $4 THEN NULL ELSE auxiliary_key END
 		WHERE id = $1 AND attempt = $2 AND status = 'running'
-		RETURNING project_id, user_id, auxiliary_key`, buildID, attempt, result.Status).Scan(&projectID, &userID, &auxKey)
+		RETURNING project_id, user_id, auxiliary_key`, buildID, attempt, result.Status, result.OptimizationFallback).Scan(&projectID, &userID, &auxKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

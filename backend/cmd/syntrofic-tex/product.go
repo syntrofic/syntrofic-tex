@@ -250,15 +250,21 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 }
 
 func newProjects(db *sql.DB) (*projects.Service, error) {
+	catalog, err := configuredCompileProfiles()
+	if err != nil {
+		return nil, fmt.Errorf("configure TeX Live profiles: %w", err)
+	}
 	url := os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_URL")
 	name := os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_NAME")
 	password := os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD")
-	if url == "" && name == "" && password == "" {
-		return projects.New(db), nil
+	service := projects.New(db)
+	if url != "" || name != "" || password != "" {
+		images, err := projects.NewImageStore(url, name, password)
+		if err != nil {
+			return nil, fmt.Errorf("configure the project image service: %w", err)
+		}
+		service = projects.NewWithImageStore(db, images)
 	}
-	images, err := projects.NewImageStore(url, name, password)
-	if err != nil {
-		return nil, fmt.Errorf("configure the project image service: %w", err)
-	}
-	return projects.NewWithImageStore(db, images), nil
+	service.SetCompileProfiles(catalog)
+	return service, nil
 }

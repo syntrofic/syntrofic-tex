@@ -13,6 +13,7 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverdatabasesql"
 	"github.com/riverqueue/river/rivermigrate"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
 const (
@@ -36,6 +37,7 @@ const (
 type Input struct {
 	BuildID          string `json:",omitempty"`
 	Snapshot         projects.Snapshot
+	Execution        texprofiles.Execution `json:",omitzero"`
 	Draft            bool
 	StopOnFirstError bool
 	FileLineErrors   bool
@@ -47,14 +49,17 @@ type Input struct {
 // TeX failures return a status and, when present, logs. Infrastructure errors
 // should be returned separately so River can retry without persisting the error text.
 type Result struct {
-	Status         string
-	Files          map[string][]byte
-	AuxiliaryFiles map[string][]byte
+	Status               string
+	Files                map[string][]byte
+	AuxiliaryFiles       map[string][]byte
+	OptimizationFallback bool
 }
 
 type Executor interface {
 	Compile(ctx context.Context, input Input) (Result, error)
 }
+
+var errUnsupportedImage = errors.New("project TeX Live image is not configured")
 
 type Service struct {
 	db          *sql.DB

@@ -5,10 +5,12 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
 func TestCompileAuxiliariesAcrossRevisions(t *testing.T) {
@@ -118,4 +120,49 @@ func TestCompileAuxiliariesAcrossRevisions(t *testing.T) {
 		t.Fatal("changed bibliography reused auxiliaries")
 	}
 	finish(changed, "new bibliography")
+
+	// Pin changes and the PNG converter both invalidate preview and auxiliary
+	// state even when the project's persisted settings and files are identical.
+	assertPreview := func(expected string, input Input) string {
+		t.Helper()
+		id, err := service.submit(ctx, owner, input, true)
+		if err != nil || expected != "" && id != expected {
+			t.Fatalf("preview key produced build %q instead of %q: %v", id, expected, err)
+		}
+		return id
+	}
+	input := Input{Snapshot: snapshot}
+	assertPreview(changed, input)
+	newImage := "sha256:" + strings.Repeat("a", 64)
+	pngImage := "sha256:" + strings.Repeat("b", 64)
+	catalog, err := texprofiles.Parse(`[{"name":"`+texprofiles.DefaultName+`","image":"`+newImage+`"}]`, "", pngImage, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectService.SetCompileProfiles(catalog)
+	checkPlan := func(buildID, png string) {
+		t.Helper()
+		captured, err := service.claim(ctx, buildID, 1)
+		if err != nil || captured.Execution.Image != newImage || captured.Execution.PNG.Image != png || len(captured.AuxiliaryFiles) != 0 {
+			t.Fatalf("changed toolchain reused prior state: execution=%+v auxiliaries=%d err=%v", captured.Execution, len(captured.AuxiliaryFiles), err)
+		}
+	}
+	repinned := assertPreview("", input)
+	checkPlan(repinned, "")
+	finish(repinned, "repinned")
+	assertPreview(repinned, input)
+	input.Snapshot.Png2PDF = true
+	optimized := assertPreview("", input)
+	checkPlan(optimized, pngImage)
+	if err := service.finish(ctx, optimized, 1, Result{Status: StatusSuccess, OptimizationFallback: true,
+		Files: map[string][]byte{"output.pdf": []byte("%PDF-1.7")}}); err != nil {
+		t.Fatal(err)
+	}
+	retry := assertPreview("", input)
+	if retry == optimized {
+		t.Fatal("auto compile returned the fallback build instead of retrying PNG conversion")
+	}
+	checkPlan(retry, pngImage)
+	finish(retry, "optimized")
+	assertPreview(retry, input)
 }

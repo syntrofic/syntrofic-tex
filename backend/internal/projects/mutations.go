@@ -295,10 +295,16 @@ func (s *Service) updateSettings(ctx context.Context, userID, projectID string, 
 	if input.ReferenceFormat != nil && *input.ReferenceFormat != "bibtex" && *input.ReferenceFormat != "biblatex" {
 		return ErrInvalid
 	}
-	for _, value := range []*string{input.SpellCheckLanguage, input.ImageName} {
-		if value != nil && (len(*value) > 255 || strings.IndexByte(*value, 0) >= 0) {
+	if value := input.SpellCheckLanguage; value != nil && (len(*value) > 255 || strings.IndexByte(*value, 0) >= 0) {
+		return ErrInvalid
+	}
+	if input.ImageName != nil {
+		name := strings.ToLower(*input.ImageName)
+		profile, ok := s.compile.Resolve(name)
+		if !ok || name != profile.Name {
 			return ErrInvalid
 		}
+		input.ImageName = &profile.Name
 	}
 	canUpdate := func(role string) bool {
 		if input.Name != nil {

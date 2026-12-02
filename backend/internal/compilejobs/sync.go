@@ -15,17 +15,19 @@ import (
 	"time"
 
 	"github.com/riverqueue/river"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
 const syncQueue = "tex_synctex"
 
 type SyncQuery struct {
-	File   string `json:"file,omitempty"`
-	Line   int    `json:"line,omitempty"`
-	Column int    `json:"column,omitempty"`
-	Page   int    `json:"page,omitempty"`
-	H      float64
-	V      float64
+	File      string `json:"file,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Column    int    `json:"column,omitempty"`
+	Page      int    `json:"page,omitempty"`
+	H         float64
+	V         float64
+	Execution texprofiles.Execution `json:"-"`
 }
 
 type PDFPosition struct {
@@ -85,7 +87,8 @@ func (w *syncWorker) Work(ctx context.Context, job *river.Job[syncArgs]) error {
 		return errors.New("cannot load SyncTeX input")
 	}
 	var captured struct {
-		Snapshot struct {
+		Execution texprofiles.Execution
+		Snapshot  struct {
 			Files []struct {
 				Kind string
 				Path string
@@ -104,6 +107,7 @@ func (w *syncWorker) Work(ctx context.Context, job *river.Job[syncArgs]) error {
 	if args.Query.File != "" && !documents[args.Query.File] {
 		return river.RecordOutput(ctx, syncResult{})
 	}
+	args.Query.Execution = captured.Execution
 	positions, err := w.executor.SyncTeX(ctx, args.Query, syncMap)
 	if err != nil {
 		return errors.New("SyncTeX execution failed")

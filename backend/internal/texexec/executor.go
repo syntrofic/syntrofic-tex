@@ -20,10 +20,11 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
 const (
-	Image           = "ghcr.io/ayaka-notes/texlive-full:2026.1@sha256:78f172648c2740bf9fe838863c2123bb043e4283cc3ec424e77733054dca47aa"
+	Image           = texprofiles.DefaultImage
 	DefaultSocket   = "/var/run/docker.sock"
 	maxInputBytes   = 256 << 20
 	maxOutputBytes  = 32 << 20
@@ -37,6 +38,8 @@ var compileScript string
 type Executor struct {
 	socket      string
 	pythonImage string
+	profiles    texprofiles.Catalog
+	pngCache    pngCache
 }
 
 var _ compilejobs.Executor = (*Executor)(nil)
@@ -52,6 +55,9 @@ func New(socket string) (*Executor, error) {
 	}
 	return &Executor{socket: socket}, nil
 }
+
+// SetCompileProfiles applies the same configured catalog used by the web process.
+func (e *Executor) SetCompileProfiles(catalog texprofiles.Catalog) { e.profiles = catalog }
 
 func (e *Executor) Check(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -77,8 +83,15 @@ func (e *Executor) Check(ctx context.Context) error {
 	if !info.MemoryLimit || !info.SwapLimit || !info.CPUQuota || !info.PidsLimit {
 		return errors.New("Docker Engine must honor memory, swap, CPU and PID limits")
 	}
-	if _, err := e.docker(ctx, "image", "inspect", "--format", "{{.ID}}", Image); err != nil {
-		return fmt.Errorf("pinned TeX Live image must be present locally: %w", err)
+	for _, profile := range e.profiles.Profiles() {
+		if _, err := e.docker(ctx, "image", "inspect", "--format", "{{.ID}}", profile.Image); err != nil {
+			return fmt.Errorf("pinned image for TeX Live profile %q must be present locally: %w", profile.Name, err)
+		}
+	}
+	if image := e.profiles.PNG().Image; image != "" {
+		if _, err := e.docker(ctx, "image", "inspect", "--format", "{{.ID}}", image); err != nil {
+			return fmt.Errorf("pinned PNG converter image must be present locally: %w", err)
+		}
 	}
 	return nil
 }
@@ -90,6 +103,10 @@ func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (compil
 	default:
 		return compilejobs.Result{}, errors.New("unsupported project compiler")
 	}
+	execution, ok := e.profiles.Execution(snapshot.ImageName, snapshot.Compiler, snapshot.Png2PDF && !input.Draft)
+	if !ok || input.Execution.Image != "" && input.Execution != execution {
+		return compilejobs.Result{}, errors.New("captured TeX Live toolchain is unavailable")
+	}
 
 	directory, err := stage(snapshot)
 	if err != nil {
@@ -100,8 +117,19 @@ func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (compil
 	if err != nil {
 		return compilejobs.Result{}, err
 	}
+	var optimizationFallback bool
+	if execution.PNG.Image != "" {
+		mount, err := e.optimizePNG(ctx, execution.PNG, snapshot, directory)
+		if err != nil {
+			optimizationFallback = true
+			// Auxiliaries can reference images from a prior optimised build.
+			cacheMount = nil
+		} else {
+			cacheMount = append(cacheMount, mount...)
+		}
+	}
 	output, err := e.runSandboxCustom(ctx, directory, defaultDuration, maxOutputBytes+compilejobs.MaxAuxiliaryBytes,
-		Image, "tex", nil, cacheMount, "/bin/sh", "-c", compileScript, "syntrofic-tex", snapshot.Compiler, snapshot.RootDocumentPath,
+		execution.Image, execution.User, nil, cacheMount, "/bin/sh", "-c", compileScript, "syntrofic-tex", snapshot.Compiler, snapshot.RootDocumentPath,
 		strconv.FormatBool(input.Draft), strconv.FormatBool(input.StopOnFirstError), strconv.FormatBool(input.FileLineErrors))
 	switch {
 	case ctx.Err() != nil:
@@ -113,12 +141,15 @@ func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (compil
 	case err != nil:
 		return compilejobs.Result{}, err
 	}
-	return readResult(output)
+	result, err := readResult(output)
+	result.OptimizationFallback = optimizationFallback
+	return result, err
 }
 
 func (e *Executor) runSandbox(ctx context.Context, directory string, timeout time.Duration, maxOutput int,
 	entrypoint string, args ...string) ([]byte, error) {
-	return e.runSandboxInImage(ctx, directory, timeout, maxOutput, Image, "tex", entrypoint, args...)
+	profile := e.profiles.Default()
+	return e.runSandboxInImage(ctx, directory, timeout, maxOutput, profile.Image, profile.User, entrypoint, args...)
 }
 
 func (e *Executor) runSandboxInImage(ctx context.Context, directory string, timeout time.Duration,

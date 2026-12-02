@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
 const MaxAuxiliaryBytes = 4 << 20
@@ -48,12 +49,14 @@ func auxiliaryKey(input Input) (string, error) {
 		SHA256         string
 	}
 	config := struct {
-		Compiler, Root                                   string
+		Compiler, Root, ImageName                        string
+		Execution                                        texprofiles.Execution
 		Draft, StopOnFirstError, FileLineErrors, Png2PDF bool
 		Files                                            []sourceFile
 	}{
-		Compiler: snapshot.Compiler, Root: snapshot.RootDocumentPath,
-		Draft: input.Draft, StopOnFirstError: input.StopOnFirstError,
+		Compiler: snapshot.Compiler, Root: snapshot.RootDocumentPath, ImageName: snapshot.ImageName,
+		Execution: input.Execution,
+		Draft:     input.Draft, StopOnFirstError: input.StopOnFirstError,
 		FileLineErrors: input.FileLineErrors, Png2PDF: snapshot.Png2PDF,
 		Files: make([]sourceFile, 0, len(files)),
 	}
@@ -66,7 +69,7 @@ func auxiliaryKey(input Input) (string, error) {
 		config.Files = append(config.Files, source)
 	}
 	hash := sha256.New()
-	hash.Write([]byte("texlive-2026.1-auxiliary-v1\x00"))
+	hash.Write([]byte("tex-auxiliary-v2\x00"))
 	if err := json.NewEncoder(hash).Encode(config); err != nil {
 		return "", err
 	}

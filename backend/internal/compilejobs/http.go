@@ -96,6 +96,10 @@ func (s *Service) compileHTTP(w http.ResponseWriter, r *http.Request, userID str
 	input.ColdCompile = options.IncrementalCompiles != nil && !*options.IncrementalCompiles
 	allowCache := r.URL.Query().Get("auto_compile") == "true" && !input.ColdCompile
 	id, err := s.submit(r.Context(), userID, input, allowCache)
+	if errors.Is(err, errUnsupportedImage) {
+		writeJSON(w, response{Status: StatusError})
+		return
+	}
 	if errors.Is(err, errBusy) {
 		writeJSON(w, response{Status: "too-recently-compiled"})
 		return

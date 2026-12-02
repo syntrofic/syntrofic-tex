@@ -49,7 +49,14 @@ func (e *Executor) SyncTeX(ctx context.Context, query compilejobs.SyncQuery, syn
 	if err := os.WriteFile(filepath.Join(input, "output.synctex.gz"), syncMap, 0644); err != nil {
 		return compilejobs.SyncPositions{}, err
 	}
-	output, err := e.runSandbox(ctx, directory, 6*time.Second, 256<<10, "synctex", args...)
+	profile := e.profiles.Default()
+	for _, available := range e.profiles.Profiles() {
+		if available.Image == query.Execution.Image && available.User == query.Execution.User {
+			profile = available
+			break
+		}
+	}
+	output, err := e.runSandboxInImage(ctx, directory, 6*time.Second, 256<<10, profile.Image, profile.User, "synctex", args...)
 	if err != nil {
 		return compilejobs.SyncPositions{}, err
 	}

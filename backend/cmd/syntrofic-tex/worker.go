@@ -26,6 +26,11 @@ func runWorker(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	projectService, err := newProjects(db)
+	if err != nil {
+		return err
+	}
+	executor.SetCompileProfiles(projectService.CompileProfiles())
 	if err := executor.Check(ctx); err != nil {
 		return fmt.Errorf("compile runtime unavailable: %w", err)
 	}
@@ -38,10 +43,6 @@ func runWorker(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 		if err := executor.CheckPython(ctx, os.Getenv("SYNTROFIC_TEX_PYTHON_IMAGE")); err != nil {
 			return fmt.Errorf("Python runtime unavailable: %w", err)
 		}
-	}
-	projectService, err := newProjects(db)
-	if err != nil {
-		return err
 	}
 	compilations, err := compilejobs.New(db, projectService)
 	if err != nil {

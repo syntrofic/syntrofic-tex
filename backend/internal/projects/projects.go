@@ -18,6 +18,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
 const maxProjectEntries = 2000
@@ -40,11 +41,17 @@ type Service struct {
 	images  *ImageStore
 	sharing sharingSettings
 	tree    treeEvents
+	compile texprofiles.Catalog
 }
 
 func New(db *sql.DB) *Service {
 	return &Service{db: db}
 }
+
+// SetCompileProfiles configures the trusted compiler catalog before serving projects.
+func (s *Service) SetCompileProfiles(catalog texprofiles.Catalog) { s.compile = catalog }
+
+func (s *Service) CompileProfiles() texprofiles.Catalog { return s.compile }
 
 type UserRef struct {
 	ID        string `json:"id"`
@@ -147,6 +154,9 @@ type ProjectView struct {
 	DropboxEnabled              bool            `json:"dropboxEnabled"`
 	DeletedByExternalDataSource bool            `json:"deletedByExternalDataSource"`
 	PrivilegeLevel              string          `json:"-"`
+
+	CompileImages []texprofiles.Option `json:"-"`
+	CanUsePNG2PDF bool                 `json:"-"`
 }
 
 type ProjectInvite struct {
@@ -239,7 +249,7 @@ func (s *Service) Create(ctx context.Context, userID, name, template string) (Cr
 		return CreatedProject{}, err
 	}
 	projectID, folderID, docID := id(), id(), id()
-	if err := createEmptyTree(ctx, tx, userID, name, projectID, folderID); err != nil {
+	if err := s.createEmptyTree(ctx, tx, userID, name, projectID, folderID); err != nil {
 		return CreatedProject{}, err
 	}
 
@@ -479,10 +489,20 @@ func (s *Service) OpenProject(ctx context.Context, userID, projectID string) (Pr
 	if p.legacyLinkEnabled {
 		access = "tokenBased"
 	}
+	imageName := texprofiles.ImageName(p.imageName)
+	if imageName == "" {
+		imageName = s.compile.Default().Name
+	}
+	compileImages := s.compile.Options()
+	if _, ok := s.compile.Resolve(p.imageName); !ok {
+		// An older project can still display its unavailable image and select a replacement.
+		compileImages = append(compileImages, texprofiles.Option{Name: imageName, Description: imageName})
+	}
 	return ProjectView{
 		ID: p.id, Name: p.name, RootDocID: stringPointer(p.rootDocID),
 		MainBibliographyDocID: stringPointer(p.mainBibliographyDocID), RootFolder: []Folder{folder},
-		PublicAccessLevel: access, Compiler: p.compiler, ImageName: imageBaseName(p.imageName),
+		PublicAccessLevel: access, Compiler: p.compiler, ImageName: imageName,
+		CompileImages: compileImages, CanUsePNG2PDF: s.compile.PNG().Image != "",
 		SpellCheckLanguage: p.spellCheckLanguage, ReferenceFormat: p.referenceFormat, Png2PDF: p.png2pdf,
 		Owner: owner, Members: members, Invites: invites, PrivilegeLevel: p.role,
 		EditAccessRequests: accessRequests, MyAccessRequest: myRequest, SharingLinksEnabled: s.sharing.linkKey != nil,
@@ -684,13 +704,6 @@ func builtinFile(asset string) ([]byte, string, error) {
 	}
 	data, err := templates.ReadFile("templates/" + asset)
 	return data, "5b889ef3cf71c83a4c027c4e4dc3d1a106b27809", err
-}
-
-func imageBaseName(name string) string {
-	if name == "" {
-		return ""
-	}
-	return path.Base(name)
 }
 
 func notFound(err error) error {

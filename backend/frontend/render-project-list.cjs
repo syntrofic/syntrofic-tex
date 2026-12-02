@@ -20,6 +20,8 @@ const nonce = 'SYNTROFIC_PROJECT_NONCE_PLACEHOLDER'
 const projectId = 'SYNTROFIC_EDITOR_ID_PLACEHOLDER'
 const projectName = 'SYNTROFIC_EDITOR_NAME_PLACEHOLDER'
 const compileSettings = 'SYNTROFIC_EDITOR_COMPILE_SETTINGS_PLACEHOLDER'
+const compileImageNames = 'SYNTROFIC_EDITOR_TEXLIVE_IMAGES_PLACEHOLDER'
+const canUsePng2Pdf = 'SYNTROFIC_EDITOR_PNG2PDF_PLACEHOLDER'
 const invitationToken = 'SYNTROFIC_INVITATION_TOKEN_PLACEHOLDER'
 const sharingLinkVariant = 'SYNTROFIC_REUSABLE_LINK_VARIANT_PLACEHOLDER'
 const restrictedTokenVariant = 'SYNTROFIC_RESTRICTED_TOKEN_VARIANT_PLACEHOLDER'
@@ -326,11 +328,8 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     defaultLatexCompiler: settings.defaultLatexCompiler,
     maxDocLength: settings.max_doc_length,
     maxReconnectGracefullyIntervalMs: settings.maxReconnectGracefullyIntervalMs,
-    imageNames: (settings.allowedImageNames || []).map(image => ({
-      ...image,
-      allowed: !image.alphaOnly && !image.monthlyExperimental,
-      rolling: image.monthlyExperimental,
-    })),
+    imageNames: compileImageNames,
+    canUsePng2Pdf,
     languages: settings.languages,
     editorThemes: editorThemes(controller, 'THEME_LIST'),
     legacyEditorThemes: editorThemes(controller, 'LEGACY_THEME_LIST'),
@@ -346,6 +345,8 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     [inactiveTutorials]: '{{ if .Preferences.InactiveTutorials }}{{ json .Preferences.InactiveTutorials }}{{ else }}[]{{ end }}',
     [learnedWords]: '{{ json .LearnedWords }}',
     [compileSettings]: '{&quot;compileTimeout&quot;:{{ .Project.Features.CompileTimeout }}}',
+    [compileImageNames]: '{{ if .Project.CompileImages }}{{ json .Project.CompileImages }}{{ else }}[]{{ end }}',
+    [`content="${canUsePng2Pdf}"`]: '{{ if .Project.CanUsePNG2PDF }}content=""{{ end }}',
     [sharingLinkVariant]: '{{ if .Project.SharingLinksEnabled }}enabled{{ else }}disabled{{ end }}',
     [pythonVariant]: '{{ if .PythonEnabled }}enabled{{ else }}disabled{{ end }}',
     [`content="${restrictedTokenVariant}"`]: '{{ if .Project.RestrictedTokenMember }}content=""{{ end }}',
