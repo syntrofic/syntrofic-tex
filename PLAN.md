@@ -1,0 +1,51 @@
+# Syntrofic TeX 架构与实施计划
+
+更新于 2026-12-02
+
+Syntrofic TeX 基于 [Ayakaleaf Pro `pro-v6.3.4`](https://github.com/ayaka-notes/ayakaleaf-pro/releases/tag/pro-v6.3.4) 二次开发。应用后端统一用 Go，浏览器负责编辑器交互和显示，浏览器侧的协作逻辑也用 Go 编译为 Wasm。并发合并、编译隔离、身份认证和任务队列复用开源组件。项目代码负责权限、数据一致性、版本恢复和编译流程。
+
+## 上游体验一致性
+
+以 Ayakaleaf Pro `pro-v6.3.4`（`71ca3ee`）为基准，直接沿用上游前端源码、模板、样式和资源。Go 接管后端行为和页面所需的启动数据。协作迁移只在编辑器适配层接入 Go/Wasm，保持界面现有的布局、文案和操作反馈。Casdoor 入口遵循 Syntrofic 的统一认证约定。
+
+用同一个项目样本和权限身份在上游与 Go 实现上比对。覆盖项目列表、编辑器与文件树、打开与切换文档、编辑和保存状态、多用户光标、历史与批注、编译和 PDF 预览。对静态界面使用相同的浏览器尺寸、语言、主题和字体做截图比对，对动态行为同时检查用户操作与页面反馈。独立原型用于验证协作和编译组件，产品验收以接入原版前端后的结果为准。
+
+## 模块与开源组件
+
+主服务和编译进程各自独立部署。**PostgreSQL 已确认为主数据库**，持久化项目数据、已确认的协作状态和编译任务都写入 PostgreSQL。
+
+| 模块 | 复用组件 | Syntrofic TeX 负责 |
+| --- | --- | --- |
+| 浏览器与 PDF 预览 | Ayakaleaf 编辑器、CodeMirror 6、PDF.js | 沿用 LaTeX 编辑、语法和预览界面。将编辑事务、选区和光标接到 Go/Wasm，并接入源码与 PDF 双向定位。 |
+| Go 主服务 | Go 标准库 `net/http` | 提供页面入口、静态资源和 API。组装身份、项目、协作、历史、文件、编译 API 和集成模块。 [net/http](https://pkg.go.dev/net/http) |
+| 身份认证 | Casdoor、`go-oidc`、`golang.org/x/oauth2` | 页面只提供一个「登录或注册」入口并直跳 Casdoor。采用授权码和 PKCE S256，校验 `state`、`nonce`、签名、`iss` 和 `aud`。以 `(iss, sub)` 唯一绑定用户，邮箱用作联系信息。 [go-oidc](https://github.com/coreos/go-oidc) · [Go OAuth2](https://pkg.go.dev/golang.org/x/oauth2) |
+| 项目与权限 | Go 业务模块、PostgreSQL | 定义项目、文件树、成员角色和邀请。项目权限统一覆盖 HTTP、协作连接、历史、下载和 Git 入口。 |
+| 实时协作 | Deln0r/ygo，原型固定 `v1.57.0` | 主服务和 Go/Wasm 共用并发合并核心，按文件同步正文。接入在线状态、光标、撤销、断线重连及持久化后的保存确认。 [ygo 源码](https://github.com/Deln0r/ygo/tree/v1.57.0) |
+| 版本历史、批注与修订追踪 | ygo 文档快照与相对位置、PostgreSQL | 定义项目整体修订、作者、恢复规则和批注权限。跨文件版本由项目层管理，批注锚点随正文编辑移动。 [ygo 源码](https://github.com/Deln0r/ygo/tree/v1.57.0) |
+| 数据访问与迁移 | PostgreSQL、pgx、goose | 各模块定义数据接口、表结构、事务与迁移。Ayakaleaf 数据按导入流程映射到新模型。 [pgx](https://github.com/jackc/pgx) · [goose](https://github.com/pressly/goose) |
+| 项目文件与编译产物 | 私有持久卷、内部图片服务、Go 标准库 `archive/zip` | 控制项目文件和产物下载权限，保存不可变的文件引用，支持 ZIP 导入导出。项目图片保持私有，并在编译前按原路径写入快照。以原格式和原内容的验证结果确定图片导入范围。 [archive/zip](https://pkg.go.dev/archive/zip) |
+| 编译 API 与任务队列 | River、PostgreSQL | 生成固定项目快照，将编译记录与任务写入同一事务，管理重试、取消、状态和产物关联。 [River 事务入队](https://riverqueue.com/docs/transactional-enqueueing) |
+| 编译执行 | 独立 Go 编译进程，Docker、gVisor `runsc` 的 `systrap` 模式，TeX Live 和 `latexmk` | 编译进程领取任务、挂载输入、限制资源、收集产物。容器运行时权限仅授予编译进程。TeX Live 从 Ayakaleaf 镜像起步，交付时锁定镜像摘要。 [gVisor Docker 接入](https://gvisor.dev/docs/user_guide/quick_start/docker/) · [运行平台](https://gvisor.dev/docs/user_guide/platforms/) · [TeX Live 镜像](https://github.com/ayaka-notes/texlive-full) |
+| Git 集成 | go-git | 实现仓库操作、项目映射和权限。开放 Git Bridge 前，用标准 Git 客户端验证 clone、fetch、push 和并发修改。 [go-git](https://github.com/go-git/go-git) |
+| 运维观测 | Go 标准库 `log/slog`、Prometheus Go 客户端 | 提供结构化日志、健康检查和指标，观察协作连接错误、队列积压、编译时长及失败率。 [log/slog](https://pkg.go.dev/log/slog) · [Prometheus Go 客户端](https://github.com/prometheus/client_golang) |
+
+模板、文献管理、文档转换、Python 和 AI 列入第四阶段。模板与文献管理先对照上游功能和数据格式。Pandoc 与 Python 复用现有工具，由 Go 在沙箱内调度。文献平台和 AI 的具体 SDK 与服务提供商在该阶段按实际保留的功能确定。
+
+## 协作保存与编译版本
+
+1. 每个可编辑文件有独立协作文档，绑定稳定的文件 ID。浏览器就地显示输入，通过协作连接提交更新。主服务校验当前项目权限，合并更新，持久化后确认保存。断线后按文档状态补齐更新，重复提交可安全重放。
+2. 项目修订记录文件树、每份正文的确认版本与附件引用。初期采用编译时生成完整快照。快照涵盖项目主文件、编译配置和同一修订中的全部输入，供重复编译、预览和历史恢复使用。
+3. 用户点击编译时，前端先等本地待提交编辑得到确认，再携带该版本发起请求。主服务锁定相应项目快照，在一个事务里保存编译记录和入队。重试使用同一快照与编译参数。
+4. 每次编译分配独立工作目录和沙箱。沙箱默认断网，以低权限用户运行，只读挂载输入，并提供独立可写的工作和输出目录。对 CPU、内存、进程数、执行时间及输出体积设限。任务成功后发布 PDF、日志和 SyncTeX，失败或取消时记录结果并清理工作目录。采用 rootless Docker 时，验收 cgroup v2 和 systemd 的资源限制。 [Docker 资源限制](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources)
+
+## 实施与验收
+
+| 阶段 | 交付 | 验收 |
+| --- | --- | --- |
+| 1. 本地验证协作和沙箱 | CodeMirror 接 Go/Wasm 的双浏览器原型。用固定 TeX Live 镜像在 gVisor 下编译典型中文论文。 | 双端同时编辑同一段、中文及 emoji、撤销和重连后内容一致。记录 Wasm 体积及输入延迟。跑通 CJK 字体、参考文献和 SyncTeX。检查并发、超时、资源限制以及任务之间的文件与网络隔离，并记录编译耗时。 |
+| 2. 建立 Go 主服务 | Casdoor 登录、项目与成员权限、文件树、ZIP 导入导出、正文保存、PostgreSQL 迁移。 | 第三方登录和邮箱密码账号各自归属正确。编辑、只读、邀请撤销和断线重连遵守项目权限。进程重启后恢复已确认更新。代表性上游项目导入导出后保留路径和原文件内容。 |
+| 3. 打通编辑与编译 | 版本快照、River 队列、Go 编译进程和 PDF.js 预览。 | 最新确认编辑能进入指定快照，同一任务重试读取同一版文件。并发编译、任务取消、编译进程重启后，产物与项目、修订和权限一致。能从编辑区定位到 PDF，也能从 PDF 定位回源码。 |
+| 4. 补齐上游功能和迁移 | 按清单迁移项目历史、批注、修订追踪、模板和集成。Git、文献管理、Pandoc、Python、AI 等各自走功能验收。 | 用带有历史、批注和权限的上游样本对照验证。明确可迁移的数据范围，并记录差异与回退手段。Pandoc、Python 等执行类功能复用编译隔离边界。 |
+| 5. 发布 | 可复现的构建产物、数据备份恢复验证、部署和回滚手册。 | 所有构建、测试和隔离验收在本地完成。RackNerd 仅接收验收通过的正式发布包。对外入口和品牌遵循 Syntrofic 约定。依 AGPL-3.0 第 13 条向网络用户提供所运行版本的对应源码，并保留上游许可和署名。 [上游许可证](https://github.com/ayaka-notes/ayakaleaf-pro/blob/pro-v6.3.4/LICENSE) |
+
+阶段 1 的测试结论用于锁定依赖版本。若 ygo 的浏览器桥接或并发行为未通过验收，先在同一组用例下评估 Re:Earth ygo 的 Go/Wasm 兼容性，保留 Go 协作逻辑这一约束。若 gVisor 对目标 TeX 工具链存在无法解决的兼容问题，则在具备硬件虚拟化的环境验证 Kata Containers。两项替换均复用同一套业务接口与验收样本。 [Re:Earth ygo](https://github.com/reearth/ygo) · [Kata 硬件要求](https://katacontainers.io/software/)
