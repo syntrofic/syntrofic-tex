@@ -6,9 +6,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -136,6 +138,7 @@ func TestProductProjectListUsesPostgreSQLSession(t *testing.T) {
 		checkStatus(compiled, 200)
 		var build struct {
 			Status      string `json:"status"`
+			ID          string `json:"buildId"`
 			OutputFiles []struct {
 				Path string `json:"path"`
 				URL  string `json:"url"`
@@ -158,6 +161,34 @@ func TestProductProjectListUsesPostgreSQLSession(t *testing.T) {
 		if build.Status != "verified" {
 			t.Fatal("upstream compile response omitted the PDF")
 		}
+		syncBase := "/project/" + result.ID + "/sync/"
+		sourceQuery := url.Values{"buildId": {build.ID}, "file": {"main.tex"}, "line": {"12"}, "column": {"1"}}
+		forwardURL := syncBase + "code?" + sourceQuery.Encode()
+		checkStatus(request("GET", forwardURL, "", "", false), http.StatusUnauthorized)
+		forward := request("GET", forwardURL, "", "", true)
+		checkStatus(forward, http.StatusOK)
+		var view struct {
+			PDF []compilejobs.PDFPosition `json:"pdf"`
+		}
+		if err := json.Unmarshal(forward.Body.Bytes(), &view); err != nil || len(view.PDF) == 0 {
+			t.Fatalf("source did not resolve to the PDF: %s", forward.Body)
+		}
+		position := view.PDF[0]
+		pdfQuery := url.Values{"buildId": {build.ID}, "page": {fmt.Sprint(position.Page)},
+			"h": {fmt.Sprintf("%.4f", position.H)}, "v": {fmt.Sprintf("%.4f", position.V)}}
+		reverse := request("GET", syncBase+"pdf?"+pdfQuery.Encode(), "", "", true)
+		checkStatus(reverse, http.StatusOK)
+		var edit struct {
+			Code []compilejobs.CodePosition `json:"code"`
+		}
+		if err := json.Unmarshal(reverse.Body.Bytes(), &edit); err != nil ||
+			len(edit.Code) == 0 || edit.Code[0].File != "main.tex" || edit.Code[0].Line <= 0 {
+			t.Fatalf("PDF did not resolve to the compiled source: %s", reverse.Body)
+		}
+		sourceQuery.Set("file", "../main.tex")
+		checkStatus(request("GET", syncBase+"code?"+sourceQuery.Encode(), "", "", true), http.StatusBadRequest)
+		sourceQuery.Set("file", "missing.tex")
+		checkStatus(request("GET", syncBase+"code?"+sourceQuery.Encode(), "", "", true), http.StatusNotFound)
 	}
 
 	if chrome := os.Getenv("SYNTROFIC_TEX_CHROME"); chrome != "" {

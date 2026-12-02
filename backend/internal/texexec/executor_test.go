@@ -116,4 +116,27 @@ func TestPinnedSandboxCompiler(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("nested-source", func(t *testing.T) {
+		project := projects.Snapshot{RootDocumentPath: "article/main.tex", Compiler: "pdflatex",
+			Files: []projects.SnapshotFile{
+				{Path: "article/main.tex", Content: []byte("\\documentclass{article}\n\\begin{document}\n\\input{article/chapter.tex}\n\\end{document}\n")},
+				{Path: "article/chapter.tex", Content: []byte("First paragraph.\n\nSecond paragraph.\n")},
+			},
+		}
+		result, err := executor.Compile(t.Context(), compilejobs.Input{Snapshot: project})
+		if err != nil || result.Status != compilejobs.StatusSuccess {
+			t.Fatalf("nested compile status %s: %v\n%s", result.Status, err, result.Files["output.log"])
+		}
+		artifact := result.Files["output.synctex.gz"]
+		forward, err := executor.SyncTeX(t.Context(), compilejobs.SyncQuery{File: "article/chapter.tex", Line: 3, Column: 1}, artifact)
+		if err != nil || len(forward.PDF) == 0 {
+			t.Fatalf("nested source to PDF: %+v, %v", forward, err)
+		}
+		point := forward.PDF[0]
+		reverse, err := executor.SyncTeX(t.Context(), compilejobs.SyncQuery{Page: point.Page, H: point.H, V: point.V}, artifact)
+		if err != nil || len(reverse.Code) == 0 || reverse.Code[0].File != "article/chapter.tex" || reverse.Code[0].Line != 3 {
+			t.Fatalf("PDF to nested source: %+v, %v", reverse, err)
+		}
+	})
 }

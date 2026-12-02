@@ -40,6 +40,8 @@ type Executor struct {
 
 var _ compilejobs.Executor = (*Executor)(nil)
 
+var errOutputLimit = errors.New("sandbox output exceeds size limit")
+
 func New(socket string) (*Executor, error) {
 	if socket == "" {
 		socket = DefaultSocket
@@ -80,7 +82,7 @@ func (e *Executor) Check(ctx context.Context) error {
 	return nil
 }
 
-func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (result compilejobs.Result, err error) {
+func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (compilejobs.Result, error) {
 	snapshot := input.Snapshot
 	switch snapshot.Compiler {
 	case "latex", "pdflatex", "xelatex", "lualatex":
@@ -93,6 +95,24 @@ func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (result
 		return compilejobs.Result{}, err
 	}
 	defer os.RemoveAll(directory)
+	output, err := e.runSandbox(ctx, directory, defaultDuration, maxOutputBytes, "/bin/sh",
+		"-c", compileScript, "syntrofic-tex", snapshot.Compiler, snapshot.RootDocumentPath,
+		strconv.FormatBool(input.Draft), strconv.FormatBool(input.StopOnFirstError), strconv.FormatBool(input.FileLineErrors))
+	switch {
+	case ctx.Err() != nil:
+		return compilejobs.Result{}, ctx.Err()
+	case errors.Is(err, context.DeadlineExceeded):
+		return compilejobs.Result{Status: compilejobs.StatusTimedOut}, nil
+	case errors.Is(err, errOutputLimit):
+		return compilejobs.Result{Status: compilejobs.StatusFailure}, nil
+	case err != nil:
+		return compilejobs.Result{}, err
+	}
+	return readResult(output)
+}
+
+func (e *Executor) runSandbox(ctx context.Context, directory string, timeout time.Duration, maxOutput int,
+	entrypoint string, args ...string) (output []byte, err error) {
 	name := filepath.Base(directory)
 
 	// A deadline during create can leave a container behind. Naming it first
@@ -102,48 +122,45 @@ func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (result
 		defer cancel()
 		if output, deleteErr := e.docker(cleanup, "rm", "--force", name); deleteErr != nil &&
 			!bytes.Contains(output, []byte("No such container")) {
-			err = errors.Join(err, fmt.Errorf("remove compile sandbox: %w", deleteErr))
+			err = errors.Join(err, fmt.Errorf("remove TeX sandbox: %w", deleteErr))
 		}
 	}()
 
-	createCtx, cancelCreate := context.WithTimeout(ctx, 15*time.Second)
-	_, err = e.docker(createCtx, "create",
-		"--name="+name, "--pull=never", "--runtime=runsc", "--network=none", "--ipc=none",
+	sandbox := []string{"create",
+		"--name=" + name, "--pull=never", "--runtime=runsc", "--network=none", "--ipc=none",
 		"--read-only", "--user=tex", "--cap-drop=ALL", "--security-opt=no-new-privileges",
 		"--cpus=1", "--memory=768m", "--memory-swap=768m", "--pids-limit=128", "--log-driver=none",
-		"--mount", "type=bind,source="+filepath.Join(directory, "input")+",target=/input,readonly",
+		"--mount", "type=bind,source=" + filepath.Join(directory, "input") + ",target=/input,readonly",
 		"--tmpfs", "/work:size=192m,mode=1777,nosuid,nodev,noexec",
 		"--tmpfs", "/tmp:size=32m,mode=1777,nosuid,nodev,noexec",
 		"--env", "TEXMFVAR=/work/texmf-var", "--env", "TEXMFCONFIG=/work/texmf-config",
 		"--env", "XDG_CACHE_HOME=/work/cache",
-		"--entrypoint", "/bin/sh", Image, "-c", compileScript, "syntrofic-tex",
-		snapshot.Compiler, snapshot.RootDocumentPath, strconv.FormatBool(input.Draft),
-		strconv.FormatBool(input.StopOnFirstError), strconv.FormatBool(input.FileLineErrors))
+		"--entrypoint", entrypoint, Image}
+	createCtx, cancelCreate := context.WithTimeout(ctx, 15*time.Second)
+	_, err = e.docker(createCtx, append(sandbox, args...)...)
 	cancelCreate()
 	if err != nil {
-		return compilejobs.Result{}, fmt.Errorf("create compile sandbox: %w", err)
+		return nil, fmt.Errorf("create TeX sandbox: %w", err)
 	}
 
-	runCtx, cancelRun := context.WithTimeout(ctx, defaultDuration)
+	runCtx, cancelRun := context.WithTimeout(ctx, timeout)
 	defer cancelRun()
 	cmd := e.command(runCtx, "start", "--attach", name)
-	stdout, stderr := boundedOutput{limit: maxOutputBytes}, boundedOutput{limit: maxRuntimeLog}
+	stdout, stderr := boundedOutput{limit: maxOutput}, boundedOutput{limit: maxRuntimeLog}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		switch {
-		case ctx.Err() != nil:
-			return compilejobs.Result{}, ctx.Err()
 		case runCtx.Err() != nil:
-			return compilejobs.Result{Status: compilejobs.StatusTimedOut}, nil
+			return nil, runCtx.Err()
 		default:
 			// The attached output can include private source and file names.
-			return compilejobs.Result{}, fmt.Errorf("execute compile sandbox: %w", err)
+			return nil, fmt.Errorf("execute TeX sandbox: %w", err)
 		}
 	}
 	if stdout.exceeded {
-		return compilejobs.Result{Status: compilejobs.StatusFailure}, nil
+		return nil, errOutputLimit
 	}
-	return readResult(stdout.data.Bytes())
+	return stdout.data.Bytes(), nil
 }
 
 func stage(snapshot projects.Snapshot) (string, error) {

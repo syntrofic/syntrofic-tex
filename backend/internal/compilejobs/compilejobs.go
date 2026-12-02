@@ -114,9 +114,14 @@ func (s *Service) RunWorker(ctx context.Context, executor Executor, concurrency 
 	}
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &compileWorker{service: s, executor: executor})
+	queues := map[string]river.QueueConfig{queueName: {MaxWorkers: concurrency}}
+	if syncer, ok := executor.(syncExecutor); ok {
+		river.AddWorker(workers, &syncWorker{service: s, executor: syncer})
+		queues[syncQueue] = river.QueueConfig{MaxWorkers: min(concurrency, 4)}
+	}
 	worker, err := river.NewClient(riverdatabasesql.New(s.db), &river.Config{
 		Schema: queueSchema, Workers: workers,
-		Queues:               map[string]river.QueueConfig{queueName: {MaxWorkers: concurrency}},
+		Queues:               queues,
 		JobTimeout:           workerTimeout,
 		RescueStuckJobsAfter: 3 * time.Minute,
 	})
