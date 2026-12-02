@@ -6,7 +6,7 @@
 
 在本地 Linux 或本地 Linux 虚拟机内运行。安装 Go 1.25 或更新版本，并按 gVisor 文档注册 Docker 的 `runsc` 运行时，使用默认的 `systrap` 平台。Docker Engine 需要支持内存、交换空间、CPU 和进程数限制。rootless Docker 的资源限制依赖 cgroup v2 和 systemd。 [Docker 接入](https://gvisor.dev/docs/user_guide/quick_start/docker/) · [gVisor 平台](https://gvisor.dev/docs/user_guide/platforms/) · [rootless 资源限制](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources)
 
-在本目录预先拉取固定摘要的镜像。GHCR 的该镜像摘要包含 Linux amd64 和 arm64。
+在本目录预先拉取固定摘要的镜像。GHCR 的该镜像摘要包含 Linux amd64 和 arm64。 对应镜像约 9.3 GB（压缩后），请给下载和解包预留磁盘。
 
 ```sh
 docker pull ghcr.io/ayaka-notes/texlive-full:2026.1@sha256:78f172648c2740bf9fe838863c2123bb043e4283cc3ec424e77733054dca47aa
@@ -22,3 +22,10 @@ go run . -parallel 2
 - 每个容器限制为 1 核和 512 MiB 内存，交换空间配额为零。Docker 进程配额为 64，计入 gVisor 的宿主任务。工作和临时目录各自限额。宿主侧最多接收 2 MiB 的预定产物，超时或取消时清理容器。
 - 运行 `go run . -timeout 1ns` 可以单独验证宿主侧超时处理，预期退出失败且使用本次名称的容器被清理。并行验收使用独立容器、输入目录和产物目录。
 - 编译成功要求 PDF、Fandol 字体日志及 BibTeX 结果齐全，并验证 `paper.tex` 与第一页能通过 SyncTeX 双向定位。资源能力以 Docker Engine 报告和容器配置为准，实际 gVisor 行为仍需在目标 Linux 环境运行验收。
+
+
+## 本地验证记录
+
+2026-12-02 在 Apple Silicon 的 Ubuntu 26.04 本地虚拟机上，gVisor `release-20261123.2` 通过 rootful Docker 的最小容器测试。测试启用了断网、只读根文件系统、低权限用户和 CPU、内存及 PID 限制。相同虚拟机里，rootless Docker 在创建 `runsc` 容器时遇到 systemd 权限错误。
+
+中文论文样例通过原生 TinyTeX 2026 验证，生成了带参考文献的单页 PDF，SyncTeX 可在源码第 9 行与第 1 页之间双向定位。固定摘要的 Ayakaleaf 镜像与 `runsc` 组合仍待完整验收。
