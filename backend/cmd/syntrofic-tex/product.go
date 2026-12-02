@@ -16,6 +16,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/realtime"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/webpages"
@@ -45,6 +46,8 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 
 	router := http.NewServeMux()
 	identity.Register(router)
+	userPreferences := preferences.New(db)
+	userPreferences.Register(router)
 	userID := func(r *http.Request) (string, bool) { return auth.UserID(r.Context()) }
 	projectService, err := newProjects(db)
 	if err != nil {
@@ -64,10 +67,12 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 	if err := projectService.ConfigureSharing(os.Getenv("SYNTROFIC_TEX_SHARING_KEY"), mailConfig, liveEditor.PublishMembership); err != nil {
 		return nil, fmt.Errorf("configure project sharing: %w", err)
 	}
+	projectService.ConfigureGuestSharing(identity.SecureCookies(), os.Getenv("SYNTROFIC_TEX_ALLOW_ANONYMOUS_READ_AND_WRITE_SHARING") == "true")
 	projectService.Register(router, userID)
 	registerMessages(router, db, userID)
 	collaboration.Register(router, documents, projectService, userID)
 	review := annotations.New(db, liveEditor.PublishReviewEvent)
+	review.SetTrackedChanges(documents, projectService.LockProjectEvents, liveEditor.PublishTrackedChanges)
 	liveEditor.SetReview(review)
 	liveEditor.Register(router)
 	review.Register(router)
@@ -78,6 +83,9 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 		return nil, fmt.Errorf("configure compile service: %w", err)
 	}
 	compilations.Register(router)
+	if pandocConversionsEnabled() {
+		compilations.RegisterDocumentConversions(router)
+	}
 
 	csrf := func(r *http.Request) string { return auth.CSRFToken(r.Context()) }
 	if frontendDir != "" {
@@ -90,6 +98,13 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("configure upstream pages: %w", err)
 		}
+		pages.SetPandocConversions(pandocConversionsEnabled())
+		if err := pages.RegisterPreferences(router, userPreferences.Load); err != nil {
+			return nil, fmt.Errorf("configure upstream preferences: %w", err)
+		}
+		if err := pages.RegisterAccountSessions(router, identity); err != nil {
+			return nil, fmt.Errorf("configure upstream account sessions: %w", err)
+		}
 		pages.Register(router)
 		if err := pages.RegisterEditor(router, projectService.OpenProject); err != nil {
 			return nil, fmt.Errorf("configure upstream editor: %w", err)
@@ -99,7 +114,7 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 		}
 	}
 
-	return identity.Middleware(httpapp.ProtectSessionWrites(csrf, router)), nil
+	return identity.Middleware(projectService.GuestMiddleware(httpapp.ProtectSessionWrites(csrf, router))), nil
 }
 
 func newProjects(db *sql.DB) (*projects.Service, error) {

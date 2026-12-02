@@ -29,6 +29,11 @@ func runWorker(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 	if err := executor.Check(ctx); err != nil {
 		return fmt.Errorf("compile runtime unavailable: %w", err)
 	}
+	if pandocConversionsEnabled() {
+		if err := executor.CheckPandoc(ctx); err != nil {
+			return fmt.Errorf("document conversion runtime unavailable: %w", err)
+		}
+	}
 	projectService, err := newProjects(db)
 	if err != nil {
 		return err
@@ -37,6 +42,13 @@ func runWorker(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("configure compile worker: %w", err)
 	}
+	if pandocConversionsEnabled() {
+		compilations.EnableDocumentConversions()
+	}
 	logger.Info("Go compile worker starting", "concurrency", concurrency)
 	return compilations.RunWorker(ctx, executor, concurrency)
+}
+
+func pandocConversionsEnabled() bool {
+	return os.Getenv("SYNTROFIC_TEX_ENABLE_PANDOC") == "true"
 }

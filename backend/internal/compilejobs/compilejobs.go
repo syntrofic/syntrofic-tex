@@ -54,9 +54,14 @@ type Executor interface {
 }
 
 type Service struct {
-	db       *sql.DB
-	projects *projects.Service
-	queue    *river.Client[*sql.Tx]
+	db          *sql.DB
+	projects    *projects.Service
+	queue       *river.Client[*sql.Tx]
+	conversions bool
+}
+
+func (s *Service) EnableDocumentConversions() {
+	s.conversions = true
 }
 
 func New(db *sql.DB, projectService *projects.Service) (*Service, error) {
@@ -113,6 +118,7 @@ func (s *Service) RunWorker(ctx context.Context, executor Executor, concurrency 
 		return errors.New("compile worker requires an executor and positive concurrency")
 	}
 	workers := river.NewWorkers()
+	var periodic []*river.PeriodicJob
 	river.AddWorker(workers, &compileWorker{service: s, executor: executor})
 	queues := map[string]river.QueueConfig{queueName: {MaxWorkers: concurrency}}
 	if syncer, ok := executor.(syncExecutor); ok {
@@ -123,9 +129,26 @@ func (s *Service) RunWorker(ctx context.Context, executor Executor, concurrency 
 		river.AddWorker(workers, &wordCountWorker{service: s, executor: counter})
 		queues[wordCountQueue] = river.QueueConfig{MaxWorkers: min(concurrency, 4)}
 	}
+	if s.conversions {
+		pandoc, ok := executor.(conversionExecutor)
+		if !ok {
+			return errors.New("compile worker has no document conversion executor")
+		}
+		river.AddWorker(workers, &conversionWorker{service: s, executor: pandoc})
+		river.AddWorker(workers, &conversionCleanupWorker{db: s.db})
+		queues[conversionQueue] = river.QueueConfig{MaxWorkers: concurrency}
+		periodic = append(periodic, river.NewPeriodicJob(
+			river.PeriodicInterval(time.Minute),
+			func() (river.JobArgs, *river.InsertOpts) {
+				return conversionCleanupArgs{}, &river.InsertOpts{Queue: conversionQueue}
+			},
+			&river.PeriodicJobOpts{ID: "expire_document_conversions", RunOnStart: true},
+		))
+	}
 	worker, err := river.NewClient(riverdatabasesql.New(s.db), &river.Config{
 		Schema: queueSchema, Workers: workers,
 		Queues:               queues,
+		PeriodicJobs:         periodic,
 		JobTimeout:           workerTimeout,
 		RescueStuckJobsAfter: 3 * time.Minute,
 	})

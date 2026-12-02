@@ -29,7 +29,7 @@ var (
 	errInvalidZIP     = errors.New("Invalid ZIP file")
 	errEmptyZIP       = errors.New("Empty ZIP file")
 	errZIPTooLarge    = errors.New("The ZIP file contains too much uncompressed data or too many files")
-	errUploadTooLarge = errors.New("File is too large")
+	ErrUploadTooLarge = errors.New("File is too large")
 	drivePath         = regexp.MustCompile(`^[A-Za-z]:`)
 	latexClass        = regexp.MustCompile(`(?m)^[\t ]*\\documentclass`)
 	latexTitle        = regexp.MustCompile(`\\[tT]itle\*?\s*[\{\[]([^\}\]\r\n]+)[\}\]]`)
@@ -43,11 +43,21 @@ type archiveEntry struct {
 // ImportZIP creates a project from a bounded ZIP archive. The entire project tree
 // and its database attachments become visible in one transaction.
 func (s *Service) ImportZIP(ctx context.Context, userID, filename string, archive io.ReaderAt, size int64) (string, error) {
+	return s.importZip(ctx, userID, filename, archive, size, "")
+}
+
+// ImportConvertedDocument stores a Pandoc-created project, including its
+// LuaLaTeX setting, in the same transaction as the converted files.
+func (s *Service) ImportConvertedDocument(ctx context.Context, userID, archiveName string, archive io.ReaderAt, size int64) (string, error) {
+	return s.importZip(ctx, userID, archiveName, archive, size, "lualatex")
+}
+
+func (s *Service) importZip(ctx context.Context, userID, filename string, archive io.ReaderAt, size int64, compiler string) (string, error) {
 	if err := invalidOwner(userID); err != nil {
 		return "", err
 	}
 	if size > maxArchiveBytes {
-		return "", errUploadTooLarge
+		return "", ErrUploadTooLarge
 	}
 	entries, err := planArchive(archive, size)
 	if err != nil {
@@ -148,7 +158,8 @@ func (s *Service) ImportZIP(ctx context.Context, userID, filename string, archiv
 		return "", err
 	}
 	_, err = tx.ExecContext(ctx, `
-		UPDATE syntrofic_tex.projects SET name = $2, root_doc_id = $3 WHERE id = $1`, projectID, name, stringPointer(main.id))
+		UPDATE syntrofic_tex.projects SET name = $2, root_doc_id = $3, compiler = coalesce(nullif($4, ''), compiler)
+		WHERE id = $1`, projectID, name, stringPointer(main.id), compiler)
 	if err != nil {
 		return "", err
 	}

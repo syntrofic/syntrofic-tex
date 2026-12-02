@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/riverqueue/river"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 type compileWorker struct {
@@ -66,18 +67,25 @@ func (w *compileWorker) Work(ctx context.Context, job *river.Job[compileArgs]) e
 }
 
 func (w *compileWorker) execute(ctx context.Context, input Input) (Result, error) {
-	for i := range input.Snapshot.Files {
-		file := &input.Snapshot.Files[i]
+	if err := resolveSnapshotImages(ctx, w.service.projects, &input.Snapshot); err != nil {
+		return Result{}, err
+	}
+	return w.executor.Compile(ctx, input)
+}
+
+func resolveSnapshotImages(ctx context.Context, projectService *projects.Service, snapshot *projects.Snapshot) error {
+	for i := range snapshot.Files {
+		file := &snapshot.Files[i]
 		if file.Image == nil {
 			continue
 		}
-		content, err := w.service.projects.ResolveImage(ctx, *file)
+		content, err := projectService.ResolveImage(ctx, *file)
 		if err != nil {
-			return Result{}, err
+			return err
 		}
 		file.Content = content
 	}
-	return w.executor.Compile(ctx, input)
+	return nil
 }
 
 func (s *Service) watchBuild(ctx context.Context, buildID string, attempt int, stop context.CancelFunc) {

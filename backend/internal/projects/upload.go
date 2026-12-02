@@ -12,7 +12,8 @@ type uploadResult struct {
 	Error     string `json:"error,omitempty"`
 }
 
-func receiveUpload(w http.ResponseWriter, r *http.Request) (multipart.File, int64, string, error) {
+// ReceiveProjectUpload reads the upstream Uppy single-file request.
+func ReceiveProjectUpload(w http.ResponseWriter, r *http.Request) (multipart.File, int64, string, error) {
 	part, err := receiveUploadPart(w, r)
 	if err != nil {
 		return nil, 0, "", err
@@ -30,7 +31,7 @@ func receiveUploadPart(w http.ResponseWriter, r *http.Request) (*multipart.FileH
 	if err := r.ParseMultipartForm(512 << 10); err != nil {
 		var limit *http.MaxBytesError
 		if errors.As(err, &limit) {
-			return nil, errUploadTooLarge
+			return nil, ErrUploadTooLarge
 		}
 		return nil, ErrInvalid
 	}
@@ -39,13 +40,13 @@ func receiveUploadPart(w http.ResponseWriter, r *http.Request) (*multipart.FileH
 		return nil, ErrInvalid
 	}
 	if files[0].Size > maxArchiveBytes {
-		return nil, errUploadTooLarge
+		return nil, ErrUploadTooLarge
 	}
 	return files[0], nil
 }
 
 func (s *Service) uploadZIP(w http.ResponseWriter, r *http.Request, userID string) error {
-	f, size, name, err := receiveUpload(w, r)
+	f, size, name, err := ReceiveProjectUpload(w, r)
 	if r.MultipartForm != nil {
 		defer r.MultipartForm.RemoveAll()
 	}
@@ -69,7 +70,7 @@ func writeUploadError(w http.ResponseWriter, err error) {
 		status, message = http.StatusUnprocessableEntity, err.Error()
 	case errors.Is(err, ErrInvalid):
 		status, message = http.StatusBadRequest, "Invalid upload"
-	case errors.Is(err, errUploadTooLarge):
+	case errors.Is(err, ErrUploadTooLarge):
 		status, message = http.StatusRequestEntityTooLarge, err.Error()
 	case errors.Is(err, ErrImageStoreUnavailable):
 		status, message = http.StatusServiceUnavailable, err.Error()

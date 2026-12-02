@@ -40,6 +40,7 @@ go run ./cmd/syntrofic-tex migrate
 | `SYNTROFIC_TEX_OIDC_REDIRECT_URL` | 指向 Go 服务的回调 URL。本机默认路径为 `/auth/callback`。 |
 | `SYNTROFIC_TEX_FRONTEND_DIR` | 前端构建的产物目录，如 `frontend/dist` 的绝对路径。 |
 | `SYNTROFIC_TEX_SHARING_KEY` | 启用可复用分享链接。使用 32 字节的无填充 Base64URL 编码。 |
+| `SYNTROFIC_TEX_ALLOW_ANONYMOUS_READ_AND_WRITE_SHARING` | 设置为 `true` 时允许旧版编辑链接授予匿名写权限。现代可复用链接的匿名访问保持只读。 |
 | `SYNTROFIC_TEX_PUBLIC_URL`、`SYNTROFIC_TEX_SMTP_ADDRESS`、`SYNTROFIC_TEX_SMTP_FROM` | 配置邀请邮件的站点 URL、本地验收 SMTP 地址及发件地址。 |
 | `SYNTROFIC_TEX_SMTP_USERNAME`、`SYNTROFIC_TEX_SMTP_PASSWORD` | SMTP 启用身份验证时从运行环境注入。 |
 
@@ -52,6 +53,16 @@ go run ./cmd/syntrofic-tex migrate
 在本地 Linux 或 Linux 虚拟机配置 Docker 与 gVisor `runsc`，提前拉取 [固定 TeX Live 镜像](../prototypes/compile-sandbox/README.md)。使用与主服务相同的 PostgreSQL 数据库，通过 `go run ./cmd/syntrofic-tex worker` 启动编译进程。默认 Docker socket 为 `/var/run/docker.sock`，可以通过 `SYNTROFIC_TEX_DOCKER_SOCKET` 指定本地 Unix socket。使用 `SYNTROFIC_TEX_COMPILE_CONCURRENCY` 调整并行任务数，默认 2。
 
 同一 worker 提供 SyncTeX 双向定位和 TeXcount。SyncTeX 使用已授权构建的映射，TeXcount 读取已保存的源码，可在首次编译前执行。自动编译可复用同一快照和编译参数的 PDF。编辑器的清缓存操作会取消该用户对此项目旧构建的自动复用资格。
+
+### 文档转换
+
+给 Go 主服务和 worker 同时设置 `SYNTROFIC_TEX_ENABLE_PANDOC=true`。启动 worker 前，在本地 Docker 中准备固定的 Pandoc 镜像。
+
+```sh
+docker pull docker.io/pandoc/core:3.9@sha256:bfca0ecc070ece31b6f56ba668446ab2dc9c973047eebb57b4d0710de8b91d0b
+```
+
+Word 和 Markdown 可从项目列表导入为 LuaLaTeX 项目。编辑器可导出 Word 文件，或下载带媒体的 Markdown 与 HTML ZIP。Go worker 在断网的 gVisor 沙箱内转换，导出下载链接在转换完成后有效一分钟。
 
 ## 本地集成测试
 
@@ -70,3 +81,5 @@ go run ./cmd/syntrofic-tex migrate
 | `SYNTROFIC_TEX_TEST_DOCKER_SOCKET` | 在本地 Linux 运行固定 TeX Live 镜像编译验收。 |
 
 在产品测试使用的数据库上运行真实 worker 后，给该测试设置 `SYNTROFIC_TEX_PRODUCT_TEST_REAL_COMPILE=1`，验证编译、授权 PDF 下载、自动预览缓存、原版 SyncTeX 控件和字数统计模态框。
+
+同时设置 `SYNTROFIC_TEX_ENABLE_PANDOC=true` 与 `SYNTROFIC_TEX_PRODUCT_TEST_PANDOC=1` 可验证原版文档导入及导出。设置 `SYNTROFIC_TEX_TEST_PANDOC=1` 和本地 Docker socket，可独立验证固定 Pandoc 镜像的中文与媒体转换。

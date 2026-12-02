@@ -133,6 +133,9 @@ func TestProductProjectListUsesPostgreSQLSession(t *testing.T) {
 	}
 	checkStatus(request("GET", "/system/messages", "", "", true), 200)
 	checkStatus(request("GET", "/project/"+result.ID+"/metadata", "", "", true), 200)
+	if os.Getenv("SYNTROFIC_TEX_PRODUCT_TEST_PANDOC") == "1" {
+		verifyProductConversions(t, db, handler, user, token, meta[1], result.ID)
+	}
 	if os.Getenv("SYNTROFIC_TEX_PRODUCT_TEST_REAL_COMPILE") == "1" {
 		wordCountURL := "/project/" + result.ID + "/wordcount?rootResourcePath=%2Fmain.tex"
 		checkStatus(request("GET", wordCountURL, "", "", false), http.StatusUnauthorized)
@@ -264,6 +267,16 @@ func TestProductProjectListUsesPostgreSQLSession(t *testing.T) {
 		editor.Env = append(os.Environ(), "SYNTROFIC_TEX_BROWSER_TEST_SESSION="+token)
 		if output, err := editor.CombinedOutput(); err != nil {
 			t.Fatalf("original editor failed against the product handler: %v\n%s", err, output)
+		}
+		if os.Getenv("SYNTROFIC_TEX_PRODUCT_TEST_PANDOC") == "1" {
+			conversion := exec.CommandContext(ctx, "node",
+				filepath.Join(repo, "backend", "frontend", "test-document-conversion.cjs"),
+				filepath.Join(repo, "prototypes", "collaboration", "node_modules", "playwright-core"),
+				chrome, server.URL)
+			conversion.Env = append(os.Environ(), "SYNTROFIC_TEX_BROWSER_TEST_SESSION="+token)
+			if output, err := conversion.CombinedOutput(); err != nil {
+				t.Fatalf("original document conversion flow failed: %v\n%s", err, output)
+			}
 		}
 	}
 }

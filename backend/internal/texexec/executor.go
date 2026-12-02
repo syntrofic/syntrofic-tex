@@ -112,7 +112,12 @@ func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (compil
 }
 
 func (e *Executor) runSandbox(ctx context.Context, directory string, timeout time.Duration, maxOutput int,
-	entrypoint string, args ...string) (output []byte, err error) {
+	entrypoint string, args ...string) ([]byte, error) {
+	return e.runSandboxInImage(ctx, directory, timeout, maxOutput, Image, "tex", entrypoint, args...)
+}
+
+func (e *Executor) runSandboxInImage(ctx context.Context, directory string, timeout time.Duration,
+	maxOutput int, image, user, entrypoint string, args ...string) (output []byte, err error) {
 	name := filepath.Base(directory)
 
 	// A deadline during create can leave a container behind. Naming it first
@@ -128,14 +133,14 @@ func (e *Executor) runSandbox(ctx context.Context, directory string, timeout tim
 
 	sandbox := []string{"create",
 		"--name=" + name, "--pull=never", "--runtime=runsc", "--network=none", "--ipc=none",
-		"--read-only", "--user=tex", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+		"--read-only", "--user=" + user, "--cap-drop=ALL", "--security-opt=no-new-privileges",
 		"--cpus=1", "--memory=768m", "--memory-swap=768m", "--pids-limit=128", "--log-driver=none",
 		"--mount", "type=bind,source=" + filepath.Join(directory, "input") + ",target=/input,readonly",
 		"--tmpfs", "/work:size=192m,mode=1777,nosuid,nodev,noexec",
 		"--tmpfs", "/tmp:size=32m,mode=1777,nosuid,nodev,noexec",
 		"--env", "TEXMFVAR=/work/texmf-var", "--env", "TEXMFCONFIG=/work/texmf-config",
 		"--env", "XDG_CACHE_HOME=/work/cache",
-		"--entrypoint", entrypoint, Image}
+		"--entrypoint", entrypoint, image}
 	createCtx, cancelCreate := context.WithTimeout(ctx, 15*time.Second)
 	_, err = e.docker(createCtx, append(sandbox, args...)...)
 	cancelCreate()

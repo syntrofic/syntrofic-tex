@@ -15,7 +15,10 @@ func (s *Service) runTool(ctx context.Context, queue string, args river.JobArgs,
 	if err != nil {
 		return err
 	}
-	id := inserted.Job.ID
+	return s.waitTool(ctx, inserted.Job.ID, output)
+}
+
+func (s *Service) waitTool(ctx context.Context, id int64, output any) error {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -28,6 +31,9 @@ func (s *Service) runTool(ctx context.Context, queue string, args river.JobArgs,
 		case rivertype.JobStateCancelled, rivertype.JobStateDiscarded:
 			return errors.New("sandboxed tool failed")
 		case rivertype.JobStateCompleted:
+			if output == nil {
+				return nil
+			}
 			var meta struct {
 				Output json.RawMessage `json:"output"`
 			}

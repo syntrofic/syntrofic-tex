@@ -147,7 +147,7 @@ func (s *Service) uploadEditorFile(w http.ResponseWriter, r *http.Request, userI
 		return writeEditorUploadError(w, err)
 	}
 	if len(data) > maxAttachmentBytes {
-		return writeEditorUploadError(w, errUploadTooLarge)
+		return writeEditorUploadError(w, ErrUploadTooLarge)
 	}
 	result, err := s.saveEditorUpload(r.Context(), userID, projectID, target, data)
 	if err != nil {
@@ -182,7 +182,7 @@ func writeEditorUploadError(w http.ResponseWriter, err error) error {
 		message = "project_has_too_many_files"
 	case errors.Is(err, ErrConflict):
 		message = "duplicate_file_name"
-	case errors.Is(err, errUploadTooLarge):
+	case errors.Is(err, ErrUploadTooLarge):
 		status, message = http.StatusRequestEntityTooLarge, "file_too_large"
 	case errors.Is(err, errImageRejected):
 		message = "upload_failed"
