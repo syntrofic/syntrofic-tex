@@ -22,7 +22,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
-type chatTestUser struct {
+type productTestUser struct {
 	id      string
 	session string
 	csrf    string
@@ -45,32 +45,16 @@ func TestProductProjectChat(t *testing.T) {
 	if err := compilejobs.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	discovery := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/.well-known/openid-configuration" {
-			http.NotFound(w, r)
-			return
-		}
-		origin := "http://" + r.Host
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"issuer": origin, "authorization_endpoint": origin + "/authorize",
-			"token_endpoint": origin + "/token", "jwks_uri": origin + "/jwks",
-		})
-	}))
-	defer discovery.Close()
-	t.Setenv("SYNTROFIC_TEX_OIDC_ISSUER", discovery.URL)
-	t.Setenv("SYNTROFIC_TEX_OIDC_CLIENT_ID", "test-chat")
-	t.Setenv("SYNTROFIC_TEX_OIDC_CLIENT_SECRET", "test-chat")
-	t.Setenv("SYNTROFIC_TEX_OIDC_REDIRECT_URL", "http://127.0.0.1:8080/auth/callback")
+	configureProductTestOIDC(t)
 	handler, err := newProduct(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	owner := createChatTestUser(t, db, "Owner")
-	member := createChatTestUser(t, db, "Reader")
-	restricted := createChatTestUser(t, db, "Restricted")
-	outsider := createChatTestUser(t, db, "Outsider")
+	owner := createProductTestUser(t, db, "Owner")
+	member := createProductTestUser(t, db, "Reader")
+	restricted := createProductTestUser(t, db, "Restricted")
+	outsider := createProductTestUser(t, db, "Outsider")
 	project, err := projects.New(db).Create(ctx, owner.id, "Local project chat", "")
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +82,7 @@ func TestProductProjectChat(t *testing.T) {
 		INSERT INTO syntrofic_tex.project_legacy_members (project_id, user_id) VALUES ($1, $2)`, project.ID, restricted.id)
 
 	path := "/project/" + project.ID + "/messages"
-	request := func(user chatTestUser, method, path, body string, want int) *httptest.ResponseRecorder {
+	request := func(user productTestUser, method, path, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		if user.session != "" {
@@ -122,7 +106,7 @@ func TestProductProjectChat(t *testing.T) {
 		Timestamp int64  `json:"timestamp"`
 		EditedAt  *int64 `json:"edited_at"`
 	}
-	list := func(user chatTestUser, query string) []storedMessage {
+	list := func(user productTestUser, query string) []storedMessage {
 		t.Helper()
 		response := request(user, http.MethodGet, path+query, "", http.StatusOK)
 		var messages []storedMessage
@@ -132,11 +116,11 @@ func TestProductProjectChat(t *testing.T) {
 		return messages
 	}
 
-	request(chatTestUser{}, http.MethodGet, path, "", http.StatusUnauthorized)
+	request(productTestUser{}, http.MethodGet, path, "", http.StatusUnauthorized)
 	request(outsider, http.MethodGet, path, "", http.StatusNotFound)
 	request(restricted, http.MethodGet, path, "", http.StatusForbidden)
 	request(restricted, http.MethodPost, path, `{"content":"blocked"}`, http.StatusForbidden)
-	request(chatTestUser{session: owner.session}, http.MethodPost, path, `{"content":"CSRF required"}`, http.StatusForbidden)
+	request(productTestUser{session: owner.session}, http.MethodPost, path, `{"content":"CSRF required"}`, http.StatusForbidden)
 	request(owner, http.MethodPost, path, `{"content":""}`, http.StatusBadRequest)
 	request(owner, http.MethodPost, path, `{"content":"作者的消息🧪","client_id":"browser-owner"}`, http.StatusNoContent)
 	request(member, http.MethodPost, path, `{"content":"直接受邀的只读成员"}`, http.StatusNoContent)
@@ -190,23 +174,50 @@ func TestProductProjectChat(t *testing.T) {
 	}
 }
 
-func createChatTestUser(t *testing.T, db *sql.DB, name string) chatTestUser {
+func createProductTestUser(t *testing.T, db *sql.DB, name string) productTestUser {
 	t.Helper()
 	var id [12]byte
-	var entropy [32]byte
 	rand.Read(id[:])
-	rand.Read(entropy[:])
-	user := chatTestUser{id: hex.EncodeToString(id[:]), session: base64.RawURLEncoding.EncodeToString(entropy[:])}
-	csrf := sha256.Sum256([]byte("syntrofic-tex:csrf:" + user.session))
-	user.csrf = hex.EncodeToString(csrf[:])
+	userID := hex.EncodeToString(id[:])
 	_, err := db.ExecContext(t.Context(), `
 		INSERT INTO syntrofic_tex.users (id, issuer, subject, email, first_name)
-		VALUES ($1, 'chat-test', $1, $1 || '@example.test', $2)`, user.id, name)
+		VALUES ($1, 'product-test', $1, $1 || '@example.test', $2)`, userID, name)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return createProductTestSession(t, db, userID)
+}
+
+func configureProductTestOIDC(t *testing.T) {
+	t.Helper()
+	discovery := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/openid-configuration" {
+			http.NotFound(w, r)
+			return
+		}
+		origin := "http://" + r.Host
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"issuer": origin, "authorization_endpoint": origin + "/authorize",
+			"token_endpoint": origin + "/token", "jwks_uri": origin + "/jwks",
+		})
+	}))
+	t.Cleanup(discovery.Close)
+	t.Setenv("SYNTROFIC_TEX_OIDC_ISSUER", discovery.URL)
+	t.Setenv("SYNTROFIC_TEX_OIDC_CLIENT_ID", "local-product-test")
+	t.Setenv("SYNTROFIC_TEX_OIDC_CLIENT_SECRET", "local-product-test")
+	t.Setenv("SYNTROFIC_TEX_OIDC_REDIRECT_URL", "http://127.0.0.1:8080/auth/callback")
+}
+
+func createProductTestSession(t *testing.T, db *sql.DB, userID string) productTestUser {
+	t.Helper()
+	var entropy [32]byte
+	rand.Read(entropy[:])
+	user := productTestUser{id: userID, session: base64.RawURLEncoding.EncodeToString(entropy[:])}
+	csrf := sha256.Sum256([]byte("syntrofic-tex:csrf:" + user.session))
+	user.csrf = hex.EncodeToString(csrf[:])
 	hash := sha256.Sum256([]byte(user.session))
-	_, err = db.ExecContext(t.Context(), `
+	_, err := db.ExecContext(t.Context(), `
 		INSERT INTO syntrofic_tex.sessions (token_hash, user_id, expires_at)
 		VALUES ($1, $2, CURRENT_TIMESTAMP + interval '1 hour')`, hash[:], user.id)
 	if err != nil {
