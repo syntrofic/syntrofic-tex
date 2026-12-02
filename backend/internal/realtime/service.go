@@ -17,6 +17,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
 )
 
 const (
@@ -35,11 +36,13 @@ type projectReader interface {
 }
 
 type Service struct {
-	projects  projectReader
-	documents *collaboration.Store
-	review    *annotations.Service
-	identity  *auth.Service
-	lifetime  context.Context
+	projects        projectReader
+	documents       *collaboration.Store
+	review          *annotations.Service
+	identity        *auth.Service
+	lifetime        context.Context
+	maintenance     *siteops.Service
+	maintenanceWake chan struct{}
 
 	mu      sync.Mutex
 	tickets map[string]handshake
@@ -62,15 +65,19 @@ type cursor struct {
 }
 
 type peer struct {
-	id, project string
-	user        auth.User
-	socket      *websocket.Conn
-	position    *cursor
-	room        *room
-	request     *http.Request
-	wasmDocs    map[string]bool
-	restricted  bool
-	guest       bool
+	id, project          string
+	user                 auth.User
+	socket               *websocket.Conn
+	position             *cursor
+	room                 *room
+	request              *http.Request
+	wasmDocs             map[string]bool
+	restricted           bool
+	guest                bool
+	ready                bool
+	disconnectGeneration int64
+	disconnectDeadline   time.Time
+	maintenanceWrites    sync.Mutex
 }
 
 func New(ctx context.Context, projects projectReader, documents *collaboration.Store, identity *auth.Service) *Service {
@@ -87,6 +94,9 @@ func (s *Service) Register(mux *http.ServeMux) {
 }
 
 func (s *Service) handshake(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.admitEditor(w, r); !ok {
+		return
+	}
 	projectID := r.URL.Query().Get("projectId")
 	user, _, ok := s.socketUser(r, projectID)
 	if !ok {
@@ -159,6 +169,10 @@ func (client *peer) authorID() string {
 }
 
 func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
+	admission, open := s.admitEditor(w, r)
+	if !open {
+		return
+	}
 	session := r.PathValue("session")
 	user, guest, ok := s.socketUser(r, s.ticketProject(session))
 	if !ok {
@@ -193,7 +207,8 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(12 << 20)
 
 	client := &peer{id: session, project: ticket.project, user: user, socket: conn, request: r,
-		wasmDocs: make(map[string]bool), restricted: project.RestrictedTokenMember, guest: guest}
+		wasmDocs: make(map[string]bool), restricted: project.RestrictedTokenMember, guest: guest,
+		disconnectGeneration: admission.DisconnectGeneration}
 	s.join(client)
 	defer s.leave(client)
 
@@ -207,6 +222,9 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 		unlock()
 		return
 	}
+	s.mu.Lock()
+	client.ready = true
+	s.mu.Unlock()
 	unlock()
 
 	ctx, cancel := context.WithCancel(r.Context())

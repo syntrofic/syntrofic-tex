@@ -9,6 +9,9 @@ import (
 )
 
 func (s *Service) Register(mux *http.ServeMux) {
+	if s.config.SiteOperations != nil {
+		s.registerSiteForms(mux)
+	}
 	mux.HandleFunc("GET /admin/users/list", s.api(false, s.usersHTTP))
 	mux.HandleFunc("GET /admin/projects/list", s.api(false, s.projectsHTTP))
 	mux.HandleFunc("GET /admin/user/{userId}/projects/list", s.api(false, s.userProjectsHTTP))

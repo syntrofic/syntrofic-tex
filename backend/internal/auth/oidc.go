@@ -86,6 +86,9 @@ func New(ctx context.Context, db *sql.DB, cfg Config) (*Service, error) {
 	}, nil
 }
 
+// CallbackPath identifies the existing OIDC response route during maintenance.
+func (s *Service) CallbackPath() string { return s.callbackPath }
+
 func parseProviderURL(raw string, allowLoopback bool) (*url.URL, bool) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || strings.Contains(raw, "#") {

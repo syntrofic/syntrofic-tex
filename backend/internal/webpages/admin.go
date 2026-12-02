@@ -24,7 +24,7 @@ type adminPageData struct {
 	AdminDetail  any
 }
 
-// RegisterAdminPages connects the pinned administrative React pages to the
+// RegisterAdminPages connects the pinned administrative pages to the
 // same server-side permission check as their APIs.
 func (s *Service) RegisterAdminPages(mux *http.ServeMux, isAdmin func(string) bool, load AdminPageLoader) error {
 	if isAdmin == nil || load == nil {
@@ -34,6 +34,7 @@ func (s *Service) RegisterAdminPages(mux *http.ServeMux, isAdmin func(string) bo
 	for _, view := range []struct {
 		name, pattern string
 	}{
+		{"admin-site", "GET /admin"},
 		{"admin-users", "GET /admin/user"},
 		{"admin-user", "GET /admin/user/{userID}"},
 		{"admin-projects", "GET /admin/project"},

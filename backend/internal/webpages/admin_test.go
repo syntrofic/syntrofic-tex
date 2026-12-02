@@ -14,6 +14,7 @@ import (
 
 func TestOriginalAdminPagesHideBootstrapFromOrdinaryAccounts(t *testing.T) {
 	var artifacts fs.FS = fstest.MapFS{
+		"admin-site.gohtml":     {Data: []byte(`{{ range .AdminDetail }}{{ .Content }}{{ end }}`)},
 		"admin-users.gohtml":    {Data: []byte(`<meta name="ol-adminUsersInitialResult" content="{{ json .AdminResult }}">`)},
 		"admin-user.gohtml":     {Data: []byte(`<meta name="ol-adminUser" content="{{ json .AdminDetail }}">`)},
 		"admin-projects.gohtml": {Data: []byte(`<meta name="ol-adminUsersOptions" content="{{ json .AdminOptions }}">`)},
@@ -38,6 +39,9 @@ func TestOriginalAdminPagesHideBootstrapFromOrdinaryAccounts(t *testing.T) {
 			if id == "missing" {
 				return AdminView{}, fs.ErrNotExist
 			}
+			if kind == "admin-site" {
+				return AdminView{Detail: []struct{ Content string }{{"Status bulletin"}}}, nil
+			}
 			return AdminView{Result: []string{query.Get("q")}, Detail: id, Options: kind}, nil
 		}); err != nil {
 		t.Fatal(err)
@@ -56,6 +60,7 @@ func TestOriginalAdminPagesHideBootstrapFromOrdinaryAccounts(t *testing.T) {
 		t.Fatalf("ordinary account received an admin bootstrap: %d, %d loads", blocked.Code, calls)
 	}
 	for route, want := range map[string]string{
+		"/admin":              "Status bulletin",
 		"/admin/user?q=Local": "Local", "/admin/user/visible": "visible", "/admin/project": "admin-projects",
 		"/admin/project/sample": "sample",
 	} {

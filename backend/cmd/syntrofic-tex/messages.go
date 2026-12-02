@@ -6,12 +6,9 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
-)
 
-type siteMessage struct {
-	ID      string `json:"_id"`
-	Content string `json:"content"`
-}
+	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
+)
 
 // The upstream project list polls this route even on sites without messages.
 func registerMessages(mux *http.ServeMux, db *sql.DB, userID func(*http.Request) (string, bool),
@@ -43,26 +40,13 @@ func registerMessages(mux *http.ServeMux, db *sql.DB, userID func(*http.Request)
 		w.Header().Set("Cache-Control", "private, no-store")
 		_ = json.NewEncoder(w).Encode(userFeatures)
 	})
+	site := siteops.New(db)
 	mux.HandleFunc("GET /system/messages", func(w http.ResponseWriter, r *http.Request) {
-		messages := make([]siteMessage, 0)
-		_, signedIn := userID(r)
-		if signedIn {
-			rows, err := db.QueryContext(r.Context(), `
-				SELECT id, content FROM syntrofic_tex.system_messages ORDER BY created_at, id`)
+		messages := []siteops.Message{}
+		if _, signedIn := userID(r); signedIn {
+			var err error
+			messages, err = site.Messages(r.Context())
 			if err != nil {
-				http.Error(w, "site messages unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var message siteMessage
-				if err := rows.Scan(&message.ID, &message.Content); err != nil {
-					http.Error(w, "site messages unavailable", http.StatusServiceUnavailable)
-					return
-				}
-				messages = append(messages, message)
-			}
-			if rows.Err() != nil {
 				http.Error(w, "site messages unavailable", http.StatusServiceUnavailable)
 				return
 			}
