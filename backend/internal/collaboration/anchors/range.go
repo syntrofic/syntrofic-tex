@@ -35,6 +35,15 @@ func Create(text *ygo.Text, start, end int) (Range, error) {
 	return Range{Start: startAnchor, End: endAnchor}, nil
 }
 
+// CreatePoint anchors deleted text just before the next surviving character.
+func CreatePoint(text *ygo.Text, offset int) (Range, error) {
+	if offset < 0 || uint64(offset) > text.Length() {
+		return Range{}, ErrRange
+	}
+	anchor, err := encodedPosition(text, offset, 0)
+	return Range{Start: anchor, End: anchor}, err
+}
+
 func encodedPosition(text *ygo.Text, index int, association int64) (string, error) {
 	position, err := ygo.CreateRelativePositionFromTypeIndex(text, uint64(index), association)
 	if err != nil {
