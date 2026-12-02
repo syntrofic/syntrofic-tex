@@ -47,7 +47,7 @@ func (s *Service) CompileProject(ctx context.Context, userID, projectID string) 
 	case err != nil:
 		return result, err
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	waitCtx, cancel := context.WithTimeout(ctx, s.compileWaitTimeout())
 	defer cancel()
 	current, err := s.wait(waitCtx, userID, projectID, id)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {

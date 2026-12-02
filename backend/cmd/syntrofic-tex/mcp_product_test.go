@@ -145,6 +145,13 @@ func TestProductProjectMCP(t *testing.T) {
 	file := "sections/引言.tex"
 	call(writer, "write_file", map[string]any{"path": file, "content": "旧版本 😃"}, false)
 	call(writer, "edit_file", map[string]any{"path": file, "oldString": "旧版本", "newString": "新版本", "trackChanges": true}, false)
+	if _, err := db.ExecContext(ctx, `UPDATE syntrofic_tex.history_revisions SET changed_at=CURRENT_TIMESTAMP-interval '2 days'
+		WHERE project_id=$1 AND version<=2`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if oldest := call(reader, "read_file", map[string]any{"path": "main.tex", "version": 1}, false); !strings.Contains(oldest, "\\documentclass") {
+		t.Fatal("a collaborator could not read older self-hosted project history")
+	}
 	if text := call(reader, "read_file", map[string]any{"path": file}, false); text != "新版本 😃" {
 		t.Fatalf("project reader got %q", text)
 	}

@@ -11,11 +11,11 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
-// VersionAccess identifies a project member and the optional site-admin history entitlement.
+// VersionAccess identifies a project member and their history entitlement.
 type VersionAccess struct {
-	ProjectID     string
-	UserID        string
-	Administrator bool
+	ProjectID   string
+	UserID      string
+	FullHistory bool
 }
 
 type HistoryBatch struct {
@@ -71,8 +71,8 @@ func versionAuthor(author *user) *string {
 	return &output
 }
 
-func earliestVisibleVersion(ctx context.Context, tx *sql.Tx, access projectAccess, administrator bool) (int64, error) {
-	if administrator {
+func earliestVisibleVersion(ctx context.Context, tx *sql.Tx, access projectAccess, fullHistory bool) (int64, error) {
+	if fullHistory {
 		return 0, nil
 	}
 	var earliest int64
@@ -92,7 +92,7 @@ func earliestVisibleVersion(ctx context.Context, tx *sql.Tx, access projectAcces
 	return earliest, err
 }
 
-func checkVisibleVersions(ctx context.Context, tx *sql.Tx, access projectAccess, administrator bool, versions ...int64) error {
+func checkVisibleVersions(ctx context.Context, tx *sql.Tx, access projectAccess, fullHistory bool, versions ...int64) error {
 	for _, version := range versions {
 		if version > access.version {
 			return fmt.Errorf("Version %d not found, the latest is %d", version, access.version)
@@ -101,7 +101,7 @@ func checkVisibleVersions(ctx context.Context, tx *sql.Tx, access projectAccess,
 			return projects.ErrInvalid
 		}
 	}
-	first, err := earliestVisibleVersion(ctx, tx, access, administrator)
+	first, err := earliestVisibleVersion(ctx, tx, access, fullHistory)
 	if err != nil {
 		return err
 	}
@@ -133,7 +133,7 @@ func (s *Service) ListChanges(ctx context.Context, caller VersionAccess, before 
 		}
 		latest = min(latest, *before)
 	}
-	earliest, err := earliestVisibleVersion(ctx, tx, access, caller.Administrator)
+	earliest, err := earliestVisibleVersion(ctx, tx, access, caller.FullHistory)
 	if err != nil {
 		return result, err
 	}
@@ -183,7 +183,7 @@ func (s *Service) CompareVersions(ctx context.Context, caller VersionAccess, fro
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := checkVisibleVersions(ctx, tx, access, caller.Administrator, from, to); err != nil {
+	if err := checkVisibleVersions(ctx, tx, access, caller.FullHistory, from, to); err != nil {
 		return nil, err
 	}
 	if pathname != nil {
@@ -241,7 +241,7 @@ func (s *Service) ReadFileAtVersion(ctx context.Context, caller VersionAccess, p
 		return "", err
 	}
 	defer tx.Rollback()
-	if err := checkVisibleVersions(ctx, tx, access, caller.Administrator, version); err != nil {
+	if err := checkVisibleVersions(ctx, tx, access, caller.FullHistory, version); err != nil {
 		return "", err
 	}
 	snapshot, err := readSnapshot(ctx, tx, access.id, version)
@@ -291,7 +291,7 @@ func (s *Service) SaveVersion(ctx context.Context, caller VersionAccess, request
 	if requested != nil {
 		version = *requested
 	}
-	if err := checkVisibleVersions(ctx, tx, access, caller.Administrator, version); err != nil {
+	if err := checkVisibleVersions(ctx, tx, access, caller.FullHistory, version); err != nil {
 		return SavedVersion{}, err
 	}
 	item, err := insertLabel(ctx, tx, access, version, comment)
@@ -332,7 +332,7 @@ func (s *Service) RestoreVersion(ctx context.Context, caller VersionAccess, vers
 	if !canWrite(access.role) {
 		return errors.New("You cannot edit this project")
 	}
-	if err := checkVisibleVersions(ctx, tx, access, caller.Administrator, version); err != nil {
+	if err := checkVisibleVersions(ctx, tx, access, caller.FullHistory, version); err != nil {
 		return err
 	}
 	if pathname != nil {

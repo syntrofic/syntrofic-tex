@@ -23,6 +23,9 @@ import (
 
 const maxProjectEntries = 2000
 
+// FullProjectHistory is enabled by default in Ayakaleaf Pro self-hosted.
+const FullProjectHistory = true
+
 var (
 	ErrNotFound   = errors.New("not found")
 	ErrForbidden  = errors.New("forbidden")
@@ -515,7 +518,7 @@ func (s *Service) OpenProject(ctx context.Context, userID, projectID string) (Pr
 		Owner: owner, Members: members, Invites: invites, PrivilegeLevel: p.role,
 		EditAccessRequests: accessRequests, MyAccessRequest: myRequest, SharingLinksEnabled: s.sharing.linkKey != nil,
 		RestrictedTokenMember: p.legacyMember,
-		Features:              ProjectFeatures{Collaborators: -1, CompileTimeout: 60, CompileGroup: "standard"},
+		Features:              ProjectFeatures{Collaborators: -1, Versioning: FullProjectHistory && !p.legacyMember, CompileTimeout: s.compile.CompileTimeoutSeconds(), CompileGroup: "standard"},
 	}, tx.Commit()
 }
 

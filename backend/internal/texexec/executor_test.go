@@ -143,6 +143,21 @@ func TestPinnedSandboxCompiler(t *testing.T) {
 			t.Fatalf("word count with included nested file: %+v, %v", count, err)
 		}
 	})
+
+	t.Run("captured-timeout", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		project := projects.Snapshot{RootDocumentPath: "main.tex", Compiler: "pdflatex", Files: []projects.SnapshotFile{
+			{Path: "main.tex", Content: []byte(`\documentclass{article}
+\begin{document}
+\loop\iftrue\repeat
+\end{document}`)},
+		}}
+		result, err := executor.Compile(ctx, compilejobs.Input{Snapshot: project, TimeoutSeconds: 2})
+		if err != nil || result.Status != compilejobs.StatusTimedOut {
+			t.Fatalf("captured TeX timeout returned %q, %v", result.Status, err)
+		}
+	})
 }
 
 func TestPinnedSandboxUsesPriorAuxiliaries(t *testing.T) {

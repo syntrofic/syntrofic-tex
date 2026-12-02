@@ -38,6 +38,7 @@ type Input struct {
 	BuildID          string `json:",omitempty"`
 	Snapshot         projects.Snapshot
 	Execution        texprofiles.Execution `json:",omitzero"`
+	TimeoutSeconds   int                   `json:",omitempty"`
 	Draft            bool
 	StopOnFirstError bool
 	FileLineErrors   bool
@@ -121,10 +122,24 @@ func migrateOne(ctx context.Context, db *sql.DB, migrator *rivermigrate.Migrator
 }
 
 type compileArgs struct {
-	BuildID string `json:"build_id"`
+	BuildID        string `json:"build_id"`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
 }
 
 func (compileArgs) Kind() string { return "compile_project" }
+
+// The browser and MCP both wait beyond the TeX limit to allow sandbox setup,
+// cleanup, and publishing completed artifacts.
+func (s *Service) compileWaitTimeout() time.Duration {
+	return compileTimeout(s.projects.CompileProfiles(), 0) + time.Minute
+}
+
+func compileTimeout(catalog texprofiles.Catalog, captured int) time.Duration {
+	if captured <= 0 {
+		captured = catalog.CompileTimeoutSeconds()
+	}
+	return time.Duration(captured) * time.Second
+}
 
 func (s *Service) RunWorker(ctx context.Context, executor Executor, concurrency int) error {
 	if executor == nil || concurrency < 1 {

@@ -18,6 +18,10 @@ type compileWorker struct {
 	executor Executor
 }
 
+func (w *compileWorker) Timeout(job *river.Job[compileArgs]) time.Duration {
+	return compileTimeout(w.service.projects.CompileProfiles(), job.Args.TimeoutSeconds) + time.Minute
+}
+
 func (w *compileWorker) Work(ctx context.Context, job *river.Job[compileArgs]) error {
 	buildID := job.Args.BuildID
 	input, err := w.service.claim(ctx, buildID, job.Attempt)

@@ -383,7 +383,7 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 
 	t.Run("version tools reuse committed history and editor visibility", func(t *testing.T) {
 		member := history.VersionAccess{ProjectID: project.ID, UserID: reviewer}
-		admin := history.VersionAccess{ProjectID: project.ID, UserID: owner, Administrator: true}
+		admin := history.VersionAccess{ProjectID: project.ID, UserID: owner, FullHistory: true}
 		const mainPath = "main.tex"
 		body, err := versions.ReadFileAtVersion(ctx, member, mainPath, 1)
 		require(t, err)

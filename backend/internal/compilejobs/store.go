@@ -39,6 +39,7 @@ func (s *Service) submit(ctx context.Context, userID string, input Input, allowC
 		return "", errUnsupportedImage
 	}
 	input.Execution = execution
+	input.TimeoutSeconds = s.projects.CompileProfiles().CompileTimeoutSeconds()
 	input.Snapshot.Files = slices.Clone(input.Snapshot.Files)
 	for i := range input.Snapshot.Files {
 		file := &input.Snapshot.Files[i]
@@ -113,7 +114,7 @@ func (s *Service) submit(ctx context.Context, userID string, input Input, allowC
 	if err != nil {
 		return "", err
 	}
-	job, err := s.queue.InsertTx(ctx, tx, compileArgs{BuildID: id}, &river.InsertOpts{Queue: queueName, MaxAttempts: 3})
+	job, err := s.queue.InsertTx(ctx, tx, compileArgs{BuildID: id, TimeoutSeconds: input.TimeoutSeconds}, &river.InsertOpts{Queue: queueName, MaxAttempts: 3})
 	if err != nil {
 		return "", err
 	}

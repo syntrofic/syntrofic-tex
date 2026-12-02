@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -108,7 +107,7 @@ func (s *Service) compileHTTP(w http.ResponseWriter, r *http.Request, userID str
 		writeHTTPError(w, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), s.compileWaitTimeout())
 	defer cancel()
 	completed, err := s.wait(ctx, userID, projectID, id)
 	if errors.Is(err, context.DeadlineExceeded) && r.Context().Err() == nil {

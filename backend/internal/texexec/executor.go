@@ -24,12 +24,11 @@ import (
 )
 
 const (
-	Image           = texprofiles.DefaultImage
-	DefaultSocket   = "/var/run/docker.sock"
-	maxInputBytes   = 256 << 20
-	maxOutputBytes  = 32 << 20
-	maxRuntimeLog   = 16 << 10
-	defaultDuration = 45 * time.Second
+	Image          = texprofiles.DefaultImage
+	DefaultSocket  = "/var/run/docker.sock"
+	maxInputBytes  = 256 << 20
+	maxOutputBytes = 32 << 20
+	maxRuntimeLog  = 16 << 10
 )
 
 //go:embed compile.sh
@@ -128,7 +127,11 @@ func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (compil
 			cacheMount = append(cacheMount, mount...)
 		}
 	}
-	output, err := e.runSandboxCustom(ctx, directory, defaultDuration, maxOutputBytes+compilejobs.MaxAuxiliaryBytes,
+	seconds := input.TimeoutSeconds
+	if seconds <= 0 {
+		seconds = e.profiles.CompileTimeoutSeconds()
+	}
+	output, err := e.runSandboxCustom(ctx, directory, time.Duration(seconds)*time.Second, maxOutputBytes+compilejobs.MaxAuxiliaryBytes,
 		execution.Image, execution.User, nil, cacheMount, "/bin/sh", "-c", compileScript, "syntrofic-tex", snapshot.Compiler, snapshot.RootDocumentPath,
 		strconv.FormatBool(input.Draft), strconv.FormatBool(input.StopOnFirstError), strconv.FormatBool(input.FileLineErrors))
 	switch {

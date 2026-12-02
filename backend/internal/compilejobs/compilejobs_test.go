@@ -71,6 +71,11 @@ func TestCompileAndCancelWithPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectService := projects.New(db)
+	catalog, err := projectService.CompileProfiles().WithCompileTimeout("231")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectService.SetCompileProfiles(catalog)
 	project, err := projectService.Create(ctx, userID, "Snapshot and cancel", "example")
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +171,7 @@ func TestCompileAndCancelWithPostgres(t *testing.T) {
 	first := awaitChannel(t, ctx, captured)
 	firstRoot := fileAt(first.Snapshot, root.Path)
 	if firstRoot.Version != root.Version || !bytes.Equal(firstRoot.Content, root.Content) ||
-		first.Snapshot.Compiler != "xelatex" || !first.FileLineErrors {
+		first.Snapshot.Compiler != "xelatex" || !first.FileLineErrors || first.TimeoutSeconds != 231 {
 		t.Fatal("worker loaded edited contents instead of the captured input")
 	}
 	if content := fileAt(first.Snapshot, "frog.jpg").Content; len(content) == 0 || !bytes.Equal(content, fileAt(snapshot, "frog.jpg").Content) {

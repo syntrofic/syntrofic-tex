@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	DefaultName  = "texlive-full:2026.1"
-	DefaultImage = "ghcr.io/ayaka-notes/texlive-full:2026.1@sha256:78f172648c2740bf9fe838863c2123bb043e4283cc3ec424e77733054dca47aa"
+	DefaultName           = "texlive-full:2026.1"
+	DefaultImage          = "ghcr.io/ayaka-notes/texlive-full:2026.1@sha256:78f172648c2740bf9fe838863c2123bb043e4283cc3ec424e77733054dca47aa"
+	DefaultTimeoutSeconds = 180
 )
 
 var (
@@ -50,9 +51,29 @@ type Option struct {
 }
 
 type Catalog struct {
-	profiles []Profile
-	selected Profile
-	png      PNG
+	profiles       []Profile
+	selected       Profile
+	png            PNG
+	timeoutSeconds int
+}
+
+func (c Catalog) WithCompileTimeout(value string) (Catalog, error) {
+	if value == "" {
+		return c, nil
+	}
+	seconds, err := strconv.ParseInt(value, 10, 32)
+	if err != nil || seconds < 1 {
+		return Catalog{}, errors.New("SYNTROFIC_TEX_COMPILE_TIMEOUT_SECONDS must be a positive integer")
+	}
+	c.timeoutSeconds = int(seconds)
+	return c, nil
+}
+
+func (c Catalog) CompileTimeoutSeconds() int {
+	if c.timeoutSeconds != 0 {
+		return c.timeoutSeconds
+	}
+	return DefaultTimeoutSeconds
 }
 
 // Parse loads optional operator-supplied profiles and an optional PNG converter.
