@@ -85,7 +85,7 @@
     }
 
     .welcome-message-card {
-      border: 1px solid $bg-light-tertiary;
+      border: 1px solid var(--border-divider-themed);
       border-radius: $border-radius-large;
       display: flex;
       flex-direction: column;
@@ -103,7 +103,7 @@
       }
 
       &:hover {
-        background-color: var(--bg-light-primary);
+        background-color: var(--bg-primary-themed);
       }
 
       .welcome-message-card-img {
@@ -147,7 +147,7 @@
       &,
       &:hover {
         text-decoration: none;
-        color: var(--bs-body-color);
+        color: var(--content-primary-themed);
       }
     }
   }

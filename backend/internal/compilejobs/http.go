@@ -93,7 +93,11 @@ func (s *Service) compileHTTP(w http.ResponseWriter, r *http.Request, userID str
 	}
 	input.FileLineErrors = r.URL.Query().Get("file_line_errors") == "true"
 	input.ColdCompile = options.IncrementalCompiles != nil && !*options.IncrementalCompiles
-	allowCache := r.URL.Query().Get("auto_compile") == "true" && !input.ColdCompile
+	// The cache key covers the full snapshot and compile options, so any
+	// compile that is not an explicit cold (from-scratch) build may reuse a
+	// previous successful result for identical input. ColdCompile stays the
+	// escape hatch the editor's "recompile from scratch" action sets.
+	allowCache := !input.ColdCompile
 	id, err := s.submit(r.Context(), userID, input, allowCache)
 	if errors.Is(err, errUnsupportedImage) {
 		writeJSON(w, response{Status: StatusError})

@@ -59,6 +59,8 @@ export SYNTROFIC_TEX_FRONTEND_DIR=/srv/syntrofic-tex/current/frontend
 
 `serve` 默认监听 `127.0.0.1:8080`。`SYNTROFIC_TEX_ADDR` 可改监听地址。`worker` 连接本机 Docker。未设置 `SYNTROFIC_TEX_DOCKER_SOCKET` 时使用 `/var/run/docker.sock`。若设置该变量，值必须是绝对路径。
 
+使用 systemd 时安装 `deploy/systemd/` 下的两个单元。特别注意：`worker` 单元**不能**开启 `PrivateTmp`——worker 把编译输入暂存在临时目录并 bind mount 进 Docker 沙箱，私有 `/tmp` 命名空间会让 Docker 守护进程看不到这些文件，表现为每次编译都报 `compile executor temporarily unavailable`。
+
 Poppler 和 PNG 转换镜像在部署机器上本地构建。`manifest.json` 不记录这两份镜像的摘要。
 
 ## 检查健康状态

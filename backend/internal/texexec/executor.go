@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path"
@@ -44,6 +46,10 @@ type Executor struct {
 var _ compilejobs.Executor = (*Executor)(nil)
 
 var errOutputLimit = errors.New("sandbox output exceeds size limit")
+
+// stagedFileTime is the fixed timestamp applied to staged snapshot files so
+// latexmk state preserved between builds compares equal for unchanged input.
+var stagedFileTime = time.Unix(946684800, 0)
 
 func New(socket string) (*Executor, error) {
 	if socket == "" {
@@ -131,9 +137,12 @@ func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (compil
 	if seconds <= 0 {
 		seconds = e.profiles.CompileTimeoutSeconds()
 	}
+	sandboxStart := time.Now()
 	output, err := e.runSandboxCustom(ctx, directory, time.Duration(seconds)*time.Second, maxOutputBytes+compilejobs.MaxAuxiliaryBytes,
 		execution.Image, execution.User, nil, cacheMount, "/bin/sh", "-c", compileScript, "syntrofic-tex", snapshot.Compiler, snapshot.RootDocumentPath,
 		strconv.FormatBool(input.Draft), strconv.FormatBool(input.StopOnFirstError), strconv.FormatBool(input.FileLineErrors))
+	slog.Info("compile sandbox finished", "compiler", snapshot.Compiler,
+		"auxiliary_files", len(input.AuxiliaryFiles), "sandbox_ms", time.Since(sandboxStart).Milliseconds())
 	switch {
 	case ctx.Err() != nil:
 		return compilejobs.Result{}, ctx.Err()
@@ -254,6 +263,13 @@ func stage(snapshot projects.Snapshot) (string, error) {
 		}
 		_, writeErr := handle.Write(file.Content)
 		if err := errors.Join(writeErr, handle.Close()); err != nil {
+			return "", err
+		}
+		// Content-derived mtimes let latexmk's preserved state file recognise
+		// unchanged inputs on the next build, while any edit moves the mtime
+		// and forces a rerun.
+		stamp := stagedFileTime.Add(time.Duration(crc32.ChecksumIEEE(file.Content)%86400) * time.Second)
+		if err := os.Chtimes(target, stamp, stamp); err != nil {
 			return "", err
 		}
 	}

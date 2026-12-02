@@ -1,0 +1,23 @@
+[Unit]
+Description=Syntrofic TeX compile worker
+Wants=network-online.target
+After=network-online.target docker.service syntrofic-tex.service
+
+[Service]
+Type=simple
+User=syntrofic-tex
+Group=syntrofic-tex
+WorkingDirectory=/opt/syntrofic-tex/current
+EnvironmentFile=/etc/syntrofic-tex/tex.env
+ExecStart=/opt/syntrofic-tex/current/syntrofic-tex worker
+# Do NOT enable PrivateTmp here: the worker stages compile inputs in a
+# temporary directory and bind-mounts it into Docker sandboxes. A private
+# /tmp mount namespace hides those files from the Docker daemon and every
+# compile fails with "compile executor temporarily unavailable".
+ProtectHome=yes
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

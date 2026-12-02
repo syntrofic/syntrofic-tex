@@ -6,12 +6,12 @@ stop_first=$4
 line_errors=$5
 
 mkdir -p /work/project /work/result
-cp -R /input/. /work/project/
+cp -a /input/. /work/project/
 if [ -d /converted ]; then
-  cp -R /converted/. /work/project/
+  cp -a /converted/. /work/project/
 fi
 if [ -d /auxiliary ]; then
-  cp -R /auxiliary/. /work/result/
+  cp -a /auxiliary/. /work/result/
 fi
 cd /work/project
 case "$compiler" in
@@ -43,7 +43,7 @@ cd /work/result
 if [ ! -f output.log ]; then cp /work/console.log output.log; fi
 printf '%s\n' "$status" > status
 set -- status
-for output in output.pdf output.log output.synctex.gz output.blg output.bbl output.aux output.xdv; do
+for output in output.pdf output.log output.synctex.gz output.blg output.bbl output.aux output.xdv output.fdb_latexmk; do
   if [ -f "$output" ] && [ ! -L "$output" ]; then set -- "$@" "$output"; fi
 done
 if [ "$status" = success ]; then
