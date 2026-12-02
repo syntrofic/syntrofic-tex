@@ -40,6 +40,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("POST /project/{projectID}/linked_file", authenticated(s.createHTTP))
 	mux.HandleFunc("POST /project/{projectID}/linked_file/{fileID}/refresh", authenticated(s.refreshHTTP))
+	mux.HandleFunc("POST /project/{projectID}/references/indexAll", s.indexHTTP)
 }
 
 func authenticated(fn func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
@@ -185,6 +186,33 @@ func (s *Service) refreshHTTP(w http.ResponseWriter, r *http.Request, user strin
 		s.projects.ReindexLinkedReferences(r.Context(), project, input.ClientID)
 	}
 	responseJSON(w, http.StatusOK, map[string]string{"new_file_id": file.ID})
+}
+
+// The original editor indexes bibliography keys locally and uses this route
+// to ask other connected editors to refresh their own index.
+func (s *Service) indexHTTP(w http.ResponseWriter, r *http.Request) {
+	project := r.PathValue("projectID")
+	user, ok := auth.ProjectUserID(r.Context(), project)
+	if !ok {
+		http.Error(w, "Login required", http.StatusUnauthorized)
+		return
+	}
+	var input struct {
+		ClientID  string `json:"clientId"`
+		Broadcast bool   `json:"shouldBroadcast"`
+	}
+	if err := decodeJSON(w, r, &input); err != nil || len(input.ClientID) > 128 {
+		writeLinkedError(w, projects.ErrInvalid)
+		return
+	}
+	if _, err := s.projects.OpenProject(r.Context(), user, project); err != nil {
+		writeLinkedError(w, err)
+		return
+	}
+	if input.Broadcast {
+		s.projects.ReindexLinkedReferences(r.Context(), project, input.ClientID)
+	}
+	responseJSON(w, http.StatusOK, map[string]any{"projectId": project, "keys": []string{}})
 }
 
 func validSource(provider, group, format string) bool {

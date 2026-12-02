@@ -207,7 +207,7 @@ func editorUploadType(name string, data []byte) (kind, contentType, contents str
 	if kind == "image" {
 		return kind, contentType, ""
 	}
-	if content, editable := editableUpload(name, data); editable {
+	if content, editable := EditableUploadText(name, data); editable {
 		return "doc", "", content
 	}
 	if kind == "doc" {
@@ -216,9 +216,9 @@ func editorUploadType(name string, data []byte) (kind, contentType, contents str
 	return "file", contentType, ""
 }
 
-// The original file picker treats UTF-8, UTF-16LE BOM and Latin-1 text as
-// editable, subject to the editor's BMP, NUL and length limits.
-func editableUpload(name string, data []byte) (string, bool) {
+// EditableUploadText applies the original file picker's text classification,
+// subject to the editor's BMP, NUL and length limits.
+func EditableUploadText(name string, data []byte) (string, bool) {
 	if len(data) > 3*maxEditableChars || !rootExtension(name) &&
 		!slices.Contains(editableExtensions, strings.ToLower(path.Ext(name))) &&
 		!slices.Contains(editableNames, strings.ToLower(name)) {

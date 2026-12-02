@@ -54,6 +54,7 @@ type entry struct {
 	since, version                   int64
 	byteLength                       sql.NullInt64
 	created                          time.Time
+	linked                           *projects.LinkedReference
 }
 
 type snapshot struct {
@@ -147,7 +148,7 @@ func readSnapshot(ctx context.Context, tx *sql.Tx, project string, version int64
 	rows, err := tx.QueryContext(ctx, `
 		WITH RECURSIVE active AS (
 		    SELECT entry_id, parent_id, kind, name, body, asset, git_hash, content_type, image_object_id,
-		           doc_version, created_at, since_version, octet_length(content) AS byte_length
+		           doc_version, created_at, since_version, octet_length(content) AS byte_length, linked_reference
 		      FROM syntrofic_tex.history_entries
 		     WHERE project_id = $1 AND since_version <= $2 AND (until_version IS NULL OR until_version > $2)
 		), tree AS (
@@ -158,7 +159,7 @@ func readSnapshot(ctx context.Context, tx *sql.Tx, project string, version int64
 		)
 		SELECT entry_id, coalesce(parent_id, ''), kind, name, pathname, coalesce(body, ''),
 		       coalesce(asset, ''), coalesce(git_hash, ''), coalesce(content_type, ''), coalesce(image_object_id, ''),
-		       doc_version, created_at, since_version, byte_length
+		       doc_version, created_at, since_version, byte_length, linked_reference
 		  FROM tree`, project, version)
 	if err != nil {
 		return result, err
@@ -166,10 +167,16 @@ func readSnapshot(ctx context.Context, tx *sql.Tx, project string, version int64
 	defer rows.Close()
 	for rows.Next() {
 		var item entry
+		var linked []byte
 		if err := rows.Scan(&item.id, &item.parent, &item.kind, &item.name, &item.pathname, &item.body,
 			&item.asset, &item.hash, &item.contentType, &item.imageObject, &item.version, &item.created,
-			&item.since, &item.byteLength); err != nil {
+			&item.since, &item.byteLength, &linked); err != nil {
 			return result, err
+		}
+		if len(linked) != 0 {
+			if err := json.Unmarshal(linked, &item.linked); err != nil {
+				return result, err
+			}
 		}
 		result.byPath[item.pathname] = item
 		result.byID[item.id] = item

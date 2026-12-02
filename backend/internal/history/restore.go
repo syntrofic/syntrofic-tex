@@ -89,6 +89,18 @@ func (s *Service) restoreFile(w http.ResponseWriter, r *http.Request, tx *sql.Tx
 	}
 	restore.origin.Kind, restore.origin.Path = "file-restore", input.Path
 	deletedFile := strings.HasSuffix(r.URL.Path, "/restore_file")
+	if deletedFile && prior.linked != nil {
+		// The legacy restore-deleted-file route runs the normal file importer
+		// on the downloaded bytes. Reverting a linked file uses its metadata.
+		data, err := s.fileBytes(ctx, tx, access.id, prior)
+		if err != nil {
+			return err
+		}
+		prior.linked = nil
+		if text, editable := projects.EditableUploadText(path.Base(input.Path), data); editable {
+			prior.kind, prior.body = "doc", text
+		}
+	}
 	if !deletedFile && prior.kind == "doc" {
 		restore.review, err = reviewhistory.Read(ctx, tx, access.id, *input.Version, prior.id)
 		if err != nil {
@@ -220,7 +232,14 @@ func (s *Service) restoreProject(w http.ResponseWriter, r *http.Request, tx *sql
 
 func equivalent(current, prior entry) bool {
 	return current.kind == prior.kind && current.body == prior.body && current.asset == prior.asset &&
-		current.hash == prior.hash && current.imageObject == prior.imageObject
+		current.hash == prior.hash && current.imageObject == prior.imageObject && sameLinkedReference(current.linked, prior.linked)
+}
+
+func sameLinkedReference(a, b *projects.LinkedReference) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func (r *restoration) removeObstructions(ctx context.Context, tx *sql.Tx) error {
@@ -328,10 +347,18 @@ func (r *restoration) add(ctx context.Context, tx *sql.Tx, prior entry, parentID
 	if created.kind == "file" {
 		asset = &created.asset
 	}
+	var linked []byte
+	if created.linked != nil {
+		var err error
+		linked, err = json.Marshal(created.linked)
+		if err != nil {
+			return entry{}, err
+		}
+	}
 	err := tx.QueryRowContext(ctx, `
-		INSERT INTO syntrofic_tex.project_entries (project_id, id, parent_id, kind, name, body, asset)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING created_at`,
-		r.access.id, created.id, parentID, created.kind, created.name, body, asset).Scan(&created.created)
+		INSERT INTO syntrofic_tex.project_entries (project_id, id, parent_id, kind, name, body, asset, linked_reference)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING created_at`,
+		r.access.id, created.id, parentID, created.kind, created.name, body, asset, linked).Scan(&created.created)
 	if err != nil {
 		return entry{}, err
 	}
@@ -362,8 +389,8 @@ func (r *restoration) add(ctx context.Context, tx *sql.Tx, prior entry, parentID
 		doc := projects.Document{ID: created.id, Name: created.name}
 		r.events = append(r.events, projectEvent{"reciveNewDoc", []any{parentID, doc, r.origin, r.access.userID}})
 	case "file":
-		file := projects.File{ID: created.id, Name: created.name, Created: timestamp(created.created), Hash: created.hash}
-		r.events = append(r.events, projectEvent{"reciveNewFile", []any{parentID, file, r.origin, nil, r.access.userID}})
+		file := projects.File{ID: created.id, Name: created.name, Created: timestamp(created.created), Hash: created.hash, LinkedFileData: created.linked}
+		r.events = append(r.events, projectEvent{"reciveNewFile", []any{parentID, file, r.origin, created.linked, r.access.userID}})
 	}
 	return created, nil
 }

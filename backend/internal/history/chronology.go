@@ -208,7 +208,7 @@ func (s *Service) rawChange(ctx context.Context, tx *sql.Tx, project string, bef
 }
 
 func replaceFile(first, last entry, before, after reviewhistory.Ranges) bool {
-	return first.id != last.id || (first.kind == "file" && (first.hash != last.hash || first.asset != last.asset)) ||
+	return first.id != last.id || (first.kind == "file" && (first.hash != last.hash || first.asset != last.asset || !sameLinkedReference(first.linked, last.linked))) ||
 		(first.kind == "doc" && before.Since != after.Since)
 }
 
@@ -229,12 +229,16 @@ func (s *Service) rawFile(ctx context.Context, tx *sql.Tx, project string, snaps
 		}
 		return result, nil
 	}
-	if e.byteLength.Valid && e.hash != "" {
-		return map[string]any{"hash": e.hash, "byteLength": e.byteLength.Int64}, nil
+	result := map[string]any{"hash": e.hash, "byteLength": e.byteLength.Int64}
+	if e.linked != nil {
+		result["metadata"] = e.linked
 	}
-	data, err := s.fileBytes(ctx, tx, project, e)
-	if err != nil {
-		return nil, err
+	if !e.byteLength.Valid || e.hash == "" {
+		data, err := s.fileBytes(ctx, tx, project, e)
+		if err != nil {
+			return nil, err
+		}
+		result["hash"], result["byteLength"] = projects.GitBlobHash(data), len(data)
 	}
-	return map[string]any{"hash": projects.GitBlobHash(data), "byteLength": len(data)}, nil
+	return result, nil
 }
