@@ -59,7 +59,7 @@ func (s *Service) dashboard(ctx context.Context, userID string, q dashboardQuery
 		  JOIN syntrofic_tex.users o ON o.id = p.owner_id
 		  LEFT JOIN syntrofic_tex.users u ON u.id = p.last_updated_by
 		  LEFT JOIN syntrofic_tex.project_legacy_members l ON l.project_id=p.id AND l.user_id=m.user_id
-		 WHERE m.user_id = $1
+		 WHERE m.user_id = $1 AND p.deleted_at IS NULL
 		   AND ($2='' OR EXISTS (
 		       SELECT 1 FROM syntrofic_tex.project_tag_members tm
 		       JOIN syntrofic_tex.project_tags t ON t.id=tm.tag_id AND t.user_id=tm.user_id

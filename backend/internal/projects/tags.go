@@ -46,6 +46,7 @@ func (s *Service) listTags(ctx context.Context, userID, tagID string) ([]Tag, er
 		       coalesce(json_agg(m.project_id ORDER BY m.project_id) FILTER (WHERE m.project_id IS NOT NULL),'[]'::json)
 		FROM syntrofic_tex.project_tags t
 		LEFT JOIN syntrofic_tex.project_tag_members m ON m.tag_id=t.id AND m.user_id=t.user_id
+		AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
 		WHERE t.user_id=$1 AND ($2='' OR t.id=$2)
 		GROUP BY t.id ORDER BY t.id`, userID, tagID)
 	if err != nil {
@@ -190,7 +191,8 @@ func (s *Service) updateTagProjects(ctx context.Context, userID, tagID string, p
 	if add {
 		var count int
 		err = tx.QueryRowContext(ctx, `
-			SELECT count(*) FROM syntrofic_tex.project_members WHERE user_id=$1 AND project_id=ANY($2::text[])`, userID, projectIDs).Scan(&count)
+			SELECT count(*) FROM syntrofic_tex.project_members WHERE user_id=$1 AND project_id=ANY($2::text[])
+			AND syntrofic_tex.project_membership_active(project_id,user_id)`, userID, projectIDs).Scan(&count)
 		if err != nil {
 			return err
 		}

@@ -89,7 +89,7 @@ func projectTransaction(ctx context.Context, db *sql.DB, project, userID string,
 		return nil, access, err
 	}
 
-	query := `SELECT revision, name FROM syntrofic_tex.projects WHERE id = $1`
+	query := `SELECT revision, name FROM syntrofic_tex.projects WHERE id = $1 AND deleted_at IS NULL`
 	if write {
 		query += ` FOR UPDATE`
 	}
@@ -98,6 +98,7 @@ func projectTransaction(ctx context.Context, db *sql.DB, project, userID string,
 		return nil, access, normalizeMissing(err)
 	}
 	query = `SELECT m.role FROM syntrofic_tex.project_members m WHERE m.project_id = $1 AND m.user_id = $2
+		AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
 		AND NOT EXISTS (
 		    SELECT 1 FROM syntrofic_tex.project_legacy_members l
 		     WHERE (l.project_id, l.user_id) = (m.project_id, m.user_id)

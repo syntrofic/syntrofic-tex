@@ -1,7 +1,6 @@
 package projects
 
 import (
-	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -51,6 +50,7 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 	handle := func(pattern string, handler endpoint) { register(pattern, accountsOnly, handler) }
 	handle("POST /api/project", s.listProjects)
 	handle("GET /user/projects", s.listActiveProjects)
+	handle("GET /project/download/zip", s.downloadProjectsZIP)
 	handle("POST /project/new", s.createProject)
 	handle("POST /project/new/upload", s.uploadZIP)
 	handle("GET /tag", s.listTagsHTTP)
@@ -65,6 +65,7 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 	handle("POST /project/{projectID}/rename", s.renameProjectHTTP)
 	for _, prefix := range []string{"/project", "/Project"} {
 		handle("POST "+prefix+"/{projectID}/clone", s.cloneProjectHTTP)
+		handle("DELETE "+prefix+"/{projectID}", s.deleteProjectHTTP)
 	}
 	register("POST /project/{projectID}/settings", guestWriteAccess, s.settingsHTTP)
 	for _, state := range []string{"archive", "trash"} {
@@ -374,17 +375,7 @@ func (s *Service) downloadZIP(w http.ResponseWriter, r *http.Request, userID str
 		return err
 	}
 	var archive bytes.Buffer
-	writer := zip.NewWriter(&archive)
-	for _, file := range snapshot.Files {
-		entry, err := writer.Create(file.Path)
-		if err != nil {
-			return err
-		}
-		if _, err := entry.Write(file.Content); err != nil {
-			return err
-		}
-	}
-	if err := writer.Close(); err != nil {
+	if err := s.writeProjectZIP(r.Context(), &archive, snapshot); err != nil {
 		return err
 	}
 	name := strings.TrimSpace(snapshot.Name) + ".zip"

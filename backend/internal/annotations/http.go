@@ -99,11 +99,12 @@ func (s *Service) handle(write bool, next handler) http.HandlerFunc {
 func authorize(ctx context.Context, tx *sql.Tx, project, user string, write bool) (string, error) {
 	if write {
 		var locked string
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id = $1 FOR UPDATE`, project).Scan(&locked); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, project).Scan(&locked); err != nil {
 			return "", missing(err)
 		}
 	}
 	query := `SELECT m.role FROM syntrofic_tex.project_members m WHERE m.project_id = $1 AND m.user_id = $2
+		AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
 		AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE (l.project_id, l.user_id) = (m.project_id, m.user_id))`
 	if write {
 		query += " FOR SHARE"

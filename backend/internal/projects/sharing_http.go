@@ -306,6 +306,7 @@ func (s *Service) contactsHTTP(w http.ResponseWriter, r *http.Request, userID st
 		JOIN syntrofic_tex.project_members other ON other.project_id=own.project_id AND other.user_id<>$1
 		JOIN syntrofic_tex.users u ON u.id=other.user_id
 		WHERE own.user_id=$1 AND u.email<>''
+		AND syntrofic_tex.project_membership_active(own.project_id,own.user_id)
 		AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE l.project_id=own.project_id AND l.user_id IN (own.user_id,other.user_id))
 		ORDER BY u.email,u.id LIMIT 100`, userID)
 	if err != nil {

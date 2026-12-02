@@ -25,6 +25,7 @@ type MembershipChange struct {
 	ReconnectUsers []string `json:"-"`
 	PublicAccess   string   `json:"-"`
 	GuestsChanged  bool     `json:"-"`
+	Deleted        bool     `json:"-"`
 }
 
 type sharingSettings struct {
@@ -228,7 +229,8 @@ func (s *Service) PreviewInvitation(ctx context.Context, userID, projectID, toke
 	}
 	var view InvitationPreview
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM syntrofic_tex.project_members WHERE project_id=$1 AND user_id=$2)`, projectID, userID).Scan(&view.Member)
+		SELECT 1 FROM syntrofic_tex.project_members WHERE project_id=$1 AND user_id=$2
+		AND syntrofic_tex.project_membership_active(project_id,user_id))`, projectID, userID).Scan(&view.Member)
 	if err != nil || view.Member {
 		return view, err
 	}
@@ -236,7 +238,7 @@ func (s *Service) PreviewInvitation(ctx context.Context, userID, projectID, toke
 	err = s.db.QueryRowContext(ctx, `SELECT p.name FROM syntrofic_tex.project_invites i
 		JOIN syntrofic_tex.projects p ON p.id=i.project_id
 		JOIN syntrofic_tex.users u ON u.id=$2 AND u.email_verified AND lower(u.email)=i.email
-		WHERE i.project_id=$1 AND i.token_hash=$3 AND i.expires_at > CURRENT_TIMESTAMP`, projectID, userID, hash[:]).Scan(&view.ProjectName)
+		WHERE i.project_id=$1 AND i.token_hash=$3 AND i.expires_at > CURRENT_TIMESTAMP AND p.deleted_at IS NULL`, projectID, userID, hash[:]).Scan(&view.ProjectName)
 	return view, notFound(err)
 }
 
@@ -250,7 +252,7 @@ func (s *Service) acceptInvite(ctx context.Context, userID, projectID, token str
 	}
 	defer tx.Rollback()
 	var lockedID string
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id=$1 FOR UPDATE`, projectID).Scan(&lockedID); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, projectID).Scan(&lockedID); err != nil {
 		return notFound(err)
 	}
 	var role, inviteID string

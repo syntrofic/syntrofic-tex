@@ -95,7 +95,10 @@ func (s *Service) validateSharingLink(ctx context.Context, userID, projectID, to
 	}
 	var role, name string
 	err = tx.QueryRowContext(ctx, `SELECT p.name, coalesce(m.role,'') FROM syntrofic_tex.projects p
-		LEFT JOIN syntrofic_tex.project_members m ON m.project_id=p.id AND m.user_id=$2 WHERE p.id=$1`, projectID, userID).Scan(&name, &role)
+		LEFT JOIN syntrofic_tex.project_members m ON m.project_id=p.id AND m.user_id=$2 WHERE p.id=$1 AND p.deleted_at IS NULL`, projectID, userID).Scan(&name, &role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return linkValidation{}, nil
+	}
 	if err != nil {
 		return linkValidation{}, err
 	}

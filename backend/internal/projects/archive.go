@@ -212,7 +212,7 @@ func archiveProjectName(filename string) (string, error) {
 func uniqueImportName(ctx context.Context, tx *sql.Tx, userID, projectID, name string) (string, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT p.name FROM syntrofic_tex.project_members m JOIN syntrofic_tex.projects p ON p.id=m.project_id
-		WHERE m.user_id=$1 AND p.id <> $2`, userID, projectID)
+		WHERE m.user_id=$1 AND p.id <> $2 AND p.deleted_at IS NULL`, userID, projectID)
 	if err != nil {
 		return "", err
 	}

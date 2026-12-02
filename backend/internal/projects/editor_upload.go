@@ -163,7 +163,8 @@ func (s *Service) checkUploadAccess(ctx context.Context, userID, projectID strin
 	var role string
 	err := s.db.QueryRowContext(ctx, `SELECT coalesce(m.role,'') FROM syntrofic_tex.projects p
 		LEFT JOIN syntrofic_tex.project_members m ON m.project_id=p.id AND m.user_id=$2
-		AND syntrofic_tex.project_membership_active(m.project_id,m.user_id) WHERE p.id=$1`, projectID, userID).Scan(&role)
+		AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
+		WHERE p.id=$1 AND p.deleted_at IS NULL`, projectID, userID).Scan(&role)
 	if err != nil {
 		return notFound(err)
 	}

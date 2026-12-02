@@ -208,10 +208,12 @@ func (s *Service) legacyProject(ctx context.Context, queryer legacyQueryer, toke
 		return "", ErrNotFound
 	}
 	scope := "edit"
-	lookup := `SELECT project_id FROM syntrofic_tex.project_legacy_links WHERE enabled AND edit_digest=$1`
+	lookup := `SELECT l.project_id FROM syntrofic_tex.project_legacy_links l JOIN syntrofic_tex.projects p ON p.id=l.project_id
+		WHERE l.enabled AND l.edit_digest=$1 AND p.deleted_at IS NULL`
 	if readOnly {
 		scope = "read"
-		lookup = `SELECT project_id FROM syntrofic_tex.project_legacy_links WHERE enabled AND read_digest=$1`
+		lookup = `SELECT l.project_id FROM syntrofic_tex.project_legacy_links l JOIN syntrofic_tex.projects p ON p.id=l.project_id
+			WHERE l.enabled AND l.read_digest=$1 AND p.deleted_at IS NULL`
 	}
 	var projectID string
 	err := queryer.QueryRowContext(ctx, lookup, s.legacyDigest(scope, token)).Scan(&projectID)
@@ -233,7 +235,7 @@ func (s *Service) grantLegacy(ctx context.Context, userID, token string, readOnl
 	}
 	defer tx.Rollback()
 	var projectName, currentRole string
-	err = tx.QueryRowContext(ctx, `SELECT name FROM syntrofic_tex.projects WHERE id=$1 FOR UPDATE`, projectID).Scan(&projectName)
+	err = tx.QueryRowContext(ctx, `SELECT name FROM syntrofic_tex.projects WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, projectID).Scan(&projectName)
 	if err != nil {
 		return legacyGrant{}, notFound(err)
 	}

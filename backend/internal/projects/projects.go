@@ -328,7 +328,7 @@ func readRecord(ctx context.Context, tx *sql.Tx, userID, projectID string) (proj
 		  LEFT JOIN syntrofic_tex.project_legacy_members lm ON lm.project_id=p.id AND lm.user_id=$2
 		  LEFT JOIN syntrofic_tex.project_guest_grants g ON g.project_id=p.id AND g.user_id=m.user_id
 		  JOIN syntrofic_tex.users u ON u.id = p.owner_id
-		 WHERE p.id = $1`, projectID, userID).Scan(
+		 WHERE p.id = $1 AND p.deleted_at IS NULL`, projectID, userID).Scan(
 		&p.id, &p.name, &p.rootDocID, &p.mainBibliographyDocID, &p.compiler, &p.imageName, &p.spellCheckLanguage,
 		&p.referenceFormat, &p.png2pdf, &p.revision, &p.role, &p.owner.ID, &p.owner.Email, &p.owner.FirstName, &p.owner.LastName,
 		&p.legacyLinkEnabled, &p.legacyMember,

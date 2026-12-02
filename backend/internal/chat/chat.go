@@ -64,7 +64,7 @@ func lockAccess(ctx context.Context, tx *sql.Tx, a access, send bool) error {
 		lock = " FOR UPDATE"
 	}
 	var id string
-	err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id = $1`+lock, a.project).Scan(&id)
+	err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id = $1 AND deleted_at IS NULL`+lock, a.project).Scan(&id)
 	if err != nil {
 		return notFound(err)
 	}
@@ -75,7 +75,8 @@ func lockAccess(ctx context.Context, tx *sql.Tx, a access, send bool) error {
 		    WHERE l.project_id = m.project_id AND l.user_id = m.user_id
 		)
 		FROM syntrofic_tex.project_members m
-		WHERE m.project_id = $1 AND m.user_id = $2 FOR SHARE`, a.project, a.user).Scan(&restricted)
+		WHERE m.project_id = $1 AND m.user_id = $2
+		AND syntrofic_tex.project_membership_active(m.project_id,m.user_id) FOR SHARE`, a.project, a.user).Scan(&restricted)
 	if err != nil {
 		return notFound(err)
 	}

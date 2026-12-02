@@ -30,6 +30,11 @@ func (s *Service) PublishMembership(projectID string, change projects.Membership
 		ctx, cancel := context.WithTimeout(s.lifetime, 5*time.Second)
 		defer cancel()
 		for _, client := range connected {
+			if change.Deleted {
+				_ = sendEvent(ctx, client.socket, "project:access:revoked")
+				_ = client.socket.Close(websocket.StatusPolicyViolation, "project access ended")
+				continue
+			}
 			if !s.activeSession(ctx, client) {
 				if client.guest && change.GuestsChanged {
 					_ = sendEvent(ctx, client.socket, "project:access:revoked")

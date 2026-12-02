@@ -103,6 +103,7 @@ func (s *Service) ResolveProjectGuest(ctx context.Context, r *http.Request, proj
 	err := s.db.QueryRowContext(ctx, `SELECT g.user_id,m.role FROM syntrofic_tex.project_guest_grants g
 		JOIN syntrofic_tex.project_members m ON (m.project_id,m.user_id)=(g.project_id,g.user_id)
 		WHERE g.project_id=$1 AND g.cookie_hash=$2 AND g.expires_at > CURRENT_TIMESTAMP
+		AND syntrofic_tex.project_membership_active(g.project_id,g.user_id)
 		AND (g.link_kind<>'legacy-edit' OR $3)`, projectID, digest[:], s.sharing.guest.edit).Scan(&guest.UserID, &guest.Role)
 	return guest, notFound(err)
 }
@@ -115,7 +116,8 @@ func (s *Service) HasPublicSharingLink(ctx context.Context, projectID string) (b
 	}
 	var enabled bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM syntrofic_tex.project_sharing_links l WHERE project_id=$1 AND role IS NOT NULL
+		SELECT 1 FROM syntrofic_tex.project_sharing_links l JOIN syntrofic_tex.projects p ON p.id=l.project_id
+		WHERE l.project_id=$1 AND l.role IS NOT NULL AND p.deleted_at IS NULL
 		AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_links WHERE project_id=$1 AND enabled))`, projectID).Scan(&enabled)
 	return enabled, err
 }
@@ -177,7 +179,7 @@ func (s *Service) issueGuest(w http.ResponseWriter, r *http.Request, projectID, 
 	}
 	defer tx.Rollback()
 	var parent string
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id=$1 FOR UPDATE`, projectID).Scan(&parent); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, projectID).Scan(&parent); err != nil {
 		return notFound(err)
 	}
 	if err := validate(tx); err != nil {

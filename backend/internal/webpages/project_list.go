@@ -141,7 +141,7 @@ func loadTemplate(artifacts fs.FS, name string, data any) (*template.Template, e
 }
 
 func (s *Service) Register(mux *http.ServeMux) {
-	mux.HandleFunc("GET /project", s.showProjectList)
+	s.registerProjectDashboards(mux)
 	assets := s.assetHandler()
 	for _, path := range []string{
 		"/js/", "/stylesheets/", "/img/", "/images/", "/fonts/", "/static/",

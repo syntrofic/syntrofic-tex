@@ -137,7 +137,8 @@ type scanner interface {
 }
 
 const detailColumns = `id,version::text,name,category,language,license,author_markdown,description_markdown,
-	compiler,image_name,main_file,coalesce(owner_id,''),source_project_id,updated_at`
+	compiler,image_name,main_file,coalesce(owner_id,''),
+	(SELECT p.id FROM syntrofic_tex.projects p WHERE p.id=source_project_id AND p.deleted_at IS NULL),updated_at`
 
 func readDetails(row scanner) (Details, error) {
 	var detail Details

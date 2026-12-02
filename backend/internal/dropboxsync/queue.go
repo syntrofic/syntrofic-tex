@@ -28,6 +28,7 @@ type project struct {
 }
 
 const allowedMembership = `m.role IN ('owner','readAndWrite','readOnly','review')
+	AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
 	AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_guest_grants g WHERE g.project_id=m.project_id AND g.user_id=m.user_id)
 	AND (m.role IN ('owner','readAndWrite') OR NOT EXISTS (
 		SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE l.project_id=m.project_id AND l.user_id=m.user_id))`

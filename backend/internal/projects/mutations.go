@@ -20,7 +20,7 @@ func (s *Service) modify(ctx context.Context, userID, projectID string, permitte
 	}
 	defer tx.Rollback()
 	var lockedID string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id = $1 FOR UPDATE`, projectID).Scan(&lockedID)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, projectID).Scan(&lockedID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -259,8 +259,8 @@ func (s *Service) setMemberState(ctx context.Context, userID, projectID, state s
 	return s.modify(ctx, userID, projectID, func(string) bool { return true }, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			UPDATE syntrofic_tex.project_members
-			   SET archived = CASE WHEN $3 = 'archive' THEN $4 ELSE archived END,
-			       trashed = CASE WHEN $3 = 'trash' THEN $4 ELSE trashed END
+			   SET archived = CASE WHEN $3 = 'archive' THEN $4 WHEN $4 THEN false ELSE archived END,
+			       trashed = CASE WHEN $3 = 'trash' THEN $4 WHEN $4 THEN false ELSE trashed END
 			 WHERE project_id = $1 AND user_id = $2`, projectID, userID, state, value)
 		return err
 	})
