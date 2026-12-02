@@ -325,6 +325,20 @@ func TestAdminUsesCasdoorSessionAndAuditsActions(t *testing.T) {
 	if audit.Total != 3 || audit.Entries[0].Operation != "project-restored" || audit.Entries[2].Operation != "restore-deleted-doc" {
 		t.Fatalf("project audit = %+v", audit)
 	}
+	call(actor, http.MethodDelete, projectPath+"/purge", "valid", "", 404, nil)
+	call(actor, http.MethodDelete, projectPath, "valid", "", 200, nil)
+	call(actor, http.MethodDelete, projectPath+"/purge", "", "", 403, nil)
+	call(actor, http.MethodDelete, projectPath+"/purge", "valid", "", 200, nil)
+	call(actor, http.MethodPost, projectPath+"/undelete", "valid", "", 404, nil)
+	call(actor, http.MethodGet, "/project-details/"+project.ID, "", "", 404, nil)
+	call(actor, http.MethodGet, projectPath+"/audit-log/list", "", "", 200, &audit)
+	if audit.Total != 0 {
+		t.Fatalf("project audit retained after purge: %+v", audit)
+	}
+	call(actor, http.MethodGet, actorPath+"/audit-log/list?operation=purge-deleted-project", "", "", 200, &audit)
+	if audit.Total != 1 || !strings.Contains(string(audit.Entries[0].Info), project.ID) {
+		t.Fatalf("operator's purge audit = %+v", audit)
+	}
 }
 
 func fixtureID() string {

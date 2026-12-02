@@ -56,6 +56,14 @@ func (s *Service) cloneProject(ctx context.Context, userID, sourceID, name strin
 		return clonedProject{}, err
 	}
 	defer tx.Rollback()
+	// An in-flight copy may reuse private image objects. Keep the source live
+	// until its new references are committed before a deletion can retire them.
+	var locked string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects
+		WHERE id=$1 AND syntrofic_tex.project_membership_active(id,$2) FOR SHARE`, sourceID, userID).Scan(&locked)
+	if err != nil {
+		return clonedProject{}, notFound(err)
+	}
 	source, err := readRecord(ctx, tx, userID, sourceID)
 	if err != nil {
 		return clonedProject{}, err

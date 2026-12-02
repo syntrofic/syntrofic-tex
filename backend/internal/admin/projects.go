@@ -99,6 +99,7 @@ type ProjectDetailsPage struct {
 	LinkSharingEnabled     bool              `json:"linkSharingEnabled"`
 	ProjectAdminRestricted bool              `json:"projectAdminRestricted"`
 	CanRestoreDocuments    bool              `json:"canRestoreDocuments"`
+	CanPurgeProjects       bool              `json:"canPurgeProjects"`
 }
 
 const projectStatusSQL = `CASE WHEN p.deleted_at IS NOT NULL THEN 'deleted'
@@ -249,6 +250,7 @@ func (s *Service) ProjectPage(ctx context.Context, id string) (ProjectDetailsPag
 		SessionUserID: actor.ID, LinkSharingEnabled: s.config.Projects != nil && s.config.Projects.SharesEnabled(),
 		ProjectAdminRestricted: true,
 		CanRestoreDocuments:    s.config.History != nil && s.config.Projects != nil,
+		CanPurgeProjects:       s.config.Projects != nil,
 		ImageNames:             append([]ImageName{}, s.config.ImageNames...), Members: []ProjectMember{}, Invites: []ProjectInvite{}, DeletedDocs: []DeletedDoc{},
 	}
 	result.Project = ProjectDetails{ProjectRow: ProjectRow{ID: id}, Entries: []ProjectEntry{}}

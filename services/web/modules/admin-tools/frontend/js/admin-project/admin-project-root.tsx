@@ -26,7 +26,7 @@ import DeletedFilesTab from './tabs/deleted-files-tab'
 // with its status and the actions, one row of tabs
 function AdminProjectPage() {
   const { t } = useTranslation()
-  const { owner, ownerId, sessionUserId, projectAdminRestricted } = getAdminProject()
+  const { owner, ownerId, sessionUserId, projectAdminRestricted, canPurgeProjects } = getAdminProject()
   // the overview's form updates the name in the header after a save
   const [project, setProject] = useState(() => getAdminProject().project)
   const [activeTab, setActiveTab] = useBookmarkableTabSet('overview')
@@ -155,7 +155,7 @@ function AdminProjectPage() {
               )}
             </>
           )}
-          {projectActions(t, project, !projectAdminRestricted).map(action => (
+          {projectActions(t, project, canPurgeProjects).map(action => (
             <OLTooltip
               key={action.key}
               id={`admin-${action.key}`}

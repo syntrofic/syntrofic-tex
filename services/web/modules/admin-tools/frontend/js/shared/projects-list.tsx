@@ -103,7 +103,7 @@ function ProjectsList({
   inUrl?: boolean
 }) {
   const { t } = useTranslation()
-  const { projectAdminRestricted } = getOptions()
+  const { projectAdminRestricted, canPurgeProjects } = getOptions()
   const [open, setOpen] = useState<{ project: ProjectRow; action: Action } | null>(null)
   const ownerOf = (project: ProjectRow) => ownerId ?? project.owner?.id ?? ''
   const { query, result, loading, error, updateQuery, reload } = usePagedList<
@@ -329,7 +329,7 @@ function ProjectsList({
                         ...(project.status !== 'deleted' && !projectAdminRestricted
                           ? [changeOwnerAction(t, project.id, ownerOf(project))]
                           : []),
-                        ...projectActions(t, project, !projectAdminRestricted),
+                        ...projectActions(t, project, canPurgeProjects),
                       ].map(action => (
                         <OLTooltip
                           key={action.key}

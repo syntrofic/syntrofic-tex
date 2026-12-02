@@ -16,6 +16,7 @@ type UsersOptions struct {
 	TemplatesEnabled       bool            `json:"templatesEnabled,omitempty"`
 	CasdoorManaged         bool            `json:"casdoorManaged"`
 	ProjectAdminRestricted bool            `json:"projectAdminRestricted"`
+	CanPurgeProjects       bool            `json:"canPurgeProjects"`
 }
 
 type Provider struct {
@@ -116,7 +117,7 @@ func (s *Service) usersOptions(actor string) UsersOptions {
 	return UsersOptions{
 		SessionUserID: actor, EnabledAuth: map[string]bool{"oidc": true, "ldap": false, "saml": false},
 		PageSizes: append([]int(nil), pageSizes...), TemplatesEnabled: s.config.Gallery != nil,
-		CasdoorManaged: true, ProjectAdminRestricted: true,
+		CasdoorManaged: true, ProjectAdminRestricted: true, CanPurgeProjects: s.config.Projects != nil,
 	}
 }
 

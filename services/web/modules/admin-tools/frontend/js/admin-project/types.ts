@@ -16,6 +16,7 @@ export type AdminProjectMeta = {
   linkSharingEnabled: boolean
   projectAdminRestricted?: boolean
   canRestoreDocuments?: boolean
+  canPurgeProjects?: boolean
   project: {
     id: string
     name: string

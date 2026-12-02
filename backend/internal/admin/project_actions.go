@@ -20,6 +20,20 @@ func (s *Service) restoreProjectHTTP(_ http.ResponseWriter, r *http.Request, act
 	return map[string]string{"name": name}, err
 }
 
+func (s *Service) purgeProjectHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+	projectID := r.PathValue("projectId")
+	ctx := r.Context()
+	err := s.config.Projects.AdminPurgeProject(ctx, projectID, func(tx *sql.Tx, name string) error {
+		return auditAction(ctx, tx, actor, "user", actor.ID, "purge-deleted-project", map[string]string{
+			"projectId": projectID, "name": name,
+		})
+	})
+	if errors.Is(err, projects.ErrNotFound) {
+		err = ErrNotFound
+	}
+	return nil, err
+}
+
 func (s *Service) restoreDocumentHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
 	projectID, documentID := r.PathValue("projectId"), r.PathValue("docId")
 	if !localID.MatchString(projectID) || !localID.MatchString(documentID) {

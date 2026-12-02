@@ -16,6 +16,9 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/project/{projectId}/audit-log/list", s.api(false, s.projectAuditHTTP))
 	mux.HandleFunc("DELETE /admin/project/{projectId}", s.api(true, s.deleteProjectHTTP))
 	mux.HandleFunc("POST /admin/project/{projectId}/undelete", s.api(true, s.restoreProjectHTTP))
+	if s.config.Projects != nil {
+		mux.HandleFunc("DELETE /admin/project/{projectId}/purge", s.api(true, s.purgeProjectHTTP))
+	}
 	if s.config.History != nil && s.config.Projects != nil {
 		mux.HandleFunc("POST /admin/project/{projectId}/doc/{docId}/restore", s.api(true, s.restoreDocumentHTTP))
 	}

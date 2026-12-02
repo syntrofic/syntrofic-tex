@@ -31,7 +31,7 @@ function ProjectsBulkActions({
   onDone: () => void
 }) {
   const { t } = useTranslation()
-  const { projectAdminRestricted } = getOptions()
+  const { projectAdminRestricted, canPurgeProjects = true } = getOptions()
   const [open, setOpen] = useState<string | null>(null)
   // whether the open modal ran its action: a cancel keeps the ticks
   const ran = useRef(false)
@@ -47,11 +47,9 @@ function ProjectsBulkActions({
       action => action.key === key
     )!
 
-  const groups = projectAdminRestricted
-    ? [[deleted ? 'project-restore' : 'project-delete']]
-    : deleted
-    ? [['project-restore'], ['project-purge']]
-    : [['change-owner'], ['project-delete']]
+  const groups = deleted
+    ? [['project-restore'], ...(canPurgeProjects ? [['project-purge']] : [])]
+    : [...(projectAdminRestricted ? [] : [['change-owner']]), ['project-delete']]
   const template = (key: string) => actionOf(projects[0], key)
   const chosen = open ? template(open) : null
 
