@@ -161,8 +161,11 @@ func (s *Service) ImportZIP(ctx context.Context, userID, filename string, archiv
 
 func createEmptyTree(ctx context.Context, tx *sql.Tx, userID, name, projectID, rootID string) error {
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO syntrofic_tex.projects (id,owner_id,name,last_updated_by)
-		VALUES ($1,$2,$3,$2)`, projectID, userID, name); err != nil {
+		INSERT INTO syntrofic_tex.projects (id,owner_id,name,last_updated_by,spell_check_language)
+		VALUES ($1,$2,$3,$2,coalesce(
+		    (SELECT settings->>'spellCheckLanguage' FROM syntrofic_tex.user_preferences WHERE user_id=$2),
+		    'en_US'
+		))`, projectID, userID, name); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
