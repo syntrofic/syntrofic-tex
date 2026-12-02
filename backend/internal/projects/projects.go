@@ -35,8 +35,9 @@ var (
 var templates embed.FS
 
 type Service struct {
-	db     *sql.DB
-	images *ImageStore
+	db      *sql.DB
+	images  *ImageStore
+	sharing sharingSettings
 }
 
 func New(db *sql.DB) *Service {
@@ -133,6 +134,9 @@ type ProjectView struct {
 	Owner                       EditorUser      `json:"owner"`
 	Members                     []EditorUser    `json:"members"`
 	Invites                     []ProjectInvite `json:"invites"`
+	EditAccessRequests          []AccessRequest `json:"editAccessRequests,omitempty"`
+	MyAccessRequest             *RequestView    `json:"myAccessRequest"`
+	SharingLinksEnabled         bool            `json:"-"`
 	Features                    ProjectFeatures `json:"features"`
 	DropboxEnabled              bool            `json:"dropboxEnabled"`
 	DeletedByExternalDataSource bool            `json:"deletedByExternalDataSource"`
@@ -433,12 +437,27 @@ func (s *Service) OpenProject(ctx context.Context, userID, projectID string) (Pr
 	if err != nil {
 		return ProjectView{}, err
 	}
+	invites := []ProjectInvite{}
+	var accessRequests []AccessRequest
+	var myRequest *RequestView
+	if p.role == "owner" {
+		invites, err = readInvites(ctx, tx, projectID)
+		if err == nil {
+			accessRequests, err = readAccessRequests(ctx, tx, projectID)
+		}
+	} else {
+		myRequest, err = readMyRequest(ctx, tx, projectID, userID)
+	}
+	if err != nil {
+		return ProjectView{}, err
+	}
 	return ProjectView{
 		ID: p.id, Name: p.name, RootDocID: stringPointer(p.rootDocID),
 		MainBibliographyDocID: stringPointer(p.mainBibliographyDocID), RootFolder: []Folder{folder},
 		PublicAccessLevel: "private", Compiler: p.compiler, ImageName: imageBaseName(p.imageName),
 		SpellCheckLanguage: p.spellCheckLanguage, ReferenceFormat: p.referenceFormat, Png2PDF: p.png2pdf,
-		Owner: p.owner.editorUser("owner"), Members: members, Invites: []ProjectInvite{}, PrivilegeLevel: p.role,
+		Owner: p.owner.editorUser("owner"), Members: members, Invites: invites, PrivilegeLevel: p.role,
+		EditAccessRequests: accessRequests, MyAccessRequest: myRequest, SharingLinksEnabled: s.sharing.linkKey != nil,
 		Features: ProjectFeatures{Collaborators: -1, CompileTimeout: 60, CompileGroup: "standard"},
 	}, tx.Commit()
 }

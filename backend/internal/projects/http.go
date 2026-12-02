@@ -58,6 +58,7 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 	}
 	handle("GET /project/{projectID}/entities", s.getEntities)
 	handle("GET /project/{projectID}/metadata", s.getMetadata)
+	s.registerSharing(handle)
 	handle("POST /project/{projectID}/doc", s.createEntity("doc"))
 	handle("POST /project/{projectID}/folder", s.createEntity("folder"))
 	handle("POST /project/{projectID}/{kind}/{entityID}/rename", s.renameEntityHTTP)
@@ -105,6 +106,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		status, message = http.StatusNotFound, http.StatusText(http.StatusNotFound)
 	case errors.Is(err, ErrImageStoreUnavailable):
 		status, message = http.StatusServiceUnavailable, ErrImageStoreUnavailable.Error()
+	case errors.Is(err, errInvitationDelivery):
+		status, message = http.StatusServiceUnavailable, errInvitationDelivery.Error()
 	case errors.Is(err, ErrForbidden):
 		status, message = http.StatusForbidden, http.StatusText(http.StatusForbidden)
 	default:
