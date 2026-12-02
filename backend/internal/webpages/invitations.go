@@ -14,6 +14,11 @@ type invitationPageData struct {
 	Token       string
 }
 
+type tokenPageData struct {
+	pageData
+	PostURL string
+}
+
 // RegisterInvitations serves the upstream invitation and expired-link shells.
 // Accepting an invitation always goes through the project membership service.
 func (s *Service) RegisterInvitations(mux *http.ServeMux, projectService *projects.Service) error {
@@ -22,6 +27,10 @@ func (s *Service) RegisterInvitations(mux *http.ServeMux, projectService *projec
 		return err
 	}
 	invalid, err := loadTemplate(s.artifacts, "project-invite-not-valid.gohtml", pageData{})
+	if err != nil {
+		return err
+	}
+	legacy, err := loadTemplate(s.artifacts, "token-access.gohtml", tokenPageData{})
 	if err != nil {
 		return err
 	}
@@ -60,6 +69,23 @@ func (s *Service) RegisterInvitations(mux *http.ServeMux, projectService *projec
 			renderPage(w, invitation, page, invitationPageData{pageData: page, ProjectID: r.PathValue("projectID")}, false)
 		}
 	})
+	for _, readOnly := range []bool{false, true} {
+		path := "GET /{legacyToken}"
+		if readOnly {
+			path = "GET /read/{legacyToken}"
+		}
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			if !projectService.SharesEnabled() || !projects.ValidLegacyShareToken(r.PathValue("legacyToken"), readOnly) {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			page, ok := s.sessionPage(w, r)
+			if ok {
+				renderPage(w, legacy, page, tokenPageData{page, r.URL.Path + "/grant"}, false)
+			}
+		})
+	}
 	return nil
 }
 

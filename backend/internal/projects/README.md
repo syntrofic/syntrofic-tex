@@ -14,6 +14,8 @@ Project creation uses the original starter templates. The starter JPEG is a buil
 
 Owners can invite collaborators, manage member roles and transfer ownership. A Casdoor account with an email verified by its identity provider can accept a personal invitation for that address within 30 days. Users who accept a reusable link become project members. Turning off a link prevents new users from accepting it. The owner manages existing members separately.
 
+The legacy settings API serves the original `/read/{token}` and `/{token}` link formats. A confirmed read-only link grants restricted project access that ends when the owner turns legacy link sharing off. An edit link creates an ordinary editor membership after confirmation. PostgreSQL stores encrypted link values and keyed token lookups.
+
 Configure reusable links with `SYNTROFIC_TEX_SHARING_KEY`, using 32 random bytes encoded as unpadded URL-safe Base64. Configure invitation mail with `SYNTROFIC_TEX_PUBLIC_URL`, `SYNTROFIC_TEX_SMTP_ADDRESS`, `SYNTROFIC_TEX_SMTP_FROM`, and, when required by the relay, `SYNTROFIC_TEX_SMTP_USERNAME` and `SYNTROFIC_TEX_SMTP_PASSWORD`. SMTP uses TLS outside a local unauthenticated loopback relay. Invitation and share pages use the original browser templates and send signed-out visitors through Casdoor.
 
 ## ZIP import and private images

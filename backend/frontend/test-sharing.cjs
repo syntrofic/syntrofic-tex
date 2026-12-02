@@ -32,6 +32,14 @@ async function main() {
     await page.locator('#project-invite-page h1').getByText(fixture.projectName, { exact: false }).waitFor()
     await page.getByRole('button', { name: /^join project$/i }).click()
     await page.waitForURL(baseURL + '/project/' + fixture.project)
+
+    await context.addCookies([{ name: 'local-invite-user', value: fixture.legacyUser, url: baseURL }])
+    for (const link of [fixture.legacyReader, fixture.legacyEditor]) {
+      await page.goto(baseURL + link)
+      await page.locator('#token-access-page h1').getByText(fixture.projectName, { exact: false }).waitFor()
+      await page.getByRole('button', { name: /^join project$/i }).click()
+      await page.waitForURL(baseURL + '/project/' + fixture.project)
+    }
     assert.deepEqual(pageErrors, [])
   } finally {
     await browser.close()

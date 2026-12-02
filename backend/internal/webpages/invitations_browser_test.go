@@ -60,6 +60,7 @@ func TestBuiltInvitationsInBrowser(t *testing.T) {
 		return id
 	}
 	owner, recipient, viewer := addUser("local-owner@example.test"), addUser("local-invite@example.test"), addUser("local-share@example.test")
+	legacyUser := addUser("local-legacy@example.test")
 	projectService := projects.New(db)
 	if err := projectService.ConfigureSharing(base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32)), projects.InvitationMailConfig{}, nil); err != nil {
 		t.Fatal(err)
@@ -119,19 +120,34 @@ func TestBuiltInvitationsInBrowser(t *testing.T) {
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	base := "/project/" + project.ID
-	request := httptest.NewRequest(http.MethodPost, base+"/sharing-link", strings.NewReader(`{"privileges":"readOnly"}`))
-	request.Header.Set("X-CSRF-Token", csrfToken)
-	request.AddCookie(&http.Cookie{Name: "local-invite-user", Value: owner})
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
+	ownerRequest := func(method, path, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set("X-CSRF-Token", csrfToken)
+		request.AddCookie(&http.Cookie{Name: "local-invite-user", Value: owner})
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != status {
+			t.Fatalf("could not configure sharing, status=%d", response.Code)
+		}
+		return response
+	}
+	response := ownerRequest("POST", base+"/sharing-link", `{"privileges":"readOnly"}`, http.StatusOK)
 	var link struct{ Token string }
-	if err := json.Unmarshal(response.Body.Bytes(), &link); err != nil || response.Code != http.StatusOK || link.Token == "" {
+	if err := json.Unmarshal(response.Body.Bytes(), &link); err != nil || link.Token == "" {
 		t.Fatalf("could not enable sharing, status=%d, decoding error=%v", response.Code, err)
+	}
+	ownerRequest("POST", base+"/settings/admin", `{"publicAccessLevel":"tokenBased"}`, http.StatusNoContent)
+	response = ownerRequest("GET", base+"/tokens", "", http.StatusOK)
+	var original struct{ ReadOnly, ReadAndWrite string }
+	if err := json.Unmarshal(response.Body.Bytes(), &original); err != nil || original.ReadOnly == "" || original.ReadAndWrite == "" {
+		t.Fatalf("could not load legacy sharing links, decoding error=%v", err)
 	}
 	fixture, err := json.Marshal(map[string]string{
 		"project": project.ID, "projectName": projectName, "recipient": recipient, "viewer": viewer,
 		"share": base + "/share#" + link.Token, "invite": base + "/invite/token/" + invite,
-		"invalid": base + "/invite/token/invalid",
+		"invalid": base + "/invite/token/invalid", "legacyUser": legacyUser,
+		"legacyReader": "/read/" + original.ReadOnly, "legacyEditor": "/" + original.ReadAndWrite,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +157,7 @@ func TestBuiltInvitationsInBrowser(t *testing.T) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("upstream invite browser test: %v\n%s", err, output)
 	}
-	for id, role := range map[string]string{recipient: "review", viewer: "readOnly"} {
+	for id, role := range map[string]string{recipient: "review", viewer: "readOnly", legacyUser: "readAndWrite"} {
 		view, err := projectService.OpenProject(ctx, id, project.ID)
 		if err != nil || view.PrivilegeLevel != role {
 			t.Fatalf("browser invitation did not grant %s: %v", role, err)
