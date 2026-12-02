@@ -237,7 +237,7 @@ async function main() {
     [projectName]: '{{ .Project.Name }}',
     [compileSettings]: '{&quot;compileTimeout&quot;:{{ .Project.Features.CompileTimeout }}}',
     [sharingLinkVariant]: '{{ if .Project.SharingLinksEnabled }}enabled{{ else }}disabled{{ end }}',
-    [restrictedTokenVariant]: '{{ .Project.RestrictedTokenMember }}',
+    [`content="${restrictedTokenVariant}"`]: '{{ if .Project.RestrictedTokenMember }}content=""{{ end }}',
     [tokenCapabilities]: '[{{ if not .Project.RestrictedTokenMember }}&quot;chat&quot;{{ if .Project.SharingLinksEnabled }},{{ end }}{{ end }}' +
       '{{ if .Project.SharingLinksEnabled }}&quot;link-sharing&quot;{{ end }}]',
   })
