@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/workbench"
@@ -33,6 +34,7 @@ type Config struct {
 	IDs        string
 	Workbench  *workbench.Service
 	Projects   *projects.Service
+	History    *history.Service
 	Gallery    *templates.Service
 	ImageNames []ImageName
 }

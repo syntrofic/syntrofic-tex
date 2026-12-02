@@ -20,6 +20,25 @@ func (s *Service) restoreProjectHTTP(_ http.ResponseWriter, r *http.Request, act
 	return map[string]string{"name": name}, err
 }
 
+func (s *Service) restoreDocumentHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+	projectID, documentID := r.PathValue("projectId"), r.PathValue("docId")
+	if !localID.MatchString(projectID) || !localID.MatchString(documentID) {
+		return nil, ErrNotFound
+	}
+	defer s.config.Projects.LockProjectEvents(projectID)()
+	ctx := r.Context()
+	document, err := s.config.History.RestoreDeletedDocument(ctx, projectID, documentID, actor.ID,
+		func(tx *sql.Tx, originalName, restoredName string) error {
+			return auditAction(ctx, tx, actor, "project", projectID, "restore-deleted-doc", map[string]string{
+				"docId": documentID, "name": originalName, "restoredAs": restoredName,
+			})
+		})
+	if errors.Is(err, projects.ErrNotFound) {
+		err = ErrNotFound
+	}
+	return document, err
+}
+
 func (s *Service) setProjectDeleted(ctx context.Context, actor auth.User, projectID string, deleted bool) (string, error) {
 	if s.config.Projects == nil || !localID.MatchString(projectID) {
 		return "", ErrNotFound

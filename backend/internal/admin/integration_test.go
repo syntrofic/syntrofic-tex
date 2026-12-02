@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
@@ -82,6 +83,22 @@ func TestAdminUsesCasdoorSessionAndAuditsActions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	deletedDoc := fixtureID()
+	const deletedDocBody = "retained source 文档"
+	if _, err := db.ExecContext(ctx, `WITH new_doc AS (
+		INSERT INTO syntrofic_tex.project_entries (project_id,id,parent_id,kind,name,body)
+		SELECT $1,$2,id,'doc','Deleted chapter.tex',$3 FROM syntrofic_tex.project_entries
+		 WHERE project_id=$1 AND parent_id IS NULL
+	)
+	UPDATE syntrofic_tex.projects SET revision=revision+1 WHERE id=$1`, project.ID, deletedDoc, deletedDocBody); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `WITH delete_doc AS (
+		DELETE FROM syntrofic_tex.project_entries WHERE project_id=$1 AND id=$2
+	)
+	UPDATE syntrofic_tex.projects SET revision=revision+1 WHERE id=$1`, project.ID, deletedDoc); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.ExecContext(ctx, `UPDATE syntrofic_tex.project_members SET trashed=true WHERE project_id=$1 AND user_id=$2`, project.ID, targetID); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +131,13 @@ func TestAdminUsesCasdoorSessionAndAuditsActions(t *testing.T) {
 		templateID, targetID, project.ID, "Admin template "+templateID); err != nil {
 		t.Fatal(err)
 	}
-	service, err := New(db, Config{IDs: actorID + "," + actorID, Workbench: gateway, Projects: store, Gallery: gallery})
+	var events []string
+	projectHistory := history.New(db, store, func(_ context.Context, id, name string, _ ...any) {
+		if id == project.ID {
+			events = append(events, name)
+		}
+	})
+	service, err := New(db, Config{IDs: actorID + "," + actorID, Workbench: gateway, Projects: store, Gallery: gallery, History: projectHistory})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +244,22 @@ func TestAdminUsesCasdoorSessionAndAuditsActions(t *testing.T) {
 		len(projectDetails.Members) != 1 || projectDetails.Members[0].Privilege != "owner" {
 		t.Fatalf("project details = %+v", projectDetails)
 	}
+	if len(projectDetails.DeletedDocs) != 1 || projectDetails.DeletedDocs[0].ID != deletedDoc || !projectDetails.CanRestoreDocuments {
+		t.Fatalf("deleted document inventory = %+v", projectDetails.DeletedDocs)
+	}
+	call(target, http.MethodPost, projectPath+"/doc/"+deletedDoc+"/restore", "valid", "", 403, nil)
+	var copy history.RestoredDocument
+	call(actor, http.MethodPost, projectPath+"/doc/"+deletedDoc+"/restore", "valid", "", 200, &copy)
+	if copy.ID == deletedDoc || !strings.HasPrefix(copy.Name, "Deleted chapter-") || !strings.HasSuffix(copy.Name, ".tex") {
+		t.Fatalf("unexpected restored document = %+v", copy)
+	}
+	var body string
+	if err := db.QueryRowContext(ctx, `SELECT body FROM syntrofic_tex.project_entries WHERE project_id=$1 AND id=$2`, project.ID, copy.ID).Scan(&body); err != nil || body != deletedDocBody {
+		t.Fatalf("restored document body = %q, %v", body, err)
+	}
+	if len(events) != 1 || events[0] != "reciveNewDoc" {
+		t.Fatalf("restored document events = %v", events)
+	}
 
 	call(actor, http.MethodPost, userPath+"/update", "", "{\"aiFeatures\":{\"enabled\":false}}", 403, nil)
 	call(actor, http.MethodPost, userPath+"/update", "valid", "{\"aiFeatures\":{\"enabled\":false},\"email\":\"other@example.test\"}", 400, nil)
@@ -283,7 +322,7 @@ func TestAdminUsesCasdoorSessionAndAuditsActions(t *testing.T) {
 		t.Fatalf("user audit = %+v", audit)
 	}
 	call(actor, http.MethodGet, projectPath+"/audit-log/list", "", "", 200, &audit)
-	if audit.Total != 2 || audit.Entries[0].Operation != "project-restored" {
+	if audit.Total != 3 || audit.Entries[0].Operation != "project-restored" || audit.Entries[2].Operation != "restore-deleted-doc" {
 		t.Fatalf("project audit = %+v", audit)
 	}
 }

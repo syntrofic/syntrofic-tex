@@ -15,6 +15,7 @@ export type AdminProjectMeta = {
   // false with OVERLEAF_DISABLE_LINK_SHARING
   linkSharingEnabled: boolean
   projectAdminRestricted?: boolean
+  canRestoreDocuments?: boolean
   project: {
     id: string
     name: string
