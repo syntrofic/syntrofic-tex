@@ -38,6 +38,13 @@ Syntrofic TeX 基于 [Ayakaleaf Pro `pro-v6.3.4`](https://github.com/ayaka-notes
 3. 用户点击编译时，前端先等本地待提交编辑得到确认，再携带该版本发起请求。主服务锁定相应项目快照，在一个事务里保存编译记录和入队。重试使用同一快照与编译参数。
 4. 每次编译分配独立工作目录和沙箱。沙箱默认断网，以低权限用户运行，只读挂载输入，并提供独立可写的工作和输出目录。对 CPU、内存、进程数、执行时间及输出体积设限。任务成功后发布 PDF、日志和 SyncTeX，失败或取消时记录结果并清理工作目录。采用 rootless Docker 时，验收 cgroup v2 和 systemd 的资源限制。 [Docker 资源限制](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources)
 
+## 本地迁移进度
+
+- 原版项目列表已由 Go 提供。使用本地 PostgreSQL 会话和真实 Chrome 验证了原版项目行、样式、CSRF 和项目 API。
+- Go 已承接 OIDC 身份、会话、项目列表和创建、权限、基本文件树操作、LaTeX 元数据及 ZIP 导出。OIDC 验收使用本地模拟签发方。
+- ygo 更新已落入 PostgreSQL。确认保存与正文版本和项目修订在同一事务提交，导出及后续编译可读到该修订。接下来将原版编辑器接到这套协议，验收跨浏览器同步、多人光标和保存反馈。
+- 编译队列、固定 TeX Live 镜像的实际沙箱验收，以及 ZIP 导入、邀请与共享、历史、批注和上游集成仍按下方阶段推进。
+
 ## 实施与验收
 
 | 阶段 | 交付 | 验收 |

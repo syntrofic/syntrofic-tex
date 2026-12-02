@@ -38,7 +38,7 @@ func TestProbeStatus(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			response := httptest.NewRecorder()
-			newHandler(tc.ping).ServeHTTP(response, httptest.NewRequest(tc.method, tc.path, nil))
+			NewHandler(tc.ping, nil).ServeHTTP(response, httptest.NewRequest(tc.method, tc.path, nil))
 			if response.Code != tc.want {
 				t.Fatalf("got HTTP %d, want %d", response.Code, tc.want)
 			}

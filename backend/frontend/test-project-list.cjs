@@ -1,6 +1,12 @@
 const assert = require('node:assert/strict')
 
-const [playwrightDirectory, executablePath, baseURL] = process.argv.slice(2)
+const [
+  playwrightDirectory,
+  executablePath,
+  baseURL,
+  expectedName = 'Local Spectral Methods',
+  expectedID = '6a0000000000000000000002',
+] = process.argv.slice(2)
 const { chromium } = require(playwrightDirectory)
 
 async function main() {
@@ -11,6 +17,13 @@ async function main() {
       colorScheme: 'light',
       locale: 'en-US',
     })
+    const session = process.env.SYNTROFIC_TEX_BROWSER_TEST_SESSION
+    if (session) {
+      await page.context().addCookies([{
+        name: 'syntrofic_tex_session', value: session, url: baseURL,
+        httpOnly: true, sameSite: 'Lax',
+      }])
+    }
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
     page.on('response', response => {
@@ -20,9 +33,9 @@ async function main() {
     })
     await page.goto(baseURL + '/project')
     await page.getByRole('heading', { name: 'All projects', exact: false }).waitFor({ timeout: 20000 })
-    const project = page.getByRole('link', { name: 'Local Spectral Methods' })
+    const project = page.getByRole('link', { name: expectedName })
     await project.waitFor({ timeout: 10000 })
-    assert.equal(await project.getAttribute('href'), '/project/6a0000000000000000000002')
+    assert.equal(await project.getAttribute('href'), '/project/' + expectedID)
     assert.equal(await page.locator('#main-stylesheet').evaluate(link => Boolean(link.sheet)), true)
     assert.deepEqual(errors, [])
   } finally {

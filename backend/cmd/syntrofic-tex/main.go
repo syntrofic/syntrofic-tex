@@ -75,5 +75,9 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	if db != nil {
 		ping = db.PingContext
 	}
-	return httpapp.Serve(ctx, address, ping, logger)
+	application, err := newProduct(ctx, db)
+	if err != nil {
+		return err
+	}
+	return httpapp.Serve(ctx, address, httpapp.NewHandler(ping, application), logger)
 }

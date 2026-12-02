@@ -15,7 +15,7 @@ const (
 	shutdownTimeout  = 10 * time.Second
 )
 
-func newHandler(ping func(context.Context) error) http.Handler {
+func NewHandler(ping func(context.Context) error, application http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -31,10 +31,13 @@ func newHandler(ping func(context.Context) error) http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	if application != nil {
+		mux.Handle("/", application)
+	}
 	return mux
 }
 
-func Serve(ctx context.Context, address string, ping func(context.Context) error, logger *slog.Logger) error {
+func Serve(ctx context.Context, address string, handler http.Handler, logger *slog.Logger) error {
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", address)
 	if err != nil {
 		return fmt.Errorf("bind HTTP listener: %w", err)
@@ -42,7 +45,7 @@ func Serve(ctx context.Context, address string, ping func(context.Context) error
 	defer listener.Close()
 
 	server := &http.Server{
-		Handler:           newHandler(ping),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       time.Minute,
 	}
@@ -50,7 +53,7 @@ func Serve(ctx context.Context, address string, ping func(context.Context) error
 
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
-	logger.Info("HTTP server listening", "address", listener.Addr().String(), "database_configured", ping != nil)
+	logger.Info("HTTP server listening", "address", listener.Addr().String())
 
 	select {
 	case err := <-done:
