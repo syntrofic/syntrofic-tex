@@ -63,6 +63,14 @@ go run ./cmd/syntrofic-tex-import -source local-ayakaleaf -data /path/to/source/
 
 图片保持在内部图片服务。需要本地验收包含图片的导入时，向服务与 worker 同时注入 `SYNTROFIC_TEX_IMAGE_SERVICE_URL`、`SYNTROFIC_TEX_IMAGE_SERVICE_NAME` 和 `SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD`，使用本地图片 API。编译快照只保存图片的不可变引用及校验信息。
 
+## Git Bridge
+
+设置 `SYNTROFIC_TEX_ENABLE_GIT_BRIDGE=true` 启用原版账户设置里的 Git 令牌和编辑器里的克隆入口。给 `SYNTROFIC_TEX_GIT_BRIDGE_DIR` 配置 Go 主服务可读写的持久目录。备份时同时保存此目录与 PostgreSQL，后者记录 Git 对象对应的分支头及项目版本。
+
+在账户设置生成个人令牌，用 `git` 作 HTTPS 用户名，令牌作密码。地址由编辑器提供，也可用 `git clone https://git@<站点>/git/<项目ID>`。Git 的读取及写入遵守项目角色。新仓库使用 `main`，写入要求快进到同一分支，检测到较新的在线编辑时客户端需先拉取。
+
+使用 `SYNTROFIC_TEX_GIT_PROJECT_TEST_DATABASE_URL` 可在本机运行真实 Git 的克隆、推送、拉取和令牌撤销测试。
+
 ## 编译 worker
 
 在本地 Linux 或 Linux 虚拟机配置 Docker 与 gVisor `runsc`，提前拉取 [固定 TeX Live 镜像](../prototypes/compile-sandbox/README.md)。使用与主服务相同的 PostgreSQL 数据库，通过 `go run ./cmd/syntrofic-tex worker` 启动编译进程。默认 Docker socket 为 `/var/run/docker.sock`，可以通过 `SYNTROFIC_TEX_DOCKER_SOCKET` 指定本地 Unix socket。使用 `SYNTROFIC_TEX_COMPILE_CONCURRENCY` 调整并行任务数，默认 2。

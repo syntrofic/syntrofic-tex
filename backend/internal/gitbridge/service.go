@@ -51,7 +51,20 @@ func New(root string, auth Authenticate, backend Backend) (*Service, error) {
 	return &Service{root: absolute, auth: auth, backend: backend}, nil
 }
 
-func (s *Service) Register(mux *http.ServeMux) { mux.Handle("/git/", s) }
+func (s *Service) Register(mux *http.ServeMux) {
+	mux.Handle("GET /git/{repository}/info/refs", s)
+	mux.Handle("POST /git/{repository}/git-upload-pack", s)
+	mux.Handle("POST /git/{repository}/git-receive-pack", s)
+	mux.HandleFunc("POST /git/{repository}/info/lfs/objects/batch", func(w http.ResponseWriter, r *http.Request) {
+		if !projectIDPattern.MatchString(strings.TrimSuffix(r.PathValue("repository"), ".git")) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = fmt.Fprintln(w, `{"message":"ERROR: Git LFS is unavailable on Syntrofic TeX"}`)
+	})
+}
 
 type gitRequest struct {
 	projectID, service string

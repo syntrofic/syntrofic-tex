@@ -14,6 +14,8 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/chat"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/gitaccess"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
@@ -70,7 +72,28 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 	}
 	projectService.ConfigureGuestSharing(identity.SecureCookies(), os.Getenv("SYNTROFIC_TEX_ALLOW_ANONYMOUS_READ_AND_WRITE_SHARING") == "true")
 	projectService.Register(router, userID)
-	registerMessages(router, db, userID)
+	gitBridgeEnabled := os.Getenv("SYNTROFIC_TEX_ENABLE_GIT_BRIDGE") == "true"
+	gitTokens := gitaccess.New(db, gitBridgeEnabled)
+	gitTokens.Register(router)
+	if gitBridgeEnabled {
+		authenticate := func(ctx context.Context, token string) (string, error) {
+			user, err := gitTokens.Authenticate(ctx, token)
+			if errors.Is(err, gitaccess.ErrUnauthorized) {
+				return "", gitbridge.ErrForbidden
+			}
+			return user, err
+		}
+		bridge, err := gitbridge.New(os.Getenv("SYNTROFIC_TEX_GIT_BRIDGE_DIR"),
+			authenticate, projectService.GitProjectBackend(documents.ReplaceGitDocumentInTx))
+		if err != nil {
+			return nil, fmt.Errorf("configure Git bridge: %w", err)
+		}
+		bridge.Register(router)
+	}
+	registerMessages(router, db, userID, map[string]bool{
+		"ai": false, "githubSync": false, "gitlabSync": false, "giteaSync": false,
+		"dropbox": false, "zotero": false, "mendeley": false, "gitBridge": gitBridgeEnabled,
+	})
 	collaboration.Register(router, documents, projectService, userID)
 	review := annotations.New(db, liveEditor.PublishReviewEvent)
 	review.SetTrackedChanges(documents, projectService.LockProjectEvents, liveEditor.PublishTrackedChanges)
@@ -115,6 +138,7 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 		}
 		pages.SetPandocConversions(pandocConversionsEnabled())
 		pages.SetPythonEnabled(pythonRunsEnabled())
+		pages.SetGitBridgeEnabled(gitBridgeEnabled)
 		if err := pages.RegisterPreferences(router, userPreferences.Load); err != nil {
 			return nil, fmt.Errorf("configure upstream preferences: %w", err)
 		}

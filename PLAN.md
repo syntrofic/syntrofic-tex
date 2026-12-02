@@ -29,7 +29,7 @@ Syntrofic TeX 基于 [Ayakaleaf Pro `pro-v6.3.4`](https://github.com/ayaka-notes
 | 文档导入与导出 | Pandoc 官方 3.9 镜像、River、gVisor | 调度 Word 与 Markdown 导入，以及 Word、Markdown、HTML 导出。读取指定项目快照，在沙箱内转换，限时提供有权限的下载。 [Pandoc 官方镜像](https://github.com/pandoc/dockerfiles) |
 | 模板库 | Poppler、Goldmark、内部图片服务 | 从同一成功构建发布源文件与 PDF，用沙箱生成两种尺寸的预览图，支持从公开版本复制到私人项目。 |
 | Python Runner | Jupyter SciPy 镜像、River、gVisor | 保存运行输入、流式传回输出和错误，处理取消并将生成文件交回编辑器。 |
-| Git 集成 | go-git | 实现仓库操作、项目映射和权限。开放 Git Bridge 前，用标准 Git 客户端验证 clone、fetch、push 和并发修改。 [go-git](https://github.com/go-git/go-git) |
+| Git 集成 | go-git | 实现仓库操作、项目映射和权限。用 Git smart HTTP 提供克隆、拉取及推送，同一事务提交项目树和分支头。 [go-git](https://github.com/go-git/go-git) |
 | 运维观测 | Go 标准库 `log/slog`、Prometheus Go 客户端 | 提供结构化日志、健康检查和指标，观察协作连接错误、队列积压、编译时长及失败率。 [log/slog](https://pkg.go.dev/log/slog) · [Prometheus Go 客户端](https://github.com/prometheus/client_golang) |
 
 文献管理与 AI 在第四阶段按上游功能、数据格式和实例配置逐项对照。SDK 与服务提供商根据保留的功能确定。
@@ -55,9 +55,10 @@ Syntrofic TeX 基于 [Ayakaleaf Pro `pro-v6.3.4`](https://github.com/ayaka-notes
 - 真实 Pandoc 3.9 和 gVisor 通过了 Word 与 Markdown 导入、Word/Markdown/HTML 导出、中文与内嵌图片往返。Chrome 从原版菜单导入 Markdown 并下载了 Word 文件。
 - 本机运行 Ayakaleaf Pro 6.3.4 ARM64 镜像作为对照。普通账号、同一示例项目、Chrome 浅色模式与 1400×900 视口下，项目列表和编辑器首屏的截图逐像素一致。浏览器另行验证了系统主题切换和原版符号面板的插入操作。 [上游镜像](https://github.com/ayaka-notes/ayakaleaf-pro/pkgs/container/overleaf-pro)
 - 已迁移模板发布、公开浏览、模板版本 PDF 和 ZIP、复制为项目以及管理操作。Chrome 已从原版编辑器走通编译、发布、浏览、下载、复制、修改及删除，并由真实 TeX Live 和 Poppler 沙箱生成 PDF 和预览。
-- Python Runner 的 Go API 和 River worker 已通过本地 PostgreSQL 与 gVisor 验证。固定 Jupyter SciPy 镜像通过科学计算依赖、实时输出和停止运行测试。原版面板继续进行浏览器回归。
+- Python Runner 的 Go API 和 River worker 已通过本地 PostgreSQL 与 gVisor 验证。固定 Jupyter SciPy 镜像通过科学计算依赖、实时输出和停止运行测试。Chrome 已在原版面板验证即时编辑、运行、实时输出、停止和嵌套文件回写。镜像预装科学计算依赖，Pyodide 的浏览器专用 JavaScript API 和运行时联网安装仍待处理。
 - 已用固定版本的 Ayakaleaf MongoDB 快照验证迁移预检、正式写入与重复执行。导入器保留项目和文件 ID、成员、附件、快照、作者、标签、聊天及批注和修订。原 MongoDB 历史及同批导出的文件存储为当前输入格式。
-- 仍待完成 Git Bridge、远端仓库同步、外部文献服务、AI、旧 PostgreSQL 历史及外部关联数据的迁移和完整体验对照。
+- Git Bridge 已通过标准 Git 客户端、生效的个人令牌及 PostgreSQL 集成测试，验证克隆、推送、拉取在线编辑和即时撤销令牌。并发在线编辑时拒绝覆盖，并保留浏览器已有的文档 ID。
+- 仍待完成远端仓库同步、外部文献服务、AI、旧 PostgreSQL 历史及外部关联数据的迁移和完整体验对照。
 
 ## 实施与验收
 
