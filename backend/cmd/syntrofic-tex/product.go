@@ -9,7 +9,9 @@ import (
 	"os"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/chat"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
@@ -49,9 +51,9 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 		return nil, err
 	}
 	documents := collaboration.NewStore(db)
-	projectService.ConfigureUploadDocumentWriter(documents.ReplaceDocumentInTx)
 	liveEditor := realtime.New(ctx, projectService, documents, identity)
 	projectService.ConfigureTreeEvents(liveEditor.PublishProjectEvent)
+	projectService.ConfigureUploadDocumentWriter(documents.ReplaceDocumentInTx)
 	mailConfig := projects.InvitationMailConfig{
 		SiteURL:  os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"),
 		Address:  os.Getenv("SYNTROFIC_TEX_SMTP_ADDRESS"),
@@ -65,7 +67,11 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 	projectService.Register(router, userID)
 	registerMessages(router, db, userID)
 	collaboration.Register(router, documents, projectService, userID)
+	review := annotations.New(db, liveEditor.PublishReviewEvent)
+	liveEditor.SetReview(review)
 	liveEditor.Register(router)
+	review.Register(router)
+	chat.New(db, liveEditor.PublishProjectEvent).Register(router)
 	history.New(db, projectService, liveEditor.PublishProjectEvent).Register(router)
 	compilations, err := compilejobs.New(db, projectService)
 	if err != nil {

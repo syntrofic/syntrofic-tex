@@ -43,7 +43,7 @@ go run ./cmd/syntrofic-tex migrate
 | `SYNTROFIC_TEX_PUBLIC_URL`、`SYNTROFIC_TEX_SMTP_ADDRESS`、`SYNTROFIC_TEX_SMTP_FROM` | 配置邀请邮件的站点 URL、本地验收 SMTP 地址及发件地址。 |
 | `SYNTROFIC_TEX_SMTP_USERNAME`、`SYNTROFIC_TEX_SMTP_PASSWORD` | SMTP 启用身份验证时从运行环境注入。 |
 
-使用 `go run ./cmd/syntrofic-tex serve` 启动。通过 `/project` 打开原版项目列表及编辑器。Go 提供项目、ZIP、标签、成员、邀请和历史接口。CodeMirror 通过 Go/Wasm 与 ygo 提交编辑，服务在 PostgreSQL 提交后确认，重新连接时合并未确认编辑。
+使用 `go run ./cmd/syntrofic-tex serve` 启动。通过 `/project` 打开原版项目列表及编辑器。Go 提供项目、ZIP、编辑器上传、标签、成员、邀请、聊天、批注和历史接口。CodeMirror 通过 Go/Wasm 与 ygo 提交编辑，服务在 PostgreSQL 提交后确认，重新连接时合并未确认编辑。
 
 图片保持在内部图片服务。需要本地验收包含图片的导入时，向服务与 worker 同时注入 `SYNTROFIC_TEX_IMAGE_SERVICE_URL`、`SYNTROFIC_TEX_IMAGE_SERVICE_NAME` 和 `SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD`，使用本地图片 API。编译快照只保存图片的不可变引用及校验信息。
 
@@ -64,7 +64,9 @@ go run ./cmd/syntrofic-tex migrate
 | `SYNTROFIC_TEX_COLLAB_TEST_DATABASE_URL` | 并发 ygo 更新、只读权限、重复提交和快照持久化。 |
 | `SYNTROFIC_TEX_PRODUCT_TEST_DATABASE_URL` | 带 PostgreSQL 会话的原版项目页、CSRF 和项目接口。该组还需 `SYNTROFIC_TEX_FRONTEND_DIR`。提供 `SYNTROFIC_TEX_CHROME` 可验证原版编辑器的双标签页并发、撤销和重连。 |
 | `SYNTROFIC_TEX_HISTORY_TEST_DATABASE_URL` | 已保存项目的历史、版本下载、差异与恢复。 |
+| `SYNTROFIC_TEX_REVIEW_TEST_DATABASE_URL` | 批注、回复、权限与 Go/Wasm 相对位置。 |
+| `SYNTROFIC_TEX_CHAT_TEST_DATABASE_URL` | 客户端聊天接口、分页、角色与限流。提供前端产物和 Chrome 后验证原版聊天面板与实时连接。 |
 | `SYNTROFIC_TEX_COMPILE_TEST_DATABASE_URL` | River 提交、不可变快照、停止和产物权限。 |
 | `SYNTROFIC_TEX_TEST_DOCKER_SOCKET` | 在本地 Linux 运行固定 TeX Live 镜像编译验收。 |
 
-在产品测试使用的数据库上运行真实 worker 后，给该测试设置 `SYNTROFIC_TEX_PRODUCT_TEST_REAL_COMPILE=1`，验证编译、授权 PDF 下载、SyncTeX、TeXcount 和自动预览缓存。
+在产品测试使用的数据库上运行真实 worker 后，给该测试设置 `SYNTROFIC_TEX_PRODUCT_TEST_REAL_COMPILE=1`，验证编译、授权 PDF 下载、自动预览缓存、原版 SyncTeX 控件和字数统计模态框。
