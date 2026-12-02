@@ -48,16 +48,18 @@ func auxiliaryKey(input Input) (string, error) {
 		Image          *projects.SnapshotImage
 		SHA256         string
 	}
+	// StopOnFirstError and FileLineErrors only change how the engine reports
+	// errors, not the auxiliary state it produces, so they stay out of the
+	// key: toggling them must not discard a warm auxiliary cache.
 	config := struct {
-		Compiler, Root, ImageName                        string
-		Execution                                        texprofiles.Execution
-		Draft, StopOnFirstError, FileLineErrors, Png2PDF bool
-		Files                                            []sourceFile
+		Compiler, Root, ImageName string
+		Execution                 texprofiles.Execution
+		Draft, Png2PDF            bool
+		Files                     []sourceFile
 	}{
 		Compiler: snapshot.Compiler, Root: snapshot.RootDocumentPath, ImageName: snapshot.ImageName,
 		Execution: input.Execution,
-		Draft:     input.Draft, StopOnFirstError: input.StopOnFirstError,
-		FileLineErrors: input.FileLineErrors, Png2PDF: snapshot.Png2PDF,
+		Draft:     input.Draft, Png2PDF: snapshot.Png2PDF,
 		Files: make([]sourceFile, 0, len(files)),
 	}
 	for _, file := range files {
@@ -69,7 +71,7 @@ func auxiliaryKey(input Input) (string, error) {
 		config.Files = append(config.Files, source)
 	}
 	hash := sha256.New()
-	hash.Write([]byte("tex-auxiliary-v2\x00"))
+	hash.Write([]byte("tex-auxiliary-v3\x00"))
 	if err := json.NewEncoder(hash).Encode(config); err != nil {
 		return "", err
 	}
