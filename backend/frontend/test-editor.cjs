@@ -57,18 +57,30 @@ async function mockEditorSession(page, path, events) {
   await page.route(url => url.pathname === '/event', route => route.fulfill({ status: 204 }))
 }
 
-async function verifyEditorSave(page, path) {
+async function editMarker(page, marker) {
   await page.locator('.cm-content .cm-line').last().click()
   await page.keyboard.press('End')
   await page.keyboard.press('Enter')
-  await page.keyboard.insertText(project.saveMarker)
-  await page.waitForFunction(async ({ download, marker }) => {
+  await page.keyboard.insertText(marker)
+}
+
+async function verifyEditorSave(page, path, markers) {
+  await page.waitForFunction(async ({ download, markers }) => {
     const response = await fetch(download, { cache: 'no-store' })
-    return response.ok && (await response.text()).includes(marker)
+    if (!response.ok) return false
+    const content = await response.text()
+    return markers.every(marker => content.split(marker).length === 2)
   }, {
     download: path + '/doc/' + encodeURIComponent(project.rootDoc_id) + '/download',
-    marker: project.saveMarker,
+    markers,
   }, { polling: 250, timeout: 10000 })
+}
+
+async function waitForMarkers(page, markers) {
+  await page.waitForFunction(markers => {
+    const content = document.querySelector('.cm-content')?.textContent || ''
+    return markers.every(marker => content.split(marker).length === 2)
+  }, markers, { timeout: 15000 })
 }
 
 async function main() {
@@ -81,6 +93,7 @@ async function main() {
     })
     const page = await context.newPage()
     const path = '/project/' + project._id
+    const editorURL = baseURL + path + (process.env.SYNTROFIC_TEX_BROWSER_DEBUG ? '?debug=true' : '')
     const anonymous = await page.request.get(baseURL + path, { maxRedirects: 0 })
     assert.equal(anonymous.status(), 303)
 
@@ -102,18 +115,37 @@ async function main() {
     const unexpected = []
     const events = []
     let peer
+    const connections = []
+    let heldEdits
     page.on('pageerror', error => pageErrors.push(error.stack))
     page.on('console', message => {
       if (message.type() === 'error') consoleErrors.push(message.text())
+      if (process.env.SYNTROFIC_TEX_BROWSER_DEBUG && message.text().includes('error')) {
+        consoleErrors.push(message.text())
+      }
     })
     page.on('response', response => {
       if (response.url().startsWith(baseURL) && response.status() >= 400) {
         unexpected.push(response.status() + ' ' + response.url())
       }
     })
-    if (!session) await mockEditorSession(page, path, events)
+    if (!session) {
+      await mockEditorSession(page, path, events)
+    } else {
+      await page.routeWebSocket('**/socket.io/1/websocket/**', client => {
+        const server = client.connectToServer()
+        connections.push(client)
+        client.onMessage(packet => {
+          if (heldEdits && typeof packet === 'string' && packet.includes('"name":"applyWasmUpdate"')) {
+            heldEdits()
+          } else {
+            server.send(packet)
+          }
+        })
+      })
+    }
 
-    await page.goto(baseURL + path)
+    await page.goto(editorURL)
     assert.equal(await page.getAttribute('meta[name="ol-project_id"]', 'content'), project._id)
     assert.equal(await page.getAttribute('meta[name="ol-projectName"]', 'content'), project.name)
     assert.ok(JSON.parse(await page.getAttribute('meta[name="ol-compileSettings"]', 'content')).compileTimeout > 0)
@@ -125,11 +157,51 @@ async function main() {
         peer.on('pageerror', error => pageErrors.push(error.stack))
         peer.on('console', message => {
           if (message.type() === 'error') consoleErrors.push(message.text())
+          if (process.env.SYNTROFIC_TEX_BROWSER_DEBUG && message.text().includes('error')) {
+            consoleErrors.push(message.text())
+          }
         })
-        await peer.goto(baseURL + path)
+        await peer.goto(editorURL)
         await peer.locator('.cm-content').getByText(expectedLine, { exact: true }).waitFor({ timeout: 15000 })
-        await verifyEditorSave(page, path)
-        await peer.locator('.cm-content').getByText(project.saveMarker, { exact: true }).waitFor({ timeout: 15000 })
+        const usingWasm = await page.evaluate(() => typeof window.newSyntroficTextDocument === 'function')
+        const wasmAsset = await page.request.head(baseURL + '/static/syntrofic-tex/editor.wasm')
+        if (wasmAsset.ok()) {
+          assert.ok(usingWasm, 'the original editor must use the Go document replica')
+        }
+        if (usingWasm) {
+          const first = '% 并发编辑甲'
+          const second = '% 并发编辑乙'
+          await Promise.all([editMarker(page, first), editMarker(peer, second)])
+          await verifyEditorSave(peer, path, [first, second])
+          await Promise.all([waitForMarkers(page, [first, second]), waitForMarkers(peer, [first, second])])
+
+          const offline = '% 重连保留本地编辑'
+          const remote = '% 断线期间保存远端编辑'
+          const held = new Promise(resolve => { heldEdits = resolve })
+          await editMarker(page, offline)
+          let timeout
+          try {
+            await Promise.race([
+              held,
+              new Promise((_, reject) => {
+                timeout = setTimeout(() => reject(new Error('No Wasm update was sent')), 10000)
+              }),
+            ])
+          } finally {
+            clearTimeout(timeout)
+          }
+          await editMarker(peer, remote)
+          await verifyEditorSave(peer, path, [remote])
+          heldEdits = undefined
+          connections.at(-1).close({ code: 1012, reason: 'local reconnect test' })
+          await verifyEditorSave(peer, path, [first, second, offline, remote])
+          await Promise.all([waitForMarkers(page, [offline, remote]), waitForMarkers(peer, [offline, remote])])
+          assert.ok(connections.length >= 2, 'the edit should survive a fresh socket')
+        } else {
+          await editMarker(page, project.saveMarker)
+          await verifyEditorSave(page, path, [project.saveMarker])
+          await waitForMarkers(peer, [project.saveMarker])
+        }
         await peer.close()
       }
     } catch (error) {

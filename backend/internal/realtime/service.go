@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -64,6 +65,7 @@ type peer struct {
 	position    *cursor
 	room        *room
 	request     *http.Request
+	wasmDocs    map[string]bool
 }
 
 func New(ctx context.Context, projects projectReader, documents *collaboration.Store, identity *auth.Service) *Service {
@@ -76,10 +78,7 @@ func New(ctx context.Context, projects projectReader, documents *collaboration.S
 func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /socket.io/1/{$}", s.handshake)
 	mux.HandleFunc("GET /socket.io/1/websocket/{session}", s.upgrade)
-	mux.HandleFunc("POST /project/{projectID}/flush", s.flush)
-	mux.HandleFunc("GET /project/{projectID}/latest/history", s.latest)
-	mux.HandleFunc("GET /project/{projectID}/changes/users", s.authors)
-	mux.HandleFunc("GET /project/{projectID}/blob/{hash}", s.blob)
+	s.registerProjectState(mux)
 }
 
 func (s *Service) handshake(w http.ResponseWriter, r *http.Request) {
@@ -148,9 +147,10 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.CloseNow()
-	conn.SetReadLimit(1 << 20)
+	conn.SetReadLimit(12 << 20)
 
-	client := &peer{id: session, project: ticket.project, user: user, socket: conn, request: r}
+	client := &peer{id: session, project: ticket.project, user: user, socket: conn, request: r,
+		wasmDocs: make(map[string]bool)}
 	s.join(client)
 	defer s.leave(client)
 
@@ -181,13 +181,24 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			continue
 		}
-		args := s.handle(ctx, client, event)
-		if ack != "" {
-			if err := sendAck(ctx, conn, ack, args...); err != nil {
-				return
-			}
+		if err := s.dispatch(ctx, client, event, ack); err != nil {
+			return
 		}
 	}
+}
+
+func (s *Service) dispatch(ctx context.Context, client *peer, event wireEvent, ack string) error {
+	// A peer must receive its initial document state before any updates for
+	// that subscription. Text writes hold the same lock until they publish.
+	if event.Name == "joinDoc" {
+		client.room.edits.Lock()
+		defer client.room.edits.Unlock()
+	}
+	response := s.handle(ctx, client, event)
+	if ack == "" {
+		return nil
+	}
+	return sendAck(ctx, client.socket, ack, response...)
 }
 
 func (s *Service) heartbeat(ctx context.Context, client *peer) {
@@ -213,28 +224,11 @@ func (s *Service) heartbeat(ctx context.Context, client *peer) {
 func (s *Service) handle(ctx context.Context, client *peer, event wireEvent) []any {
 	switch event.Name {
 	case "joinDoc":
-		if !s.identity.SessionActive(ctx, client.request, client.user.ID) {
-			return editorError("editor session expired")
-		}
-		var id string
-		if len(event.Args) == 0 || json.Unmarshal(event.Args[0], &id) != nil {
-			return editorError("invalid document")
-		}
-		document, err := s.projects.ReadDocument(ctx, client.user.ID, client.project, id)
-		if err != nil {
-			return editorError("document is unavailable")
-		}
-		if len(event.Args) > 1 && len(event.Args[1]) > 0 && event.Args[1][0] != '{' {
-			var version int64
-			if json.Unmarshal(event.Args[1], &version) != nil || (version != -1 && version != document.Version) {
-				return editorError("document version needs a fresh connection")
-			}
-		}
-		return []any{nil, wireLines(document.Content), document.Version, []any{},
-			map[string]any{"comments": []any{}, "changes": []any{}},
-			"sharejs-text-ot", map[string]bool{"canSkipLeaveDoc": true}}
+		return s.joinDocument(ctx, client, event.Args)
 	case "applyOtUpdate":
 		return s.applyText(ctx, client, event.Args)
+	case "applyWasmUpdate":
+		return s.applyWasm(ctx, client, event.Args)
 	case "clientTracking.getConnectedUsers":
 		return []any{nil, s.users(client.project)}
 	case "clientTracking.updatePosition":
@@ -248,6 +242,12 @@ func (s *Service) handle(ctx context.Context, client *peer, event wireEvent) []a
 		s.setPosition(ctx, client, position)
 		return nil
 	case "leaveDoc":
+		var document string
+		if len(event.Args) == 1 && json.Unmarshal(event.Args[0], &document) == nil {
+			s.mu.Lock()
+			delete(client.wasmDocs, document)
+			s.mu.Unlock()
+		}
 		return nil
 	default:
 		return editorError("editor event is unavailable")
@@ -260,9 +260,9 @@ func (s *Service) applyText(ctx context.Context, client *peer, args []json.RawMe
 	}
 	var document string
 	var update struct {
-		Document   string                        `json:"doc"`
-		Version    *int64                        `json:"v"`
-		Operations []collaboration.TextOperation `json:"op"`
+		Document   string              `json:"doc"`
+		Version    *int64              `json:"v"`
+		Operations []textops.Operation `json:"op"`
 	}
 	if len(args) != 2 || json.Unmarshal(args[0], &document) != nil || document == "" ||
 		json.Unmarshal(args[1], &update) != nil || update.Version == nil ||
@@ -278,7 +278,7 @@ func (s *Service) applyText(ctx context.Context, client *peer, args []json.RawMe
 	// published versions in the same order for connected peers.
 	client.room.edits.Lock()
 	defer client.room.edits.Unlock()
-	err = s.documents.ApplyTextOperations(ctx, collaboration.Name(client.project, document),
+	delta, err := s.documents.ApplyTextOperations(ctx, collaboration.Name(client.project, document),
 		client.user.ID, *update.Version, update.Operations)
 	if errors.Is(err, collaboration.ErrTextVersionChanged) {
 		return editorError("document version needs a fresh connection")
@@ -297,6 +297,10 @@ func (s *Service) applyText(ctx context.Context, client *peer, args []json.RawMe
 			continue
 		}
 		if _, err := s.projects.ReadDocument(ctx, other.user.ID, other.project, document); err != nil {
+			continue
+		}
+		if s.isWasmPeer(other, document) {
+			s.sendWasmUpdate(ctx, other, document, *update.Version+1, delta, client.user.ID)
 			continue
 		}
 		_ = sendEvent(ctx, other.socket, "otUpdateApplied", map[string]any{

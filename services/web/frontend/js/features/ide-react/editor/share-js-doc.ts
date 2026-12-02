@@ -31,6 +31,7 @@ import type {
 import { HistoryOTShareDoc } from '../../../../../types/share-doc'
 import { isSplitTestEnabled } from '@/utils/splitTestUtils'
 import { OfflineDocBackupRecord } from './offline-doc-backup'
+import { WasmTextDoc } from './wasm-text-doc'
 
 const intermittentConnectionImprovementsEnabled = isSplitTestEnabled(
   'intermittent-connection-improvements'
@@ -94,7 +95,8 @@ export class ShareJsDoc extends EventEmitter {
     readonly socket: Socket,
     private readonly globalEditorWatchdogManager: EditorWatchdogManager,
     private readonly eventEmitter: IdeEventEmitter,
-    readonly type: OTType = 'sharejs-text-ot'
+    readonly type: OTType = 'sharejs-text-ot',
+    wasmState?: string
   ) {
     super()
     let sharejsType
@@ -134,9 +136,9 @@ export class ShareJsDoc extends EventEmitter {
       id: this.socket.publicId,
     }
 
-    this._doc = new Doc(this.connection, this.doc_id, {
-      type: sharejsType,
-    })
+    this._doc = wasmState
+      ? new WasmTextDoc(this.doc_id, socket, wasmState, version)
+      : new Doc(this.connection, this.doc_id, { type: sharejsType })
     this._doc.setFlushDelay(SINGLE_USER_FLUSH_DELAY)
     this._doc.on('change', (...args: any[]) => {
       const isRemote = args[3]
@@ -176,14 +178,36 @@ export class ShareJsDoc extends EventEmitter {
       return this.handleError(e)
     })
 
-    this.bindToDocChanges(this._doc)
-
-    this.processUpdateFromServer({
-      open: true,
-      v: version,
-      snapshot,
-    })
+    if (this._doc instanceof WasmTextDoc) {
+      this._doc.on('submitted', op => {
+        recordDocumentFirstChangeEvent()
+        this.trigger('op:sent', op)
+      })
+      this._doc.on('operationAcknowledged', op =>
+        this.trigger('op:acknowledged', op)
+      )
+      this._doc.on('flush', (...args) => this.trigger('flush', ...args))
+    } else {
+      this.bindToDocChanges(this._doc)
+      this.processUpdateFromServer({ open: true, v: version, snapshot })
+    }
     this.removeCarriageReturnCharFromShareJsDoc()
+  }
+
+  usesWasm() {
+    return this._doc instanceof WasmTextDoc
+  }
+
+  mergeWasmState(state: string, version: number, author?: string) {
+    if (this._doc instanceof WasmTextDoc) {
+      this._doc.mergeState(state, version, author)
+    }
+  }
+
+  closeWasm() {
+    if (this._doc instanceof WasmTextDoc) {
+      this._doc.close()
+    }
   }
 
   setTrackChangesUserId(userId: string | null) {
@@ -356,6 +380,9 @@ export class ShareJsDoc extends EventEmitter {
   }
 
   clearInflightAndPendingOps() {
+    if (this._doc instanceof WasmTextDoc) {
+      return this._doc.abandon()
+    }
     this.clearFatalTimeoutTimer()
     this._doc.inflightOp = null
     this._doc.inflightCallbacks = []
@@ -408,7 +435,9 @@ export class ShareJsDoc extends EventEmitter {
     debugConsole.log(`[updateConnectionState] Setting state to ${state}`)
     this.connection.state = state
     this.connection.id = this.socket.publicId
-    this._doc.autoOpen = false
+    if (!(this._doc instanceof WasmTextDoc)) {
+      this._doc.autoOpen = false
+    }
     this._doc._connectionStateChanged(state)
     this.lastAcked = null // reset the last ack time when connection changes
   }

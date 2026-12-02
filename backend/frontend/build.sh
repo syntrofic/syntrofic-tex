@@ -3,6 +3,7 @@ set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$here/../.." && pwd)
+destination=${SYNTROFIC_TEX_FRONTEND_BUILD_DIR:-$here/dist}
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/syntrofic-tex-frontend.XXXXXX")
 scratch=$(cd -- "$scratch" && pwd -P)
 trap 'rm -rf -- "$scratch"' EXIT
@@ -40,6 +41,24 @@ cd "$scratch/services/web"
 "${yarn[@]}" exec webpack --config "$here/webpack-project-list.cjs"
 "${yarn[@]}" node "$here/render-project-list.cjs" "$PWD" "$scratch/dist"
 
-# Replace only after both build and template generation succeed.
-rm -rf -- "$here/dist"
-mv "$scratch/dist" "$here/dist"
+# Build the shared Go collaboration runtime beside the original browser assets.
+wasm_assets="$scratch/dist/public/static/syntrofic-tex"
+mkdir -p -- "$wasm_assets"
+cd "$repo/backend"
+GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' \
+  -o "$wasm_assets/editor.wasm" ./cmd/editor-wasm
+cp -- "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$wasm_assets/wasm_exec.js"
+
+# Replace only after all builds and template generation succeed.
+case "$destination" in
+  /*) ;;
+  *) destination="$here/$destination" ;;
+esac
+if [[ -e "$destination" ]]; then
+  if [[ "$destination" != "$here/dist" && ! -f "$destination/editor.gohtml" ]]; then
+    printf 'Frontend build output already exists: %s\n' "$destination" >&2
+    exit 1
+  fi
+  rm -rf -- "$destination"
+fi
+mv "$scratch/dist" "$destination"

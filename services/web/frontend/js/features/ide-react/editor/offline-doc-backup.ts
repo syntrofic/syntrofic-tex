@@ -4,6 +4,7 @@ import getMeta from '@/utils/meta'
 import { ShareJsDoc } from './share-js-doc'
 import { ShareJsOperation } from './types/document'
 import { IdeEventEmitter } from '@/features/ide-react/create-ide-event-emitter'
+import { wasmBackupPrefix } from './wasm-text-doc'
 
 const EVENT_NAMESPACE = 'offlineBackup'
 const OFFLINE_BACKUP_INTERVAL_MS = 2000
@@ -70,6 +71,7 @@ export class OfflineDocBackup {
   // prefix here rather than scoping to the current user.
   static clearAll(): void {
     customSessionStorage.removeByPrefix(KEY_PREFIX)
+    customSessionStorage.removeByPrefix(wasmBackupPrefix)
   }
 
   constructor(

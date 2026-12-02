@@ -1,0 +1,117 @@
+//go:build js && wasm
+
+package main
+
+import (
+	"encoding/base64"
+	"syscall/js"
+	"unicode/utf16"
+
+	"github.com/Deln0r/ygo"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
+)
+
+const localEdit = "editor"
+
+func main() {
+	js.Global().Set("newSyntroficTextDocument", js.FuncOf(newDocument))
+	js.Global().Set("mergeSyntroficTextUpdates", js.FuncOf(mergeUpdates))
+	select {}
+}
+
+func mergeUpdates(_ js.Value, args []js.Value) any {
+	updates := make([][]byte, args[0].Length())
+	for i := range updates {
+		var err error
+		updates[i], err = base64.StdEncoding.DecodeString(args[0].Index(i).String())
+		if err != nil {
+			return err.Error()
+		}
+	}
+	merged, err := ygo.MergeUpdates(updates)
+	if err != nil {
+		return err.Error()
+	}
+	return map[string]any{"update": base64.StdEncoding.EncodeToString(merged)}
+}
+
+func newDocument(_ js.Value, args []js.Value) any {
+	doc := ygo.NewDoc()
+	value := ygo.NewText(doc, "latex")
+	if err := applyUpdate(doc, args[0].String()); err != nil {
+		return err.Error()
+	}
+	var update []byte
+	var delta []ygo.DeltaOp
+	doc.OnUpdate(func(encoded []byte, origin any) {
+		if origin == localEdit {
+			update = append([]byte(nil), encoded...)
+		}
+	})
+	value.Observe(func(event *ygo.TextEvent) { delta = event.Delta })
+
+	text := js.FuncOf(func(_ js.Value, _ []js.Value) any { return value.String() })
+	edit := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		operations := readOperations(args[0])
+		update = nil
+		txn := doc.WriteTxn()
+		txn.Origin = localEdit
+		err := textops.Apply(txn, value, operations)
+		txn.Commit()
+		if err != nil {
+			return err.Error()
+		}
+		return map[string]any{"update": base64.StdEncoding.EncodeToString(update)}
+	})
+	merge := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		before := utf16.Encode([]rune(value.String()))
+		delta = nil
+		if err := applyUpdate(doc, args[0].String()); err != nil {
+			return err.Error()
+		}
+		ops := textops.FromDelta(before, delta)
+		operations := make([]any, len(ops))
+		for i, op := range ops {
+			if op.Insert != nil {
+				operations[i] = map[string]any{"p": op.Position, "i": *op.Insert}
+			} else {
+				operations[i] = map[string]any{"p": op.Position, "d": *op.Delete}
+			}
+		}
+		return operations
+	})
+	var closeDoc js.Func
+	closeDoc = js.FuncOf(func(_ js.Value, _ []js.Value) any {
+		text.Release()
+		edit.Release()
+		merge.Release()
+		closeDoc.Release()
+		return nil
+	})
+	return map[string]any{"text": text, "edit": edit, "merge": merge, "close": closeDoc}
+}
+
+func applyUpdate(doc *ygo.Doc, encoded string) error {
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return err
+	}
+	return ygo.ApplyUpdate(doc, data)
+}
+
+func readOperations(values js.Value) []textops.Operation {
+	operations := make([]textops.Operation, values.Length())
+	for i := range operations {
+		value := values.Index(i)
+		operations[i].Position = value.Get("p").Int()
+		if insert := value.Get("i"); insert.Type() == js.TypeString {
+			text := insert.String()
+			operations[i].Insert = &text
+		}
+		if remove := value.Get("d"); remove.Type() == js.TypeString {
+			text := remove.String()
+			operations[i].Delete = &text
+		}
+	}
+	return operations
+}

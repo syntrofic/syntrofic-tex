@@ -3,6 +3,7 @@
 
 import RangesTracker from '@overleaf/ranges-tracker'
 import { OTType, ShareJsDoc, applyOpsToSnapshot } from './share-js-doc'
+import { loadWasmCollaboration } from './wasm-text-doc'
 import { debugConsole } from '@/utils/debugging'
 import { Socket } from '@/features/ide-react/connection/types/socket'
 import { IdeEventEmitter } from '@/features/ide-react/create-ide-event-emitter'
@@ -46,6 +47,13 @@ type LeaveCallback = JoinCallback
 // Trailing options bag on the joinDoc response
 type JoinDocResponseOptions = {
   canSkipLeaveDoc?: boolean
+  wasmState?: string
+}
+
+const wasmJoinOptions = {
+  encodeRanges: true,
+  supportsHistoryOT: true,
+  supportsWasmCollaboration: true,
 }
 
 type Update =
@@ -481,7 +489,7 @@ export class DocumentContainer extends EventEmitter {
   }
 
   private onUpdateApplied(update: Update) {
-    if (update?.doc === this.doc_id && this.doc != null) {
+    if (update?.doc === this.doc_id && this.doc != null && !this.doc.usesWasm()) {
       // FIXME: change this back to processUpdateFromServer when redis fixed
       this.doc.processUpdateFromServerInOrder(update)
 
@@ -530,6 +538,23 @@ export class DocumentContainer extends EventEmitter {
   }
 
   private joinDoc(callback?: JoinCallback) {
+    if (this.doc?.usesWasm()) {
+      this.socket.emit(
+        'joinDoc',
+        this.doc_id,
+        wasmJoinOptions,
+        (error, _lines, version, _updates, _ranges, _type, options) => {
+          if (error || !options?.wasmState) {
+            callback?.(error || new Error('Collaboration state unavailable'))
+            return
+          }
+          this.joined = true
+          this.doc?.mergeWasmState(options.wasmState, version)
+          callback?.()
+        }
+      )
+      return
+    }
     if (this.doc) {
       return this.socket.emit(
         'joinDoc',
@@ -587,14 +612,36 @@ export class DocumentContainer extends EventEmitter {
     this.socket.emit(
       'joinDoc',
       this.doc_id,
-      { encodeRanges: true, supportsHistoryOT: true },
+      wasmJoinOptions,
       (error, docLines, version, updates, ranges, type, options) => {
         if (error) {
           callback?.(error)
           return
         }
-        this.createJoinedDoc(docLines, version, ranges, type, options)
-        callback?.()
+        if (!options?.wasmState) {
+          this.createJoinedDoc(docLines, version, ranges, type, options)
+          callback?.()
+          return
+        }
+        // The socket can deliver edits while the shared Wasm module loads.
+        // Hold just this document's updates until its replica is ready.
+        const pending: [string, number, string][] = []
+        const queue = (id: string, version: number, state: string, author: string) => {
+          if (id === this.doc_id) {
+            pending.push([state, version, author])
+          }
+        }
+        this.socket.on('wasmUpdateApplied', queue)
+        void loadWasmCollaboration().then(() => {
+          this.socket.removeListener('wasmUpdateApplied', queue)
+          this.createJoinedDoc(docLines || [], version, ranges, type, options)
+          for (const [state, version, author] of pending) {
+            this.doc?.mergeWasmState(state, version, author)
+          }
+        }).then(() => callback?.(), error => {
+          this.socket.removeListener('wasmUpdateApplied', queue)
+          callback?.(error)
+        })
       }
     )
   }
@@ -615,7 +662,8 @@ export class DocumentContainer extends EventEmitter {
       this.socket,
       this.globalEditorWatchdogManager,
       this.ideEventEmitter,
-      type
+      type,
+      options.wasmState
     )
     if (type === 'sharejs-text-ot') {
       this.decodeRanges(ranges)
@@ -793,6 +841,7 @@ export class DocumentContainer extends EventEmitter {
 
     this.releaseTrackChangesPin()
     this.offlineBackup?.disconnect()
+    this.doc?.closeWasm()
 
     this.unBindFromEditorEvents()
     this.unBindFromSocketEvents()
@@ -803,11 +852,13 @@ export class DocumentContainer extends EventEmitter {
       return
     }
 
-    this.offlineBackup = new OfflineDocBackup(
-      this.doc,
-      getMeta('ol-project_id'),
-      this.ideEventEmitter
-    )
+    if (!this.doc.usesWasm()) {
+      this.offlineBackup = new OfflineDocBackup(
+        this.doc,
+        getMeta('ol-project_id'),
+        this.ideEventEmitter
+      )
+    }
 
     this.doc.on('error', (error: Error, meta: ErrorMetadata) =>
       this.onError(error, meta)

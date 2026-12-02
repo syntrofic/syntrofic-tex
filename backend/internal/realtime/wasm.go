@@ -1,0 +1,127 @@
+package realtime
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
+)
+
+func (s *Service) joinDocument(ctx context.Context, client *peer, args []json.RawMessage) []any {
+	if !s.identity.SessionActive(ctx, client.request, client.user.ID) {
+		return editorError("editor session expired")
+	}
+	var id string
+	if len(args) == 0 || json.Unmarshal(args[0], &id) != nil {
+		return editorError("invalid document")
+	}
+	document, err := s.projects.ReadDocument(ctx, client.user.ID, client.project, id)
+	if err != nil {
+		return editorError("document is unavailable")
+	}
+	var requested struct {
+		Wasm bool `json:"supportsWasmCollaboration"`
+	}
+	if len(args) >= 2 && args[len(args)-1][0] == '{' {
+		if err := json.Unmarshal(args[len(args)-1], &requested); err != nil {
+			return editorError("invalid document options")
+		}
+	}
+	options := map[string]any{"canSkipLeaveDoc": true}
+	var lines []string
+	version := document.Version
+	if requested.Wasm {
+		name := collaboration.Name(client.project, id)
+		if err := s.documents.Seed(ctx, name); err != nil {
+			return editorError("document state is unavailable")
+		}
+		var state []byte
+		version, state, err = s.documents.ReadState(ctx, name)
+		if err != nil {
+			return editorError("document state is unavailable")
+		}
+		options["wasmState"] = base64.StdEncoding.EncodeToString(state)
+		options["canSkipLeaveDoc"] = false
+	} else {
+		if len(args) > 1 && args[1][0] != '{' {
+			var requestedVersion int64
+			if json.Unmarshal(args[1], &requestedVersion) != nil || (requestedVersion != -1 && requestedVersion != version) {
+				return editorError("document version needs a fresh connection")
+			}
+		}
+		lines = wireLines(document.Content)
+	}
+	s.mu.Lock()
+	if requested.Wasm {
+		client.wasmDocs[id] = true
+	} else {
+		delete(client.wasmDocs, id)
+	}
+	s.mu.Unlock()
+	return []any{nil, lines, version, []any{},
+		map[string]any{"comments": []any{}, "changes": []any{}}, "sharejs-text-ot", options}
+}
+
+func (s *Service) isWasmPeer(client *peer, document string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return client.wasmDocs[document]
+}
+
+func (s *Service) applyWasm(ctx context.Context, client *peer, args []json.RawMessage) []any {
+	if !s.identity.SessionActive(ctx, client.request, client.user.ID) {
+		return editorError("editor session expired")
+	}
+	var document string
+	var encoded string
+	if len(args) != 2 || json.Unmarshal(args[0], &document) != nil || json.Unmarshal(args[1], &encoded) != nil ||
+		!s.isWasmPeer(client, document) {
+		return editorError("invalid document update")
+	}
+	update, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(update) > 8<<20 {
+		return editorError("invalid document update")
+	}
+	client.room.edits.Lock()
+	defer client.room.edits.Unlock()
+	result, err := s.documents.CommitUpdate(ctx, collaboration.Name(client.project, document), client.user.ID, update)
+	if err != nil {
+		return editorError("document update was not saved")
+	}
+	if result.Changed {
+		s.publishWasm(ctx, client, document, update, result)
+	}
+	return []any{nil, result.Version}
+}
+
+func (s *Service) publishWasm(ctx context.Context, client *peer, document string, update []byte, result collaboration.CommitResult) {
+	s.mu.Lock()
+	others := s.audience(client)
+	s.mu.Unlock()
+	var legacy []textops.Operation
+	for _, other := range others {
+		if !s.identity.SessionActive(ctx, other.request, other.user.ID) {
+			continue
+		}
+		if _, err := s.projects.ReadDocument(ctx, other.user.ID, other.project, document); err != nil {
+			continue
+		}
+		if s.isWasmPeer(other, document) {
+			s.sendWasmUpdate(ctx, other, document, result.Version, update, client.user.ID)
+			continue
+		}
+		if legacy == nil {
+			legacy = textops.Replacement(result.Before, result.After)
+		}
+		_ = sendEvent(ctx, other.socket, "otUpdateApplied", map[string]any{
+			"v": result.Version - 1, "doc": document, "op": legacy,
+			"meta": map[string]string{"source": client.id, "user_id": client.user.ID},
+		})
+	}
+}
+
+func (s *Service) sendWasmUpdate(ctx context.Context, client *peer, document string, version int64, update []byte, user string) {
+	_ = sendEvent(ctx, client.socket, "wasmUpdateApplied", document, version, base64.StdEncoding.EncodeToString(update), user)
+}

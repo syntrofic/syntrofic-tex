@@ -87,11 +87,32 @@ var errUnusableUpdate = errors.New("document update does not apply to the persis
 // stores it before the caller acknowledges the edit. The membership
 // check holds a share lock so a role change can't race the write.
 func (store *Store) Commit(ctx context.Context, name, userID string, update []byte) (sequence int64, err error) {
+	result, err := store.CommitUpdate(ctx, name, userID, update)
+	return result.Sequence, err
+}
+
+type CommitResult struct {
+	Sequence int64
+	Version  int64
+	Before   string
+	After    string
+	Changed  bool
+}
+
+// CommitUpdate returns the version assigned in the same transaction as the
+// CRDT state and materialized project. It describes what legacy peers need
+// to render for the same committed edit.
+func (store *Store) CommitUpdate(ctx context.Context, name, userID string, update []byte) (result CommitResult, err error) {
 	if len(update) == 0 {
-		return 0, errUnusableUpdate
+		return result, errUnusableUpdate
 	}
 	err = store.write(ctx, name, func(tx *sql.Tx, key documentKey) error {
 		if err := lockEditor(ctx, tx, key, userID); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `
+			SELECT version, body FROM syntrofic_tex.project_entries
+			WHERE project_id = $1 AND id = $2`, key.project, key.document).Scan(&result.Version, &result.Before); err != nil {
 			return err
 		}
 		updates, err := loadUpdates(ctx, tx, key)
@@ -105,17 +126,54 @@ func (store *Store) Commit(ctx context.Context, name, userID string, update []by
 		if len(updates) == 1 && bytes.Equal(updates[0], merged) {
 			return tx.QueryRowContext(ctx, `
 				SELECT sequence FROM syntrofic_tex.document_updates
-				WHERE project_id = $1 AND document_id = $2`, key.project, key.document).Scan(&sequence)
+				WHERE project_id = $1 AND document_id = $2`, key.project, key.document).Scan(&result.Sequence)
 		}
 		doc := ygo.NewDoc()
-		if err := ygo.ApplyUpdate(doc, merged); err != nil {
+		if err := ygo.ApplyUpdate(doc, merged); err != nil || ygo.HasPending(doc) {
 			return errUnusableUpdate
 		}
-		content := ygo.NewText(doc, "latex").String()
-		sequence, err = saveMaterialized(ctx, tx, key, userID, content, merged)
+		result.After = ygo.NewText(doc, "latex").String()
+		result.Sequence, err = saveMaterialized(ctx, tx, key, userID, result.After, merged)
+		result.Version++
+		result.Changed = true
 		return err
 	})
-	return sequence, err
+	return result, err
+}
+
+// ReadState reads the document version and its update bytes from one
+// PostgreSQL snapshot, including while another API is committing an edit.
+func (store *Store) ReadState(ctx context.Context, name string) (int64, []byte, error) {
+	key, err := parseName(name)
+	if err != nil {
+		return 0, nil, err
+	}
+	rows, err := store.db.QueryContext(ctx, `
+		SELECT e.version, u.payload
+		FROM syntrofic_tex.project_entries e
+		JOIN syntrofic_tex.document_updates u ON u.project_id = e.project_id AND u.document_id = e.id
+		WHERE e.project_id = $1 AND e.id = $2 ORDER BY u.sequence`, key.project, key.document)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+	var version int64
+	var updates [][]byte
+	for rows.Next() {
+		var update []byte
+		if err := rows.Scan(&version, &update); err != nil {
+			return 0, nil, err
+		}
+		updates = append(updates, update)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	if len(updates) == 0 {
+		return 0, nil, persist.ErrUnknownDocument
+	}
+	state, err := persist.MergeUpdates(updates)
+	return version, state, err
 }
 
 func lockEditor(ctx context.Context, tx *sql.Tx, key documentKey, userID string) error {
