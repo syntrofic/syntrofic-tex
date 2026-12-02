@@ -33,6 +33,16 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 	handle("POST /api/project", s.listProjects)
 	handle("GET /user/projects", s.listActiveProjects)
 	handle("POST /project/new", s.createProject)
+	handle("POST /project/new/upload", s.uploadZIP)
+	handle("GET /tag", s.listTagsHTTP)
+	handle("POST /tag", s.createTagHTTP)
+	handle("POST /tag/{tagID}/rename", s.editTagHTTP(true))
+	handle("POST /tag/{tagID}/edit", s.editTagHTTP(false))
+	handle("DELETE /tag/{tagID}", s.deleteTagHTTP)
+	handle("POST /tag/{tagID}/project/{projectID}", s.updateTagProjectsHTTP(true, false))
+	handle("POST /tag/{tagID}/projects", s.updateTagProjectsHTTP(true, true))
+	handle("DELETE /tag/{tagID}/project/{projectID}", s.updateTagProjectsHTTP(false, false))
+	handle("POST /tag/{tagID}/projects/remove", s.updateTagProjectsHTTP(false, true))
 	handle("POST /project/{projectID}/rename", s.renameProjectHTTP)
 	handle("POST /project/{projectID}/settings", s.settingsHTTP)
 	for _, state := range []string{"archive", "trash"} {
@@ -93,6 +103,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		status, message = http.StatusUnprocessableEntity, errRootFolder.Error()
 	case errors.Is(err, ErrNotFound):
 		status, message = http.StatusNotFound, http.StatusText(http.StatusNotFound)
+	case errors.Is(err, ErrImageStoreUnavailable):
+		status, message = http.StatusServiceUnavailable, ErrImageStoreUnavailable.Error()
 	case errors.Is(err, ErrForbidden):
 		status, message = http.StatusForbidden, http.StatusText(http.StatusForbidden)
 	default:
@@ -293,20 +305,28 @@ func (s *Service) downloadFile(w http.ResponseWriter, r *http.Request, userID st
 	}
 	var file entry
 	err := s.db.QueryRowContext(r.Context(), `
-		SELECT e.name, e.asset, e.created_at
+		SELECT e.name, e.asset, e.created_at, coalesce(a.git_hash, ''),
+		       coalesce(a.content_type, ''), coalesce(a.image_object_id, ''), a.content
 		  FROM syntrofic_tex.project_entries e
+		  LEFT JOIN syntrofic_tex.project_attachments a ON a.project_id = e.project_id AND a.entry_id = e.id
 		  JOIN syntrofic_tex.project_members m ON m.project_id = e.project_id AND m.user_id = $2
 		 WHERE e.project_id = $1 AND e.id = $3 AND e.kind = 'file'`, projectID, userID, entryID).
-		Scan(&file.name, &file.asset, &file.created)
+		Scan(&file.name, &file.asset, &file.created, &file.hash, &file.contentType, &file.imageObjectID, &file.data)
 	if err != nil {
 		return notFound(err)
 	}
-	data, _, err := builtinFile(file.asset)
+	data, err := s.attachmentBytes(r.Context(), file)
 	if err != nil {
 		return err
 	}
-	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": file.name}))
+	contentType, disposition := file.contentType, "attachment"
+	if file.asset != uploadedAsset {
+		contentType, disposition = "image/jpeg", "inline"
+	} else if contentType == "application/pdf" || strings.HasPrefix(contentType, "image/") && contentType != "image/svg+xml" {
+		disposition = "inline"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": file.name}))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, file.name, file.created, bytes.NewReader(data))
 	return nil

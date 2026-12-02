@@ -45,6 +45,10 @@ func (s *Service) dashboard(ctx context.Context, userID string, q dashboardQuery
 		return nil, ErrInvalid
 	}
 
+	filterTag := ""
+	if q.Filters.Tag != nil {
+		filterTag = *q.Filters.Tag
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT p.id, p.name, p.last_updated, m.role, m.archived, m.trashed,
 		       o.id, o.email, o.first_name, o.last_name,
@@ -54,7 +58,12 @@ func (s *Service) dashboard(ctx context.Context, userID string, q dashboardQuery
 		  JOIN syntrofic_tex.users o ON o.id = p.owner_id
 		  LEFT JOIN syntrofic_tex.users u ON u.id = p.last_updated_by
 		 WHERE m.user_id = $1
-		 ORDER BY p.id`, userID)
+		   AND ($2='' OR EXISTS (
+		       SELECT 1 FROM syntrofic_tex.project_tag_members tm
+		       JOIN syntrofic_tex.project_tags t ON t.id=tm.tag_id AND t.user_id=tm.user_id
+		       WHERE tm.user_id=$1 AND tm.project_id=p.id AND t.name=$2
+		   ))
+		 ORDER BY p.id`, userID, filterTag)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +98,7 @@ func (s *Service) dashboard(ctx context.Context, userID string, q dashboardQuery
 		}
 		if q.Filters.OwnedByUser && p.AccessLevel != "owner" || q.Filters.SharedWithUser && p.AccessLevel == "owner" ||
 			q.Filters.Archived && !p.Archived || q.Filters.Trashed && !p.Trashed ||
-			q.Filters.Tag != nil && *q.Filters.Tag != "" || search != "" && !strings.Contains(strings.ToLower(p.Name), search) {
+			search != "" && !strings.Contains(strings.ToLower(p.Name), search) {
 			continue
 		}
 		projects = append(projects, p)

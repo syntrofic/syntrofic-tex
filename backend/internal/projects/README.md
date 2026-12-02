@@ -1,12 +1,22 @@
 # Go project service
 
-`New(db).Register(mux, userID)` serves the project dashboard JSON, project creation, membership-scoped archive and trash, file tree mutations, settings, metadata and individual and ZIP downloads. The application supplies the authenticated user lookup and CSRF check. The project service also checks membership and edit privileges, and checks cross-project folder and document references before writes.
+`New(db).Register(mux, userID)` serves the project dashboard JSON, project creation and ZIP import, tags, membership-scoped archive and trash, file tree mutations, settings, metadata and individual and ZIP downloads. The application supplies the authenticated user lookup and CSRF check. The project service also checks membership and edit privileges, and checks cross-project folder and document references before writes.
 
 - `OpenProject(ctx, userID, projectID)` returns the editor project and file tree in the shape used by Ayakaleaf.
 - `ReadDocument(ctx, userID, projectID, documentID)` returns the stored text, document version and caller role for use by realtime collaboration.
-- `Snapshot(ctx, userID, projectID)` returns the project revision, compiler settings, main document path and attachment bytes in one repeatable PostgreSQL read. Paths are relative to the project root.
+- `Snapshot(ctx, userID, projectID)` reads the project revision, compiler settings, main document path and attachments consistently. Paths are relative to the project root.
+- `SnapshotForCompile(ctx, userID, projectID)` retains private images and the bundled starter image as references with a verified size and SHA-256. `ResolveImage(ctx, file)` reads and verifies image bytes immediately before worker staging.
+- `ListTags(ctx, userID)` supplies the original project dashboard's initial tag data.
 
-Project creation uses the original starter templates. The starter JPEG is a built-in fixture, served only to callers who can read the project. Binary upload and ZIP import need the production image and file-storage modules. Invitation and link-sharing flows, tag management, and realtime delivery of file tree and metadata changes are separate migration work.
+Project creation uses the original starter templates. The starter JPEG is a built-in fixture, served only to callers who can read the project. Invitations and link sharing, individual upload from the file tree, and realtime delivery of file tree and metadata changes are separate migration work.
+
+## ZIP import and private images
+
+The original `/project/new/upload` form sends `name` and `qqfile` as multipart data. Imports support a 50 MiB compressed archive, up to 300 MiB expanded, up to 50 MiB per file and up to 2,000 project entries. The service rejects unsafe paths, symlinks and conflicting names. A single wrapping directory is stripped as in Ayakaleaf. Other relative paths and original file bytes are preserved. Standard platform metadata such as `__MACOSX` and `.DS_Store` is skipped.
+
+Nonimage attachments are private PostgreSQL records. For imported images, use `NewWithImageStore(db, images)` where `images` is initialized with the app's dedicated internal image-service URL and credentials. The importer uses private `POST /v1/objects` and verifies the original bytes through authenticated `GET /v1/objects/{id}/content`. PostgreSQL retains the object reference. The import returns an error if the image service is unavailable or rejects a format. It removes staged private objects after a known rollback. Objects are retained on an ambiguous commit outcome to avoid breaking a committed project. Retention and cleanup of objects after successful project edits depend on version history and queued snapshot references.
+
+The private protocol is based on internal image-service deployment revision `1525f5f`. Tests use a loopback fixture for it and a separate local PostgreSQL database.
 
 The starter files are copied from [Ayakaleaf templates](../../../services/web/app/templates/project_files/). The compressed command catalog is generated from the original [package mapping](../../../services/web/app/src/Features/Metadata/packageMapping.mjs). After updating the upstream reference, regenerate it from the repository root.
 

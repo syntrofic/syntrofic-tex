@@ -3,6 +3,7 @@ package projects
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"embed"
 	"encoding/hex"
@@ -34,7 +35,8 @@ var (
 var templates embed.FS
 
 type Service struct {
-	db *sql.DB
+	db     *sql.DB
+	images *ImageStore
 }
 
 func New(db *sql.DB) *Service {
@@ -89,6 +91,8 @@ type entry struct {
 	id, parentID, kind, name, body, asset string
 	version                               int64
 	created                               time.Time
+	hash, contentType, imageObjectID      string
+	data                                  []byte
 }
 
 type Document struct {
@@ -225,19 +229,7 @@ func (s *Service) Create(ctx context.Context, userID, name, template string) (Cr
 		return CreatedProject{}, err
 	}
 	projectID, folderID, docID := id(), id(), id()
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO syntrofic_tex.projects (id, owner_id, name, last_updated_by)
-		VALUES ($1, $2, $3, $2)`, projectID, userID, name); err != nil {
-		return CreatedProject{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO syntrofic_tex.project_members (project_id, user_id, role)
-		VALUES ($1, $2, 'owner')`, projectID, userID); err != nil {
-		return CreatedProject{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO syntrofic_tex.project_entries (project_id, id, kind, name)
-		VALUES ($1, $2, 'folder', 'rootFolder')`, projectID, folderID); err != nil {
+	if err := createEmptyTree(ctx, tx, userID, name, projectID, folderID); err != nil {
 		return CreatedProject{}, err
 	}
 
@@ -335,14 +327,17 @@ func readRecord(ctx context.Context, tx *sql.Tx, userID, projectID string) (proj
 }
 
 func readEntries(ctx context.Context, tx *sql.Tx, projectID string, includeBody bool) (string, map[string][]entry, error) {
-	query := `
-		SELECT id, coalesce(parent_id, ''), kind, name, coalesce(body, ''), coalesce(asset, ''), version, created_at
-		  FROM syntrofic_tex.project_entries
-		 WHERE project_id = $1
-		 ORDER BY created_at, name COLLATE "C", id`
-	if !includeBody {
-		query = strings.Replace(query, "coalesce(body, '')", "''", 1)
+	body, content := "''", "NULL::bytea"
+	if includeBody {
+		body, content = "coalesce(e.body, '')", "a.content"
 	}
+	query := `
+		SELECT e.id, coalesce(e.parent_id, ''), e.kind, e.name, ` + body + `, coalesce(e.asset, ''), e.version,
+		       e.created_at, coalesce(a.git_hash, ''), coalesce(a.content_type, ''), coalesce(a.image_object_id, ''), ` + content + `
+		  FROM syntrofic_tex.project_entries e
+		  LEFT JOIN syntrofic_tex.project_attachments a ON a.project_id = e.project_id AND a.entry_id = e.id
+		 WHERE e.project_id = $1
+		 ORDER BY e.created_at, e.name COLLATE "C", e.id`
 	rows, err := tx.QueryContext(ctx, query, projectID)
 	if err != nil {
 		return "", nil, err
@@ -352,7 +347,7 @@ func readEntries(ctx context.Context, tx *sql.Tx, projectID string, includeBody 
 	children := make(map[string][]entry)
 	for rows.Next() {
 		var item entry
-		if err := rows.Scan(&item.id, &item.parentID, &item.kind, &item.name, &item.body, &item.asset, &item.version, &item.created); err != nil {
+		if err := rows.Scan(&item.id, &item.parentID, &item.kind, &item.name, &item.body, &item.asset, &item.version, &item.created, &item.hash, &item.contentType, &item.imageObjectID, &item.data); err != nil {
 			return "", nil, err
 		}
 		if item.parentID == "" {
@@ -378,8 +373,18 @@ func stringPointer(value string) *string {
 }
 
 func fileView(item entry) (File, error) {
-	_, hash, err := builtinFile(item.asset)
-	return File{item.id, item.name, upstreamTimestamp(item.created), hash}, err
+	hash := item.hash
+	if item.asset != uploadedAsset {
+		_, bundledHash, err := builtinFile(item.asset)
+		if err != nil {
+			return File{}, err
+		}
+		hash = bundledHash
+	}
+	if hash == "" {
+		return File{}, errors.New("missing file hash")
+	}
+	return File{item.id, item.name, upstreamTimestamp(item.created), hash}, nil
 }
 
 func buildFolder(children map[string][]entry, id, name string) (Folder, error) {
@@ -515,6 +520,23 @@ type SnapshotFile struct {
 	Kind    string
 	Version int64
 	Content []byte
+	Image   *SnapshotImage `json:"image,omitempty"`
+}
+
+type SnapshotImage struct {
+	ObjectID string `json:"object_id,omitempty"`
+	Builtin  string `json:"builtin,omitempty"`
+	SHA256   string `json:"sha256"`
+	Size     int    `json:"size"`
+}
+
+// Size returns the exact content size, including when only an immutable image
+// reference is retained in a queued compile snapshot.
+func (f SnapshotFile) Size() int {
+	if f.Image != nil {
+		return f.Image.Size
+	}
+	return len(f.Content)
 }
 
 type Snapshot struct {
@@ -531,6 +553,17 @@ type Snapshot struct {
 // Snapshot reads an authorized project's complete set of files in one PostgreSQL snapshot.
 // Paths are relative to the compile root. The revision and document versions identify the exact input read.
 func (s *Service) Snapshot(ctx context.Context, userID, projectID string) (Snapshot, error) {
+	return s.snapshot(ctx, userID, projectID, false)
+}
+
+// SnapshotForCompile retains a verified image reference with a size and SHA-256.
+// The worker resolves image bytes in memory immediately before writing them to
+// its temporary build directory.
+func (s *Service) SnapshotForCompile(ctx context.Context, userID, projectID string) (Snapshot, error) {
+	return s.snapshot(ctx, userID, projectID, true)
+}
+
+func (s *Service) snapshot(ctx context.Context, userID, projectID string, byReference bool) (Snapshot, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return Snapshot{}, err
@@ -551,7 +584,7 @@ func (s *Service) Snapshot(ctx context.Context, userID, projectID string) (Snaps
 	for _, file := range walkEntries(rootID, children) {
 		content := []byte(file.body)
 		if file.kind == "file" {
-			content, _, err = builtinFile(file.asset)
+			content, err = s.attachmentBytes(ctx, file.entry)
 			if err != nil {
 				return Snapshot{}, err
 			}
@@ -559,7 +592,17 @@ func (s *Service) Snapshot(ctx context.Context, userID, projectID string) (Snaps
 		if file.id == p.rootDocID {
 			out.RootDocumentPath = file.path
 		}
-		out.Files = append(out.Files, SnapshotFile{file.id, file.path, file.kind, file.version, content})
+		item := SnapshotFile{ID: file.id, Path: file.path, Kind: file.kind, Version: file.version, Content: content}
+		bundledImage := file.kind == "file" && file.asset != uploadedAsset
+		if byReference && (file.imageObjectID != "" || bundledImage) {
+			digest := sha256.Sum256(content)
+			item.Image = &SnapshotImage{ObjectID: file.imageObjectID, SHA256: hex.EncodeToString(digest[:]), Size: len(content)}
+			if bundledImage {
+				item.Image.Builtin = file.asset
+			}
+			item.Content = nil
+		}
+		out.Files = append(out.Files, item)
 	}
 	return out, tx.Commit()
 }

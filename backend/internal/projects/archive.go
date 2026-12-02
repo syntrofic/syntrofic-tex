@@ -1,0 +1,400 @@
+package projects
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	maxArchiveBytes             = 50 << 20
+	maxArchiveUncompressedBytes = 6 * maxArchiveBytes
+	maxAttachmentBytes          = maxArchiveBytes
+	maxImportDepth              = 200
+	maxEditableChars            = 2 << 20
+)
+
+var (
+	errInvalidZIP     = errors.New("Invalid ZIP file")
+	errEmptyZIP       = errors.New("Empty ZIP file")
+	errZIPTooLarge    = errors.New("The ZIP file contains too much uncompressed data or too many files")
+	errUploadTooLarge = errors.New("File is too large")
+	drivePath         = regexp.MustCompile(`^[A-Za-z]:`)
+	latexClass        = regexp.MustCompile(`(?m)^[\t ]*\\documentclass`)
+	latexTitle        = regexp.MustCompile(`\\[tT]itle\*?\s*[\{\[]([^\}\]\r\n]+)[\}\]]`)
+)
+
+type archiveEntry struct {
+	path string
+	file *zip.File
+}
+
+// ImportZIP creates a project from a bounded ZIP archive. The entire project tree
+// and its database attachments become visible in one transaction.
+func (s *Service) ImportZIP(ctx context.Context, userID, filename string, archive io.ReaderAt, size int64) (string, error) {
+	if err := invalidOwner(userID); err != nil {
+		return "", err
+	}
+	if size > maxArchiveBytes {
+		return "", errUploadTooLarge
+	}
+	entries, err := planArchive(archive, size)
+	if err != nil {
+		return "", err
+	}
+	name, err := archiveProjectName(filename)
+	if err != nil {
+		return "", err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var owner string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.users WHERE id = $1 FOR UPDATE`, userID).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrForbidden
+	}
+	if err != nil {
+		return "", err
+	}
+
+	projectID, rootID := id(), id()
+	if err := createEmptyTree(ctx, tx, userID, name, projectID, rootID); err != nil {
+		return "", err
+	}
+
+	stagedImages := []string{}
+	commitStarted := false
+	defer func() {
+		// Retain objects on ambiguous commit failures. A committed entry must never point
+		// to an object deleted by a compensating request.
+		if !commitStarted {
+			s.discardStagedImages(stagedImages)
+		}
+	}()
+
+	folders := map[string]string{".": rootID}
+	var main, fallback importRoot
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		entryID := id()
+		parentID := folders[path.Dir(entry.path)]
+		basename := path.Base(entry.path)
+		if entry.file == nil {
+			if err := insertEntry(ctx, tx, projectID, entryID, parentID, "folder", basename, nil, nil); err != nil {
+				return "", err
+			}
+			folders[entry.path] = entryID
+			continue
+		}
+
+		data, err := readEntry(entry.file)
+		if err != nil {
+			return "", err
+		}
+		kind, contentType := classifyImport(basename, data)
+		if kind == "doc" {
+			if err := insertEntry(ctx, tx, projectID, entryID, parentID, kind, basename, string(data), nil); err != nil {
+				return "", err
+			}
+			candidate := importRoot{id: entryID, path: entry.path, size: len(data)}
+			if rootExtension(basename) {
+				preamble := data[:min(len(data), 30_000)]
+				if latexClass.Match(preamble) && candidate.priorityBefore(main) {
+					if title := latexTitle.FindSubmatch(preamble); len(title) == 2 {
+						candidate.title = string(title[1])
+					}
+					main = candidate
+				}
+				if path.Dir(entry.path) == "." && candidate.priorityBefore(fallback) {
+					fallback = candidate
+				}
+			}
+			continue
+		}
+
+		objectID, err := s.insertImportedAttachment(ctx, tx, projectID, entryID, parentID, basename, kind, contentType, data)
+		if objectID != "" {
+			stagedImages = append(stagedImages, objectID)
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	if main.id == "" {
+		main = fallback
+	}
+	if title, err := projectName(main.title); err == nil {
+		name = title
+	}
+	name, err = uniqueImportName(ctx, tx, userID, projectID, name)
+	if err != nil {
+		return "", err
+	}
+	_, err = tx.ExecContext(ctx, `
+		UPDATE syntrofic_tex.projects SET name = $2, root_doc_id = $3 WHERE id = $1`, projectID, name, stringPointer(main.id))
+	if err != nil {
+		return "", err
+	}
+	commitStarted = true
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return projectID, nil
+}
+
+func createEmptyTree(ctx context.Context, tx *sql.Tx, userID, name, projectID, rootID string) error {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO syntrofic_tex.projects (id,owner_id,name,last_updated_by)
+		VALUES ($1,$2,$3,$2)`, projectID, userID, name); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO syntrofic_tex.project_members (project_id,user_id,role) VALUES ($1,$2,'owner')`, projectID, userID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO syntrofic_tex.project_entries (project_id,id,kind,name)
+		VALUES ($1,$2,'folder','rootFolder')`, projectID, rootID)
+	return err
+}
+
+func archiveProjectName(filename string) (string, error) {
+	base := path.Base(strings.ReplaceAll(filename, "\\", "/"))
+	ext := path.Ext(base)
+	if !strings.EqualFold(ext, ".zip") {
+		return "", errInvalidZIP
+	}
+	name, err := projectName(strings.TrimSuffix(base, ext))
+	if err != nil {
+		return "", errInvalidZIP
+	}
+	return name, nil
+}
+
+func uniqueImportName(ctx context.Context, tx *sql.Tx, userID, projectID, name string) (string, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT p.name FROM syntrofic_tex.project_members m JOIN syntrofic_tex.projects p ON p.id=m.project_id
+		WHERE m.user_id=$1 AND p.id <> $2`, userID, projectID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	used := map[string]bool{}
+	for rows.Next() {
+		var existing string
+		if err := rows.Scan(&existing); err != nil {
+			return "", err
+		}
+		used[existing] = true
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	base := name
+	for suffix := 1; used[name]; suffix++ {
+		tail := fmt.Sprintf(" (%d)", suffix)
+		limit := 150 - len(tail)
+		chars := 0
+		prefix := base
+		for i, r := range base {
+			chars++
+			if r > 0xffff {
+				chars++
+			}
+			if chars > limit {
+				prefix = base[:i]
+				break
+			}
+		}
+		name = prefix + tail
+	}
+	return name, nil
+}
+
+type importRoot struct {
+	id, path, title string
+	size            int
+}
+
+func (r importRoot) priorityBefore(other importRoot) bool {
+	if other.id == "" {
+		return true
+	}
+	depth := strings.Count(r.path, "/")
+	otherDepth := strings.Count(other.path, "/")
+	return depth < otherDepth || depth == otherDepth && (r.size < other.size || r.size == other.size && r.path < other.path)
+}
+
+func rootExtension(filename string) bool {
+	switch strings.ToLower(path.Ext(filename)) {
+	case ".tex", ".rtex", ".ltx", ".rnw":
+		return true
+	}
+	return false
+}
+
+func planArchive(archive io.ReaderAt, size int64) ([]archiveEntry, error) {
+	r, err := zip.NewReader(archive, size)
+	if r == nil || err != nil && !errors.Is(err, zip.ErrInsecurePath) {
+		return nil, errInvalidZIP
+	}
+	if len(r.File) > maxProjectEntries*10 {
+		return nil, errZIPTooLarge
+	}
+	names := map[string]*zip.File{}
+	explicit := map[string]bool{}
+	total := uint64(0)
+	count := 0
+	for _, file := range r.File {
+		isFolder := file.Mode().Type() == fs.ModeDir
+		parts, err := archivePath(file.Name, isFolder)
+		if err != nil || (!isFolder && !file.Mode().IsRegular()) {
+			return nil, errInvalidZIP
+		}
+		if ignoreEntry(parts) {
+			continue
+		}
+		name := strings.Join(parts, "/")
+		previous, exists := names[name]
+		if explicit[name] || (exists && previous == nil && !isFolder) {
+			return nil, errInvalidZIP
+		}
+		explicit[name] = true
+		if isFolder {
+			names[name] = nil
+		} else {
+			if file.UncompressedSize64 > maxAttachmentBytes || file.UncompressedSize64 > maxArchiveUncompressedBytes-total {
+				return nil, errZIPTooLarge
+			}
+			total += file.UncompressedSize64
+			count++
+			names[name] = file
+		}
+		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+			if file, exists := names[parent]; exists && file != nil {
+				return nil, errInvalidZIP
+			}
+			names[parent] = nil
+		}
+		if len(names) > maxProjectEntries {
+			return nil, errZIPTooLarge
+		}
+	}
+	if count == 0 {
+		return nil, errEmptyZIP
+	}
+	wrapper := soleTopLevelFolder(names)
+	result := make([]archiveEntry, 0, len(names))
+	for name, file := range names {
+		if name == wrapper {
+			continue
+		}
+		if wrapper != "" {
+			name = strings.TrimPrefix(name, wrapper+"/")
+		}
+		result = append(result, archiveEntry{name, file})
+	}
+	slices.SortFunc(result, func(a, b archiveEntry) int { return strings.Compare(a.path, b.path) })
+	return result, nil
+}
+
+func soleTopLevelFolder(names map[string]*zip.File) string {
+	var root string
+	for name, file := range names {
+		if strings.ContainsRune(name, '/') {
+			continue
+		}
+		if file != nil || root != "" {
+			return ""
+		}
+		root = name
+	}
+	return root
+}
+
+func archivePath(name string, isFolder bool) ([]string, error) {
+	name = strings.ReplaceAll(name, "\\", "/")
+	if isFolder {
+		name = strings.TrimSuffix(name, "/")
+	}
+	if len(name) > 4096 || drivePath.MatchString(name) || !utf8.ValidString(name) {
+		return nil, errInvalidZIP
+	}
+	parts := strings.Split(name, "/")
+	if len(parts) > maxImportDepth {
+		return nil, errInvalidZIP
+	}
+	for _, part := range parts {
+		if !validEntryName(part) {
+			return nil, errInvalidZIP
+		}
+	}
+	return parts, nil
+}
+
+func ignoreEntry(parts []string) bool {
+	for _, part := range parts {
+		part = strings.ToLower(part)
+		switch part {
+		case "__macosx", "venv", ".git", ".ds_store":
+			return true
+		}
+	}
+	return false
+}
+
+func readEntry(file *zip.File) ([]byte, error) {
+	reader, err := file.Open()
+	if err != nil {
+		return nil, errInvalidZIP
+	}
+	defer reader.Close()
+	data, err := io.ReadAll(io.LimitReader(reader, int64(file.UncompressedSize64)+1))
+	if err != nil || uint64(len(data)) != file.UncompressedSize64 {
+		return nil, errInvalidZIP
+	}
+	return data, nil
+}
+
+func classifyImport(name string, data []byte) (string, string) {
+	contentType := http.DetectContentType(data)
+	ext := strings.ToLower(path.Ext(name))
+	switch ext {
+	case ".avif", ".bmp", ".emf", ".eps", ".gif", ".heic", ".heif", ".ico", ".jfif", ".jpeg", ".jpg", ".jxl", ".pbm", ".pgm", ".png", ".pnm", ".ppm", ".psd", ".svg", ".svgz", ".tif", ".tiff", ".webp", ".wmf":
+		return "image", contentType
+	}
+	if strings.HasPrefix(contentType, "image/") || bytes.HasPrefix(data, []byte("II*\x00")) || bytes.HasPrefix(data, []byte("MM\x00*")) ||
+		bytes.HasPrefix(data, []byte("8BPS")) || looksLikeSVG(data) {
+		return "image", contentType
+	}
+	if rootExtension(name) || slices.Contains(editableExtensions, ext) || slices.Contains(editableNames, strings.ToLower(name)) {
+		if len(data) <= maxEditableChars*3 && utf8.Valid(data) && bytes.IndexByte(data, 0) == -1 && utf16Length(string(data)) < maxEditableChars {
+			return "doc", "text/plain; charset=utf-8"
+		}
+	}
+	if contentType == "application/pdf" {
+		return "file", contentType
+	}
+	return "file", "application/octet-stream"
+}
+
+// Defaults mirror libraries/overleaf-editor-core/lib/text_file_defaults.js.
+var editableExtensions = strings.Fields(`.tex .latex .sty .cls .bst .bib .bibtex .txt .tikz .mtx .rtex .md .asy .lbx .bbx .cbx .m .lco .dtx .ins .ist .def .clo .ldf .rmd .qmd .lua .py .gv .mf .yml .yaml .lhs .lean .lean4 .hs .mk .xmpdata .cfg .rnw .ltx .inc`)
+var editableNames = []string{"latexmkrc", ".latexmkrc", "makefile", "gnumakefile"}

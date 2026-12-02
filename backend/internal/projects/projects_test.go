@@ -169,6 +169,33 @@ func TestProjectHTTPWorkflow(t *testing.T) {
 	if err != nil || view.RootDocID != nil {
 		t.Fatalf("deleting folder failed to clear root doc: %+v, %v", view, err)
 	}
+	var tag, duplicate Tag
+	request(owner, "POST", "/tag", `{"name":"Draft","color":"#112233"}`, 200, &tag)
+	request(owner, "POST", "/tag", `{"name":"Draft","color":"#ffffff"}`, 200, &duplicate)
+	if tag.ID != duplicate.ID || duplicate.Color == nil || *duplicate.Color != "#112233" {
+		t.Fatalf("unexpected idempotent tag result: %+v %+v", tag, duplicate)
+	}
+	tagPath := "/tag/" + tag.ID
+	request(outsider, "POST", tagPath+"/project/"+created.ID, "", 404, nil)
+	request(owner, "POST", tagPath+"/projects", fmt.Sprintf(`{"projectIds":[%q,%q]}`, created.ID, id()), 404, nil)
+	request(owner, "POST", tagPath+"/projects", fmt.Sprintf(`{"projectIds":[%q,%q]}`, created.ID, created.ID), 204, nil)
+	request(owner, "POST", tagPath+"/edit", `{"name":"Reviewed","color":"hsl(52, 70%, 45%)"}`, 204, nil)
+	request(owner, "POST", "/api/project", `{"filters":{"tag":"Reviewed"}}`, 200, &projects)
+	if projects.TotalSize != 1 || projects.Projects[0].ID != created.ID {
+		t.Fatalf("tag filter: %+v", projects)
+	}
+	var ownerTags, readerTags []Tag
+	request(owner, "GET", "/tag", "", 200, &ownerTags)
+	request(reader, "GET", "/tag", "", 200, &readerTags)
+	if len(readerTags) != 0 || len(ownerTags) != 1 || !slices.Equal(ownerTags[0].ProjectIDs, []string{created.ID}) {
+		t.Fatalf("tag membership: owner %+v reader %+v", ownerTags, readerTags)
+	}
+	request(owner, "POST", tagPath+"/projects/remove", fmt.Sprintf(`{"projectIds":[%q]}`, created.ID), 204, nil)
+	request(owner, "POST", "/api/project", `{"filters":{"tag":"Reviewed"}}`, 200, &projects)
+	if projects.TotalSize != 0 {
+		t.Fatalf("tag remove: %+v", projects)
+	}
+	request(owner, "DELETE", tagPath, "", 204, nil)
 	request(reader, "POST", base+"/archive", "", 200, nil)
 	request(reader, "GET", "/user/projects", "", 200, &projects)
 	if len(projects.Projects) != 0 {
@@ -189,6 +216,22 @@ func TestProjectHTTPWorkflow(t *testing.T) {
 	expected, _, err := builtinFile("example-project-sp/frog.jpg")
 	if err != nil || !bytes.Equal(asset, expected) {
 		t.Fatal("example asset differs from upstream")
+	}
+	compileSnapshot, err := service.SnapshotForCompile(ctx, owner, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(compileSnapshot.Files, func(file SnapshotFile) bool { return file.Path == "frog.jpg" })
+	if index < 0 {
+		t.Fatal("bundled image missing from compile snapshot")
+	}
+	file := compileSnapshot.Files[index]
+	if file.Image == nil || file.Image.Builtin != "example-project-sp/frog.jpg" || file.Content != nil {
+		t.Fatalf("bundled image was not retained as a reference: %+v", file.Image)
+	}
+	retrieved, err := service.ResolveImage(ctx, file)
+	if err != nil || !bytes.Equal(retrieved, expected) {
+		t.Fatalf("bundled image could not be resolved: %v", err)
 	}
 }
 
