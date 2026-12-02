@@ -91,12 +91,13 @@ func (s *Service) createSession(ctx context.Context, account identity, previousT
 	var userID string
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO syntrofic_tex.users
-			(id, issuer, subject, email, email_verified, first_name, last_name, display_name, username)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			(id, issuer, subject, email, email_verified, first_name, last_name, display_name, username, login_count, last_logged_in)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, CURRENT_TIMESTAMP)
 		ON CONFLICT (issuer, subject) DO UPDATE SET
 			email = EXCLUDED.email, email_verified = EXCLUDED.email_verified,
 			first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name,
 			display_name = EXCLUDED.display_name, username = EXCLUDED.username,
+			login_count = syntrofic_tex.users.login_count + 1, last_logged_in = CURRENT_TIMESTAMP,
 			updated_at = CURRENT_TIMESTAMP
 		RETURNING id`, hex.EncodeToString(newID[:]), account.Issuer, account.Subject, account.Email, account.EmailVerified,
 		account.FirstName, account.LastName, account.DisplayName, account.Username).Scan(&userID)

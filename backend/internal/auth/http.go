@@ -27,6 +27,7 @@ const (
 type sessionData struct {
 	user User
 	csrf string
+	hash []byte
 }
 
 type sessionContextKey struct{}
@@ -47,6 +48,12 @@ func CSRFToken(ctx context.Context) string {
 	}
 	guest, _ := ctx.Value(projectGuestKey{}).(ProjectGuest)
 	return guest.csrf
+}
+
+// BrowserSessionHash identifies the authenticated application session in storage.
+func BrowserSessionHash(ctx context.Context) []byte {
+	data, _ := ctx.Value(sessionContextKey{}).(sessionData)
+	return append([]byte(nil), data.hash...)
 }
 
 func csrfToken(session string) string {
@@ -88,7 +95,7 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		if err == nil {
-			data := sessionData{user: user, csrf: csrfToken(token)}
+			data := sessionData{user: user, csrf: csrfToken(token), hash: tokenHash(token)}
 			r = r.WithContext(context.WithValue(r.Context(), sessionContextKey{}, data))
 		}
 		next.ServeHTTP(w, r)
