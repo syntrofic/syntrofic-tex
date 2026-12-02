@@ -7,6 +7,7 @@ import (
 
 	"github.com/Deln0r/ygo"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
 )
 
 var ErrTextVersionChanged = errors.New("document version changed")
@@ -15,24 +16,28 @@ var ErrTextVersionChanged = errors.New("document version changed")
 // the committed version. Both the legacy socket and Go/Wasm writes
 // advance the same PostgreSQL document and project revision.
 func (store *Store) ApplyTextOperations(ctx context.Context, name, userID string, version int64, operations []textops.Operation) ([]byte, error) {
+	result, err := store.CommitTextOperations(ctx, name, userID, version, operations)
+	return result.Update, err
+}
+
+func (store *Store) CommitTextOperations(ctx context.Context, name, userID string, version int64, operations []textops.Operation) (result CommitResult, err error) {
 	if version < 0 || len(operations) == 0 {
-		return nil, errUnusableUpdate
+		return result, errUnusableUpdate
 	}
 	if err := store.Seed(ctx, name); err != nil {
-		return nil, err
+		return result, err
 	}
-	var delta []byte
-	err := store.write(ctx, name, func(tx *sql.Tx, key documentKey) error {
-		if err := lockEditor(ctx, tx, key, userID); err != nil {
+	err = store.write(ctx, name, func(tx *sql.Tx, key documentKey) error {
+		role, err := readEditorRole(ctx, tx, key, userID, true)
+		if err != nil {
 			return err
 		}
-		var current int64
 		if err := tx.QueryRowContext(ctx, `
-			SELECT version FROM syntrofic_tex.project_entries
-			WHERE project_id = $1 AND id = $2`, key.project, key.document).Scan(&current); err != nil {
+			SELECT version, body FROM syntrofic_tex.project_entries
+			WHERE project_id = $1 AND id = $2`, key.project, key.document).Scan(&result.Version, &result.Before); err != nil {
 			return err
 		}
-		if current != version {
+		if result.Version != version {
 			return ErrTextVersionChanged
 		}
 
@@ -40,22 +45,30 @@ func (store *Store) ApplyTextOperations(ctx context.Context, name, userID string
 		if err != nil {
 			return err
 		}
-		doc := ygo.NewDoc()
-		for _, update := range updates {
-			if err := ygo.ApplyUpdate(doc, update); err != nil {
-				return err
-			}
+		doc, content, err := loadDocumentState(updates)
+		if err != nil {
+			return err
 		}
-		content := ygo.NewText(doc, "latex")
-		doc.OnUpdate(func(update []byte, _ any) { delta = append([]byte(nil), update...) })
+		refs, err := tracked.Load(ctx, tx, key.project, key.document)
+		if err != nil {
+			return err
+		}
+		changes := tracked.Resolve(refs, doc, content)
+		doc.OnUpdate(func(update []byte, _ any) { result.Update = append([]byte(nil), update...) })
 		change := doc.WriteTxn()
 		err = textops.Apply(change, content, operations)
 		change.Commit()
 		if err != nil {
 			return err
 		}
-		_, err = saveMaterialized(ctx, tx, key, userID, content.String(), ygo.EncodeStateAsUpdate(doc))
+		if err := updateTracked(ctx, tx, key, userID, role, EditorUpdateMode{}, content, len(refs), changes, operations, &result); err != nil {
+			return err
+		}
+		result.After = content.String()
+		result.Sequence, err = saveMaterialized(ctx, tx, key, userID, result.After, ygo.EncodeStateAsUpdate(doc))
+		result.Version++
+		result.Changed = err == nil
 		return err
 	})
-	return delta, err
+	return result, err
 }

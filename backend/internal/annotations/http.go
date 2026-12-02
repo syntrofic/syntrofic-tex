@@ -40,6 +40,13 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /project/{projectID}/doc/{documentID}/thread/{threadID}/resolve", s.handle(true, s.setResolved(true)))
 	mux.HandleFunc("POST /project/{projectID}/doc/{documentID}/thread/{threadID}/reopen", s.handle(true, s.setResolved(false)))
 	mux.HandleFunc("DELETE /project/{projectID}/doc/{documentID}/thread/{threadID}", s.handle(true, s.deleteThread))
+	if s.documents != nil {
+		mux.HandleFunc("POST /project/{projectID}/track_changes", s.withProjectEvents(s.handle(true, s.setTrackChanges)))
+		mux.HandleFunc("POST /project/{projectID}/doc/{documentID}/changes/accept",
+			s.withProjectEvents(s.handle(false, s.resolveChanges(false))))
+		mux.HandleFunc("POST /project/{projectID}/doc/{documentID}/changes/reject",
+			s.withProjectEvents(s.handle(false, s.resolveChanges(true))))
+	}
 }
 
 func (s *Service) handle(write bool, next handler) http.HandlerFunc {
@@ -353,6 +360,9 @@ func (s *Service) ranges(w http.ResponseWriter, r *http.Request, tx *sql.Tx, cal
 	documents := map[string]struct{}{}
 	for _, annotation := range annotations {
 		documents[annotation.Document] = struct{}{}
+	}
+	if err := readTrackedDocuments(ctx, tx, caller.project, documents); err != nil {
+		return err
 	}
 	result := make([]documentRanges, 0, len(documents))
 	for _, document := range slices.Sorted(maps.Keys(documents)) {

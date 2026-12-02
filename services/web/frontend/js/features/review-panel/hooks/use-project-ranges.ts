@@ -45,15 +45,13 @@ export default function useProjectRanges() {
     }
   }, [projectId, otMigrationStage, projectSnapshot, refresh])
 
-  useSocketListener(
-    socket,
-    'syntrofic-comment-anchor',
-    useCallback(() => {
-      if (otMigrationStage !== 1) {
-        setRefresh(current => current + 1)
-      }
-    }, [otMigrationStage])
-  )
+  const refreshSavedRanges = useCallback(() => {
+    if (otMigrationStage !== 1) {
+      setRefresh(current => current + 1)
+    }
+  }, [otMigrationStage])
+  useSocketListener(socket, 'syntrofic-comment-anchor', refreshSavedRanges)
+  useSocketListener(socket, 'tracked-changes-state', refreshSavedRanges)
 
   useSocketListener(
     socket,

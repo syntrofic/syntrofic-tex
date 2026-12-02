@@ -1,0 +1,140 @@
+package annotations
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+
+	"github.com/Deln0r/ygo/persist"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+)
+
+// SetTrackedChanges shares ordered socket publication with the document store.
+func (s *Service) SetTrackedChanges(documents *collaboration.Store, lock func(string) func(),
+	publish func(context.Context, string, string, string, collaboration.CommitResult),
+) {
+	s.documents = documents
+	s.lockEvents = lock
+	s.publishChanges = publish
+}
+
+func (s *Service) HasTrackedChanges() bool {
+	return s.documents != nil
+}
+
+func (s *Service) TrackSettings(ctx context.Context, project string) (map[string]bool, error) {
+	return tracked.Settings(ctx, s.db, project)
+}
+
+func (s *Service) withProjectEvents(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, signedIn := auth.UserID(r.Context()); !signedIn || !objectID.MatchString(r.PathValue("projectID")) || s.lockEvents == nil {
+			next(w, r)
+			return
+		}
+		unlock := s.lockEvents(r.PathValue("projectID"))
+		defer unlock()
+		next(w, r)
+	}
+}
+
+func canTrackEdit(role string) bool {
+	return role == "owner" || role == "readAndWrite"
+}
+
+func readTrackJSON(w http.ResponseWriter, r *http.Request, input any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 96<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(input); err != nil || decoder.Decode(new(any)) != io.EOF {
+		return projects.ErrInvalid
+	}
+	return nil
+}
+
+func (s *Service) setTrackChanges(w http.ResponseWriter, r *http.Request, tx *sql.Tx, caller access) error {
+	if !canTrackEdit(caller.role) {
+		return projects.ErrForbidden
+	}
+	var input struct {
+		Members map[string]bool `json:"on_for"`
+		Guests  *bool           `json:"on_for_guests"`
+	}
+	if err := readTrackJSON(w, r, &input); err != nil {
+		return err
+	}
+	for member := range input.Members {
+		if !objectID.MatchString(member) {
+			return projects.ErrInvalid
+		}
+	}
+	settings, err := tracked.SetSettings(r.Context(), tx, caller.project, input.Members, input.Guests)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.emit(r.Context(), caller.project, "toggle-track-changes", settings)
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Service) resolveChanges(reject bool) handler {
+	return func(w http.ResponseWriter, r *http.Request, authTx *sql.Tx, caller access) error {
+		if !canTrackEdit(caller.role) {
+			return projects.ErrForbidden
+		}
+		var input struct {
+			IDs []string `json:"change_ids"`
+		}
+		if err := readTrackJSON(w, r, &input); err != nil {
+			return err
+		}
+		for _, id := range input.IDs {
+			if !objectID.MatchString(id) {
+				return projects.ErrInvalid
+			}
+		}
+		// ResolveChanges checks the role again under the document's write lock.
+		// Release the read transaction so the write can reuse its connection.
+		_ = authTx.Rollback()
+		document := r.PathValue("documentID")
+		result, err := s.documents.ResolveChanges(r.Context(), collaboration.Name(caller.project, document),
+			caller.user, input.IDs, reject)
+		if errors.Is(err, persist.ErrUnknownDocument) {
+			return projects.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if result.TrackedChanged && s.publishChanges != nil {
+			s.publishChanges(r.Context(), caller.project, document, caller.user, result)
+		}
+		s.emit(r.Context(), caller.project, "accept-changes", document, input.IDs)
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+}
+
+func readTrackedDocuments(ctx context.Context, tx *sql.Tx, project string, documents map[string]struct{}) error {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT document_id FROM syntrofic_tex.review_changes WHERE project_id = $1`, project)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		documents[id] = struct{}{}
+	}
+	return rows.Err()
+}

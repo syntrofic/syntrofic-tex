@@ -3,6 +3,7 @@ package realtime
 import (
 	"context"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -18,6 +19,8 @@ func (s *Service) publishUploadedDocument(ctx context.Context, projectID string,
 		}
 	}
 	s.mu.Unlock()
+	refs, err := s.documents.TrackedChanges(ctx, collaboration.Name(projectID, replacement.ID))
+	tracked := collaboration.CommitResult{Version: replacement.Version, Tracked: refs, TrackedChanged: err == nil}
 	var operations []textops.Operation
 	for _, client := range clients {
 		if !s.activeSession(ctx, client) {
@@ -29,14 +32,15 @@ func (s *Service) publishUploadedDocument(ctx context.Context, projectID string,
 		author := client.visibleAuthor(replacement.AuthorID)
 		if s.isWasmPeer(client, replacement.ID) {
 			s.sendWasmUpdate(ctx, client, replacement.ID, replacement.Version, replacement.Update, author)
-			continue
+		} else {
+			if operations == nil {
+				operations = textops.Replacement(replacement.Before, replacement.After)
+			}
+			_ = sendEvent(ctx, client.socket, "otUpdateApplied", map[string]any{
+				"v": replacement.Version - 1, "doc": replacement.ID, "op": operations,
+				"meta": map[string]string{"source": "upload", "user_id": author, "type": "external"},
+			})
 		}
-		if operations == nil {
-			operations = textops.Replacement(replacement.Before, replacement.After)
-		}
-		_ = sendEvent(ctx, client.socket, "otUpdateApplied", map[string]any{
-			"v": replacement.Version - 1, "doc": replacement.ID, "op": operations,
-			"meta": map[string]string{"source": "upload", "user_id": author, "type": "external"},
-		})
+		s.sendTrackedChanges(ctx, client, replacement.ID, tracked)
 	}
 }

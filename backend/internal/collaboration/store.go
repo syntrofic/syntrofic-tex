@@ -7,9 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"time"
+	"unicode/utf16"
 
 	"github.com/Deln0r/ygo"
 	"github.com/Deln0r/ygo/persist"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
 )
 
 var errDocumentName = errors.New("invalid collaboration document name")
@@ -92,22 +96,37 @@ func (store *Store) Commit(ctx context.Context, name, userID string, update []by
 }
 
 type CommitResult struct {
-	Sequence int64
-	Version  int64
-	Before   string
-	After    string
-	Changed  bool
+	Sequence       int64
+	Version        int64
+	Before         string
+	After          string
+	Changed        bool
+	Update         []byte
+	Tracked        []tracked.Ref
+	TrackedChanged bool
 }
 
 // CommitUpdate returns the version assigned in the same transaction as the
 // CRDT state and materialized project. It describes what legacy peers need
 // to render for the same committed edit.
 func (store *Store) CommitUpdate(ctx context.Context, name, userID string, update []byte) (result CommitResult, err error) {
+	return store.CommitEditorUpdate(ctx, name, userID, update, EditorUpdateMode{})
+}
+
+type EditorUpdateMode struct {
+	Undo  bool `json:"undo"`
+	Track bool `json:"track"`
+}
+
+// CommitEditorUpdate also commits tracked ranges. The authenticated role and
+// project's current settings determine whether to track an incoming edit.
+func (store *Store) CommitEditorUpdate(ctx context.Context, name, userID string, update []byte, mode EditorUpdateMode) (result CommitResult, err error) {
 	if len(update) == 0 {
 		return result, errUnusableUpdate
 	}
 	err = store.write(ctx, name, func(tx *sql.Tx, key documentKey) error {
-		if err := lockEditor(ctx, tx, key, userID); err != nil {
+		role, err := readEditorRole(ctx, tx, key, userID, true)
+		if err != nil {
 			return err
 		}
 		if err := tx.QueryRowContext(ctx, `
@@ -128,14 +147,30 @@ func (store *Store) CommitUpdate(ctx context.Context, name, userID string, updat
 				SELECT sequence FROM syntrofic_tex.document_updates
 				WHERE project_id = $1 AND document_id = $2`, key.project, key.document).Scan(&result.Sequence)
 		}
-		doc := ygo.NewDoc()
-		if err := ygo.ApplyUpdate(doc, merged); err != nil || ygo.HasPending(doc) {
+		doc, text, err := loadDocumentState(updates)
+		if err != nil {
 			return errUnusableUpdate
 		}
-		result.After = ygo.NewText(doc, "latex").String()
+		before := text.String()
+		ranges, err := tracked.Load(ctx, tx, key.project, key.document)
+		if err != nil {
+			return err
+		}
+		changes := tracked.Resolve(ranges, doc, text)
+		var delta []ygo.DeltaOp
+		text.Observe(func(event *ygo.TextEvent) { delta = event.Delta })
+		if err := ygo.ApplyUpdate(doc, update); err != nil || ygo.HasPending(doc) {
+			return errUnusableUpdate
+		}
+		result.After = text.String()
+		operations := textops.FromDelta(utf16.Encode([]rune(before)), delta)
+		if err := updateTracked(ctx, tx, key, userID, role, mode, text, len(ranges), changes, operations, &result); err != nil {
+			return err
+		}
 		result.Sequence, err = saveMaterialized(ctx, tx, key, userID, result.After, merged)
 		result.Version++
 		result.Changed = true
+		result.Update = update
 		return err
 	})
 	return result, err
@@ -177,18 +212,53 @@ func (store *Store) ReadState(ctx context.Context, name string) (int64, []byte, 
 }
 
 func lockEditor(ctx context.Context, tx *sql.Tx, key documentKey, userID string) error {
+	_, err := readEditorRole(ctx, tx, key, userID, false)
+	return err
+}
+
+func readEditorRole(ctx context.Context, tx *sql.Tx, key documentKey, userID string, allowReview bool) (string, error) {
 	var role string
 	err := tx.QueryRowContext(ctx, `
 		SELECT role FROM syntrofic_tex.project_members
 		WHERE project_id = $1 AND user_id = $2
 		AND syntrofic_tex.project_membership_active(project_id,user_id) FOR SHARE`, key.project, userID).Scan(&role)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && role != "owner" && role != "readAndWrite") {
-		return errCannotEdit
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && role != "owner" && role != "readAndWrite" && (!allowReview || role != "review")) {
+		return "", errCannotEdit
 	}
+	if err != nil {
+		return "", err
+	}
+	return role, nil
+}
+
+func loadDocumentState(updates [][]byte) (*ygo.Doc, *ygo.Text, error) {
+	doc := ygo.NewDoc()
+	for _, update := range updates {
+		if err := ygo.ApplyUpdate(doc, update); err != nil {
+			return nil, nil, err
+		}
+	}
+	return doc, ygo.NewText(doc, "latex"), nil
+}
+
+func updateTracked(ctx context.Context, tx *sql.Tx, key documentKey, userID, role string, mode EditorUpdateMode,
+	text *ygo.Text, priorCount int, changes []tracked.Change, ops []textops.Operation, result *CommitResult,
+) error {
+	if len(ops) == 0 {
+		return nil
+	}
+	enabled, author, err := tracked.Mode(ctx, tx, key.project, userID, role)
 	if err != nil {
 		return err
 	}
-	return nil
+	enabled = enabled || mode.Track
+	if priorCount == 0 && !enabled {
+		return nil
+	}
+	changes = tracked.Advance(changes, ops, author, time.Now(), enabled, mode.Undo)
+	result.Tracked, err = tracked.Save(ctx, tx, key.project, key.document, text, changes)
+	result.TrackedChanged = err == nil
+	return err
 }
 
 func saveMaterialized(ctx context.Context, tx *sql.Tx, key documentKey, userID, content string, merged []byte) (int64, error) {

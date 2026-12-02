@@ -10,13 +10,18 @@ import (
 
 	"github.com/Deln0r/ygo"
 	"github.com/Deln0r/ygo/persist"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 type Service struct {
-	db      *sql.DB
-	publish func(context.Context, string, string, ...any)
+	db             *sql.DB
+	publish        func(context.Context, string, string, ...any)
+	documents      *collaboration.Store
+	lockEvents     func(string) func()
+	publishChanges func(context.Context, string, string, string, collaboration.CommitResult)
 }
 
 func New(db *sql.DB, publish func(context.Context, string, string, ...any)) *Service {
@@ -71,9 +76,10 @@ type rangeChange struct {
 }
 
 type Ranges struct {
-	Changes  []any         `json:"changes"`
-	Comments []rangeChange `json:"comments"`
-	Anchors  []AnchorRef   `json:"-"`
+	Changes  []tracked.Change `json:"changes"`
+	Comments []rangeChange    `json:"comments"`
+	Anchors  []AnchorRef      `json:"-"`
+	Tracked  []tracked.Ref    `json:"-"`
 }
 
 type AnchorRef struct {
@@ -87,7 +93,7 @@ type documentRanges struct {
 }
 
 func noRanges() Ranges {
-	return Ranges{Changes: []any{}, Comments: []rangeChange{}}
+	return Ranges{Changes: []tracked.Change{}, Comments: []rangeChange{}}
 }
 
 // DocumentRanges provides existing comment highlights when an editor opens
@@ -105,7 +111,11 @@ func (s *Service) DocumentRanges(ctx context.Context, project, document string, 
 func resolveRanges(ctx context.Context, tx *sql.Tx, project, document string, state []byte) (Ranges, error) {
 	ranges := noRanges()
 	items, err := readAnnotations(ctx, tx, project, document)
-	if err != nil || len(items) == 0 {
+	if err != nil {
+		return ranges, err
+	}
+	ranges.Tracked, err = tracked.Load(ctx, tx, project, document)
+	if err != nil || (len(items) == 0 && len(ranges.Tracked) == 0) {
 		return ranges, err
 	}
 	if len(state) == 0 {
@@ -119,6 +129,7 @@ func resolveRanges(ctx context.Context, tx *sql.Tx, project, document string, st
 		return ranges, err
 	}
 	text := ygo.NewText(doc, "latex")
+	ranges.Changes = tracked.Resolve(ranges.Tracked, doc, text)
 	for _, item := range items {
 		ranges.Anchors = append(ranges.Anchors, AnchorRef{ID: item.ID, Anchor: item.Anchor})
 		position, content, err := item.Anchor.Resolve(doc, text)

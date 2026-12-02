@@ -210,6 +210,12 @@ export class ShareJsDoc extends EventEmitter {
     }
   }
 
+  async waitForWasmSave() {
+    if (this._doc instanceof WasmTextDoc) {
+      await this._doc.waitForSaved()
+    }
+  }
+
   mergeWasmState(state: string, version: number, author?: string) {
     if (this._doc instanceof WasmTextDoc) {
       this._doc.mergeState(state, version, author)
@@ -224,6 +230,9 @@ export class ShareJsDoc extends EventEmitter {
 
   setTrackChangesUserId(userId: string | null) {
     this.track_changes = userId != null
+    if (this._doc instanceof WasmTextDoc) {
+      this._doc.setReviewTracking(this.track_changes)
+    }
   }
 
   getTrackedChanges() {

@@ -61,10 +61,22 @@ func (s *Service) joinDocument(ctx context.Context, client *peer, args []json.Ra
 		}
 		if requested.Wasm {
 			options["commentAnchors"] = commentRanges.Anchors
+			options["trackedChanges"] = commentRanges.Tracked
 		} else {
 			for i := range commentRanges.Comments {
 				op := &commentRanges.Comments[i].Op
 				op.Content = wireText(op.Content)
+			}
+			for i := range commentRanges.Changes {
+				op := &commentRanges.Changes[i].Op
+				if op.Insert != nil {
+					value := wireText(*op.Insert)
+					op.Insert = &value
+				}
+				if op.Delete != nil {
+					value := wireText(*op.Delete)
+					op.Delete = &value
+				}
 			}
 		}
 		ranges = commentRanges
@@ -91,7 +103,9 @@ func (s *Service) applyWasm(ctx context.Context, client *peer, args []json.RawMe
 	}
 	var document string
 	var encoded string
-	if len(args) != 2 || json.Unmarshal(args[0], &document) != nil || json.Unmarshal(args[1], &encoded) != nil ||
+	var mode collaboration.EditorUpdateMode
+	if (len(args) != 2 && len(args) != 3) || json.Unmarshal(args[0], &document) != nil || json.Unmarshal(args[1], &encoded) != nil ||
+		(len(args) == 3 && json.Unmarshal(args[2], &mode) != nil) ||
 		!s.isWasmPeer(client, document) {
 		return editorError("invalid document update")
 	}
@@ -101,13 +115,14 @@ func (s *Service) applyWasm(ctx context.Context, client *peer, args []json.RawMe
 	}
 	unlock := s.projects.LockProjectEvents(client.project)
 	defer unlock()
-	result, err := s.documents.CommitUpdate(ctx, collaboration.Name(client.project, document), client.user.ID, update)
+	result, err := s.documents.CommitEditorUpdate(ctx, collaboration.Name(client.project, document), client.user.ID, update, mode)
 	if err != nil {
 		return editorError("document update was not saved")
 	}
 	if result.Changed {
 		s.publishWasm(ctx, client, document, update, result)
 	}
+	s.sendTrackedChanges(ctx, client, document, result)
 	return []any{nil, result.Version}
 }
 
@@ -126,15 +141,16 @@ func (s *Service) publishWasm(ctx context.Context, client *peer, document string
 		author := other.visibleAuthor(client.authorID())
 		if s.isWasmPeer(other, document) {
 			s.sendWasmUpdate(ctx, other, document, result.Version, update, author)
-			continue
+		} else {
+			if legacy == nil {
+				legacy = textops.Replacement(result.Before, result.After)
+			}
+			_ = sendEvent(ctx, other.socket, "otUpdateApplied", map[string]any{
+				"v": result.Version - 1, "doc": document, "op": legacy,
+				"meta": map[string]string{"source": client.id, "user_id": author},
+			})
 		}
-		if legacy == nil {
-			legacy = textops.Replacement(result.Before, result.After)
-		}
-		_ = sendEvent(ctx, other.socket, "otUpdateApplied", map[string]any{
-			"v": result.Version - 1, "doc": document, "op": legacy,
-			"meta": map[string]string{"source": client.id, "user_id": author},
-		})
+		s.sendTrackedChanges(ctx, other, document, result)
 	}
 }
 

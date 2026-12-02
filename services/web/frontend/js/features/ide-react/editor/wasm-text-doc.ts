@@ -28,7 +28,8 @@ type WasmRuntime = Window & {
   mergeSyntroficTextUpdates(updates: string[]): { update: string } | string
 }
 
-type QueuedUpdate = { update: string; ops: EditOperation[] }
+type SavedUpdate = { update: string; undo: boolean; track: boolean }
+type QueuedUpdate = SavedUpdate & { ops: EditOperation[] }
 
 export const wasmBackupPrefix = 'doc.wasm-offline.'
 const assets = '/static/syntrofic-tex/'
@@ -77,6 +78,7 @@ export class WasmTextDoc extends EventEmitter {
   private sendToken = 0
   private flushDelay = 2000
   private state: ShareJsConnectionState = 'ok'
+  private trackChanges = false
   private timer?: number
   private closedText?: string
 
@@ -98,15 +100,16 @@ export class WasmTextDoc extends EventEmitter {
       id,
     ].join('.')
     const backup = customSessionStorage.getItem(this.backupKey)
-    for (const update of Array.isArray(backup) ? backup : []) {
-      if (typeof update !== 'string') {
+    for (const item of Array.isArray(backup) ? backup : []) {
+      const source = typeof item === 'string' ? { update: item } : item
+      if (typeof source?.update !== 'string') {
         continue
       }
-      const ops = this.local.merge(update)
+      const ops = this.local.merge(source.update)
       if (typeof ops === 'string') {
         continue
       }
-      this.queue.push({ update, ops })
+      this.queue.push({ update: source.update, ops, undo: source.undo === true, track: source.track === true })
     }
     this.socket.on('wasmUpdateApplied', this.onRemoteUpdate)
     this.schedule()
@@ -137,11 +140,16 @@ export class WasmTextDoc extends EventEmitter {
     if (typeof result === 'string') {
       throw new Error(result)
     }
-    if (this.queue.length > 0) {
+    await this.waitForSaved()
+    return result
+  }
+
+  async waitForSaved() {
+    if (this.queue.length !== 0) {
       await new Promise<void>((resolve, reject) => {
         const timeout = window.setTimeout(() => {
           this.removeListener('saved', onSaved)
-          reject(new Error('Unable to save the comment selection'))
+          reject(new Error('Unable to save the current document'))
         }, 10000)
         const onSaved = () => {
           window.clearTimeout(timeout)
@@ -151,24 +159,27 @@ export class WasmTextDoc extends EventEmitter {
         this.flush()
       })
     }
-    return result
   }
 
   resolveCommentAnchor(anchor: CommentAnchor) {
     return this.local.resolveAnchor(anchor.start, anchor.end)
   }
 
-  insert(position: number, text: string) {
-    this.submitOp([{ p: position, i: text }])
+  setReviewTracking(enabled: boolean) {
+    this.trackChanges = enabled
   }
 
-  del(position: number, length: number) {
+  insert(position: number, text: string, undo = false) {
+    this.submitOp([{ p: position, i: text }], undo)
+  }
+
+  del(position: number, length: number, undo = false) {
     this.submitOp([
       { p: position, d: this.getText().slice(position, position + length) },
-    ])
+    ], undo)
   }
 
-  submitOp(operations: ShareJsOperation) {
+  submitOp(operations: ShareJsOperation, undo = false) {
     if (this.closedText !== undefined) {
       return
     }
@@ -181,7 +192,7 @@ export class WasmTextDoc extends EventEmitter {
       return
     }
     const ops = operations as EditOperation[]
-    this.queue.push({ update: result.update, ops })
+    this.queue.push({ update: result.update, ops, undo, track: this.trackChanges })
     this.saveBackup()
     this.emit('submitted', ops)
     this.emit('change', ops, undefined, undefined, false)
@@ -240,9 +251,14 @@ export class WasmTextDoc extends EventEmitter {
     }
     this.cancelTimer()
     const batch: string[] = []
+    const { undo, track } = this.queue[0]
     let size = 0
     for (const item of this.queue) {
-      if (batch.length && size + item.update.length > 2 * 1024 * 1024) {
+      if (
+        batch.length &&
+        (item.undo !== undo || item.track !== track ||
+          size + item.update.length > 2 * 1024 * 1024)
+      ) {
         break
       }
       batch.push(item.update)
@@ -261,7 +277,7 @@ export class WasmTextDoc extends EventEmitter {
       this.inflight = 0
       this.flush()
     }, 5000)
-    this.socket.emit('applyWasmUpdate', this.id, result.update, (error, version) => {
+    this.socket.emit('applyWasmUpdate', this.id, result.update, { undo, track }, (error, version) => {
       if (token !== this.sendToken) {
         return
       }
@@ -314,7 +330,7 @@ export class WasmTextDoc extends EventEmitter {
       this.timer = window.setTimeout(() => {
         this.timer = undefined
         this.flush()
-      }, this.flushDelay)
+      }, this.queue[0].track ? Math.min(this.flushDelay, 350) : this.flushDelay)
     }
   }
 
@@ -322,7 +338,10 @@ export class WasmTextDoc extends EventEmitter {
     if (this.queue.length === 0) {
       customSessionStorage.removeItem(this.backupKey)
     } else {
-      customSessionStorage.setItem(this.backupKey, this.queue.map(item => item.update))
+      customSessionStorage.setItem(
+        this.backupKey,
+        this.queue.map(({ update, undo, track }) => ({ update, undo, track }))
+      )
     }
   }
 }

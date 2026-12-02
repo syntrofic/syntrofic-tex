@@ -3,9 +3,11 @@ package collaboration
 import (
 	"context"
 	"database/sql"
+	"time"
 
 	"github.com/Deln0r/ygo"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -41,14 +43,26 @@ func (store *Store) ReplaceDocumentInTx(ctx context.Context, tx *sql.Tx, project
 		}
 	}
 	state.OnUpdate(func(update []byte, _ any) { result.Update = append([]byte(nil), update...) })
+	refs, err := tracked.Load(ctx, tx, projectID, documentID)
+	if err != nil {
+		return result, err
+	}
+	changes := tracked.Resolve(refs, state, text)
+	operations := textops.Replacement(result.Before, after)
 	edit := state.WriteTxn()
-	err = textops.Apply(edit, text, textops.Replacement(result.Before, after))
+	err = textops.Apply(edit, text, operations)
 	edit.Commit()
 	if err != nil {
 		return result, err
 	}
 	if len(result.Update) == 0 || text.String() != after {
 		return result, errUnusableUpdate
+	}
+	if len(refs) > 0 {
+		remaining := tracked.Advance(changes, operations, author, time.Now(), false, false)
+		if _, err := tracked.Save(ctx, tx, projectID, documentID, text, remaining); err != nil {
+			return result, err
+		}
 	}
 	merged := ygo.EncodeStateAsUpdate(state)
 	if len(updates) == 0 {

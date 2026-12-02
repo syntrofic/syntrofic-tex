@@ -319,6 +319,7 @@ export const RangesProvider: FC<React.PropsWithChildren> = ({ children }) => {
           if (currentDocument.ranges) {
             const ids = changes.map(change => change.id)
             const url = `/project/${projectId}/doc/${currentDocument.doc_id}/changes/accept`
+            await currentDocument.waitForWasmSave()
             await postJSON(url, { body: { change_ids: ids } })
             currentDocument.ranges.removeChangeIds(ids)
             setRanges(buildRanges(currentDocument))
@@ -331,9 +332,13 @@ export const RangesProvider: FC<React.PropsWithChildren> = ({ children }) => {
         async rejectChanges(...changes) {
           if (currentDocument.ranges) {
             const ids = changes.map(change => change.id)
-            view.dispatch(
-              rejectChanges(view.state, currentDocument.ranges, ids)
-            )
+            if (currentDocument.usesWasmCollaboration()) {
+              await currentDocument.waitForWasmSave()
+              const url = `/project/${projectId}/doc/${currentDocument.doc_id}/changes/reject`
+              await postJSON(url, { body: { change_ids: ids } })
+            } else {
+              view.dispatch(rejectChanges(view.state, currentDocument.ranges, ids))
+            }
             sendEvent('rp-changes-rejected', {
               count: ids.length,
               view: reviewPanelView,

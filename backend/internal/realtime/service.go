@@ -177,6 +177,13 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	payload, err := s.projectReviewPayload(r.Context(), project)
+	if err != nil {
+		unlock()
+		http.Error(w, "project review is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		unlock()
@@ -187,14 +194,13 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 
 	client := &peer{id: session, project: ticket.project, user: user, socket: conn, request: r,
 		wasmDocs: make(map[string]bool), restricted: project.RestrictedTokenMember, guest: guest}
-	project.Features.TrackChangesVisible = s.review != nil && !client.restricted
 	s.join(client)
 	defer s.leave(client)
 
 	if sendPacket(r.Context(), conn, "1::") != nil ||
 		sendEvent(r.Context(), conn, "joinProjectResponse", map[string]any{
 			"publicId":         session,
-			"project":          project,
+			"project":          payload,
 			"permissionsLevel": project.PrivilegeLevel,
 			"protocolVersion":  2,
 		}) != nil {
@@ -315,13 +321,13 @@ func (s *Service) applyText(ctx context.Context, client *peer, args []json.RawMe
 		return editorError("invalid document edit")
 	}
 	entry, err := s.projects.ReadDocument(ctx, client.user.ID, client.project, document)
-	if err != nil || (entry.Role != "owner" && entry.Role != "readAndWrite") {
+	if err != nil || (entry.Role != "owner" && entry.Role != "readAndWrite" && entry.Role != "review") {
 		return editorError("cannot edit this document")
 	}
 
 	unlock := s.projects.LockProjectEvents(client.project)
 	defer unlock()
-	delta, err := s.documents.ApplyTextOperations(ctx, collaboration.Name(client.project, document),
+	result, err := s.documents.CommitTextOperations(ctx, collaboration.Name(client.project, document),
 		client.user.ID, *update.Version, update.Operations)
 	if errors.Is(err, collaboration.ErrTextVersionChanged) {
 		return editorError("document version needs a fresh connection")
@@ -332,6 +338,7 @@ func (s *Service) applyText(ctx context.Context, client *peer, args []json.RawMe
 
 	_ = sendEvent(ctx, client.socket, "otUpdateApplied",
 		map[string]any{"v": *update.Version, "doc": document})
+	s.sendTrackedChanges(ctx, client, document, result)
 	s.mu.Lock()
 	others := s.audience(client)
 	s.mu.Unlock()
@@ -344,13 +351,14 @@ func (s *Service) applyText(ctx context.Context, client *peer, args []json.RawMe
 		}
 		author := other.visibleAuthor(client.authorID())
 		if s.isWasmPeer(other, document) {
-			s.sendWasmUpdate(ctx, other, document, *update.Version+1, delta, author)
-			continue
+			s.sendWasmUpdate(ctx, other, document, result.Version, result.Update, author)
+		} else {
+			_ = sendEvent(ctx, other.socket, "otUpdateApplied", map[string]any{
+				"v": *update.Version, "doc": document, "op": update.Operations,
+				"meta": map[string]string{"source": client.id, "user_id": author},
+			})
 		}
-		_ = sendEvent(ctx, other.socket, "otUpdateApplied", map[string]any{
-			"v": *update.Version, "doc": document, "op": update.Operations,
-			"meta": map[string]string{"source": client.id, "user_id": author},
-		})
+		s.sendTrackedChanges(ctx, other, document, result)
 	}
 	return nil
 }

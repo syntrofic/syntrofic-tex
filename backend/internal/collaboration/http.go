@@ -86,7 +86,7 @@ func prepareDocument(w http.ResponseWriter, r *http.Request, store *Store, proje
 		return "", "", false
 	}
 
-	if write && document.Role != "owner" && document.Role != "readAndWrite" {
+	if write && document.Role != "owner" && document.Role != "readAndWrite" && document.Role != "review" {
 		http.Error(w, "cannot edit this document", http.StatusForbidden)
 		return "", "", false
 	}

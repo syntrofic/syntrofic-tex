@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/Deln0r/ygo"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
@@ -106,6 +107,14 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 		}
 		events = append(events, event)
 	})
+	var reviewResults []collaboration.CommitResult
+	service.SetTrackedChanges(store, projectsService.LockProjectEvents,
+		func(_ context.Context, projectID, documentID, actor string, result collaboration.CommitResult) {
+			if projectID != project.ID || documentID != document || actor != owner {
+				t.Fatalf("unexpected review resolution scope %s %s %s", projectID, documentID, actor)
+			}
+			reviewResults = append(reviewResults, result)
+		})
 	router := http.NewServeMux()
 	service.Register(router)
 	handler := identity.Middleware(router)
@@ -188,6 +197,79 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 	request("DELETE", action, ownerToken, nil, 204)
 	if thread := fetchThread(); thread != nil {
 		t.Fatal("deleted thread still visible")
+	}
+
+	request("POST", "/track_changes", reviewToken, map[string]any{"on_for": map[string]bool{reviewer: false}}, 403)
+	request("POST", "/track_changes", ownerToken, map[string]any{"on_for": map[string]bool{owner: false, reviewer: false}}, 204)
+
+	commit := func(actor string, apply func(*ygo.TransactionMut, *ygo.Text)) collaboration.CommitResult {
+		t.Helper()
+		_, saved, err := store.ReadState(ctx, name)
+		check(t, err)
+		doc := ygo.NewDoc()
+		check(t, ygo.ApplyUpdate(doc, saved))
+		ytext := ygo.NewText(doc, "latex")
+		var delta []byte
+		doc.OnUpdate(func(update []byte, _ any) { delta = update })
+		tx := doc.WriteTxn()
+		apply(tx, ytext)
+		tx.Commit()
+		result, err := store.CommitEditorUpdate(ctx, name, actor, delta, collaboration.EditorUpdateMode{})
+		check(t, err)
+		return result
+	}
+	replaceTitle := commit(reviewer, func(tx *ygo.TransactionMut, ytext *ygo.Text) {
+		point := uint64(start + 3)
+		check(t, ytext.Delete(tx, point, uint64(len("Introduction"))))
+		check(t, ytext.Insert(tx, point, "中文🧪"))
+	})
+	if !replaceTitle.TrackedChanged || len(replaceTitle.Tracked) != 2 || !strings.Contains(replaceTitle.After, "中文🧪") {
+		t.Fatalf("review-only edit did not create a visible change pair: %+v", replaceTitle)
+	}
+	findChanges := func() Ranges {
+		t.Helper()
+		var rs []documentRanges
+		check(t, json.Unmarshal(request("GET", "/ranges", readToken, nil, 200).Body.Bytes(), &rs))
+		if len(rs) > 0 {
+			return rs[0].Ranges
+		}
+		return noRanges()
+	}
+	marks := findChanges().Changes
+	if len(marks) != 2 || marks[0].Metadata.Author != reviewer || marks[1].Metadata.Author != reviewer {
+		t.Fatalf("missing attributed tracked changes: %+v", marks)
+	}
+	ids := []string{marks[0].ID, marks[1].ID}
+	reject := "/doc/" + document + "/changes/reject"
+	request("POST", reject, reviewToken, map[string][]string{"change_ids": ids}, 403)
+	request("POST", reject, ownerToken, map[string][]string{"change_ids": ids}, 204)
+	if len(reviewResults) != 1 || !reviewResults[0].Changed || reviewResults[0].After != replaceTitle.Before || len(findChanges().Changes) != 0 {
+		t.Fatalf("reject did not restore exact original source and remove all marks: %+v", reviewResults)
+	}
+
+	request("POST", "/track_changes", ownerToken, map[string]any{"on_for": map[string]bool{owner: true}}, 204)
+	add := commit(owner, func(tx *ygo.TransactionMut, ytext *ygo.Text) {
+		check(t, ytext.Insert(tx, uint64(len(utf16.Encode([]rune(ytext.String())))), "% 已核对"))
+	})
+	if len(add.Tracked) != 1 || add.Tracked[0].Metadata.Author != owner {
+		t.Fatalf("tracking configuration did not apply to the editor: %+v", add)
+	}
+	accept := "/doc/" + document + "/changes/accept"
+	request("POST", accept, ownerToken, map[string][]string{"change_ids": {add.Tracked[0].ID}}, 204)
+	if len(reviewResults) != 2 || reviewResults[1].Changed || len(findChanges().Changes) != 0 {
+		t.Fatalf("accept should only remove the mark: %+v", reviewResults)
+	}
+	current, err := projectsService.ReadDocument(ctx, owner, project.ID, document)
+	check(t, err)
+	if current.Content != add.After {
+		t.Fatalf("accept changed the saved text: %q", current.Content)
+	}
+	request("POST", "/track_changes", ownerToken, map[string]any{"on_for": map[string]bool{}}, 204)
+	untracked := commit(owner, func(tx *ygo.TransactionMut, ytext *ygo.Text) {
+		check(t, ytext.Insert(tx, 0, "% untracked\n"))
+	})
+	if untracked.TrackedChanged || len(findChanges().Changes) != 0 {
+		t.Fatalf("effective project setting did not turn tracking off: %+v", untracked)
 	}
 }
 

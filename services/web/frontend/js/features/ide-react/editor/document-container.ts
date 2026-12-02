@@ -28,6 +28,7 @@ import {
   TrackChangesIdSeeds,
 } from '@/features/ide-react/editor/types/document'
 import { ThreadId } from '../../../../../types/review-panel/review-panel'
+import type { UserId } from '../../../../../types/user'
 import getMeta from '@/utils/meta'
 import OError from '@overleaf/o-error'
 import {
@@ -49,6 +50,14 @@ type JoinDocResponseOptions = {
   canSkipLeaveDoc?: boolean
   wasmState?: string
   commentAnchors?: { id: ThreadId; anchor: CommentAnchor }[]
+  trackedChanges?: TrackedRef[]
+}
+
+type TrackedRef = {
+  id: string
+  anchor: CommentAnchor
+  deleted?: string
+  metadata: { user_id: UserId | ''; ts: string }
 }
 
 const wasmJoinOptions = {
@@ -137,6 +146,8 @@ export class DocumentContainer extends EventEmitter {
   // leaveDoc RPC and just clean up locally.
   private canSkipLeaveDoc = false
   private commentAnchors = new Map<ThreadId, CommentAnchor>()
+  private trackedRefs: TrackedRef[] = []
+  private trackedVersion = -1
 
   doc?: ShareJsDoc
   cm6?: EditorFacade
@@ -213,6 +224,14 @@ export class DocumentContainer extends EventEmitter {
 
   createCommentAnchor(from: number, to: number) {
     return this.doc?.createCommentAnchor(from, to)
+  }
+
+  usesWasmCollaboration() {
+    return this.doc?.usesWasm() ?? false
+  }
+
+  waitForWasmSave() {
+    return this.doc?.waitForWasmSave()
   }
 
   private checkConsistency = (editor: EditorFacade) => {
@@ -374,10 +393,53 @@ export class DocumentContainer extends EventEmitter {
     }
   }
 
+  private onTrackedState = (
+    document: string,
+    version: number,
+    tracked: TrackedRef[]
+  ) => {
+    if (document === this.doc_id) {
+      this.setTrackedRefs(version, tracked)
+    }
+  }
+
+  private setTrackedRefs(version: number, tracked?: TrackedRef[]) {
+    if (version >= this.trackedVersion) {
+      this.trackedVersion = version
+      this.trackedRefs = tracked ?? []
+    }
+    this.syncTrackedRanges()
+    this.emit('ranges:redraw')
+  }
+
+  private syncTrackedRanges() {
+    if (!this.ranges || !this.doc?.usesWasm()) {
+      return
+    }
+    const changes: Change<EditOperation>[] = []
+    for (const ref of this.trackedRefs) {
+      const resolved = this.doc.resolveCommentAnchor(ref.anchor)
+      if (resolved && (ref.deleted !== undefined || resolved.text)) {
+        changes.push({
+          id: ref.id,
+          metadata: {
+            user_id: ref.metadata.user_id || null,
+            ts: new Date(ref.metadata.ts),
+          },
+          op: ref.deleted === undefined
+            ? { p: resolved.position, i: resolved.text }
+            : { p: resolved.position, d: ref.deleted },
+        })
+      }
+    }
+    this.ranges.changes = changes
+  }
+
   private bindToSocketEvents() {
     this.socket.on('otUpdateApplied', this.onUpdateAppliedHandler)
     this.socket.on('otUpdateError', this.onErrorHandler)
     this.socket.on('syntrofic-comment-anchor', this.onCommentAnchor)
+    this.socket.on('tracked-changes-state', this.onTrackedState)
     return this.socket.on('disconnect', this.onDisconnectHandler)
   }
 
@@ -385,6 +447,7 @@ export class DocumentContainer extends EventEmitter {
     this.socket.removeListener('otUpdateApplied', this.onUpdateAppliedHandler)
     this.socket.removeListener('otUpdateError', this.onErrorHandler)
     this.socket.removeListener('syntrofic-comment-anchor', this.onCommentAnchor)
+    this.socket.removeListener('tracked-changes-state', this.onTrackedState)
     return this.socket.removeListener('disconnect', this.onDisconnectHandler)
   }
 
@@ -605,6 +668,7 @@ export class DocumentContainer extends EventEmitter {
           this.joined = true
           this.doc?.mergeWasmState(options.wasmState, version)
           this.setCommentAnchors(options.commentAnchors)
+          this.setTrackedRefs(version, options.trackedChanges)
           callback?.()
         }
       )
@@ -726,6 +790,7 @@ export class DocumentContainer extends EventEmitter {
     this.ranges = new RangesTracker(ranges?.changes, ranges?.comments)
     if (options.wasmState) {
       this.setCommentAnchors(options.commentAnchors)
+      this.setTrackedRefs(version, options.trackedChanges)
     }
     this.bindToShareJsDocEvents()
   }
@@ -1088,13 +1153,14 @@ export class DocumentContainer extends EventEmitter {
     } else if (!remote_op && this.track_changes_as != null) {
       track_changes_as = this.track_changes_as
     }
-    this.ranges!.track_changes = track_changes_as != null
+    this.ranges!.track_changes = !this.doc?.usesWasm() && track_changes_as != null
     for (const op of this.filterOps(ops)) {
       this.ranges!.applyOp(op, { user_id: track_changes_as })
     }
     for (const [thread, anchor] of this.commentAnchors) {
       this.syncCommentAnchor(thread, anchor)
     }
+    this.syncTrackedRanges()
     if (old_id_seed != null) {
       this.ranges!.setIdSeed(old_id_seed)
     }
