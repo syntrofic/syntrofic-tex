@@ -220,6 +220,8 @@ async function main() {
     assert.equal(await page.locator('#main-stylesheet').evaluate(link => Boolean(link.sheet)), true)
     try {
       await page.locator('.cm-content').getByText(expectedLine, { exact: true }).waitFor({ timeout: 15000 })
+      await page.waitForFunction(() =>
+        document.body.dataset.theme === 'light' && !document.body.dataset.initialTheme)
       if (session && project.saveMarker) {
         if (process.env.SYNTROFIC_TEX_PRODUCT_TEST_REAL_COMPILE === '1') {
           await verifyPDFTools(page, path)

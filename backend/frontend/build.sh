@@ -10,6 +10,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 yarn=(npm exec --yes --package=@yarnpkg/cli-dist@4.18.0 -- yarn)
 export CYPRESS_INSTALL_BINARY=0
 export YARN_ENABLE_SCRIPTS=false
+export OVERLEAF_APP_NAME="${OVERLEAF_APP_NAME:-Syntrofic TeX}"
 
 git -C "$repo" ls-files -z -- package.json yarn.lock .yarnrc.yml .pnp.register.mjs tsconfig.backend.json .yarn libraries services tools server-ce/config/settings.js |
   tar -C "$repo" --null -T - -cf - |

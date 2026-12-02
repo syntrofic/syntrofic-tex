@@ -135,6 +135,7 @@ async function main() {
       appName: settings.appName,
       siteUrl: settings.siteUrl,
       adminEmail: settings.adminEmail,
+      ieeeBrandId: settings.ieeeBrandId,
       emailConfirmationDisabled: true,
       maxEntitiesPerProject: settings.maxEntitiesPerProject,
       maxUploadSize: settings.maxUploadSize,

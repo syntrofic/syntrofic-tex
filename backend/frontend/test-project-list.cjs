@@ -37,6 +37,10 @@ async function main() {
     await project.waitFor({ timeout: 10000 })
     assert.equal(await project.getAttribute('href'), '/project/' + expectedID)
     assert.equal(await page.locator('#main-stylesheet').evaluate(link => Boolean(link.sheet)), true)
+    await page.waitForFunction(() =>
+      document.body.dataset.theme === 'light' && !document.body.dataset.initialTheme)
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.waitForFunction(() => document.body.dataset.theme === 'default')
     assert.deepEqual(errors, [])
   } finally {
     await browser.close()
