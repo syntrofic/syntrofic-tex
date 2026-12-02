@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -38,12 +40,28 @@ func TestProductOriginalAdminPages(t *testing.T) {
 	operator := createProductTestUser(t, db, "Site operator")
 	owner := createProductTestUser(t, db, "Local project customer")
 	defer func() {
+		_, _ = db.Exec(`DELETE FROM syntrofic_tex.admin_audit_entries WHERE initiator_id=$1`, operator.id)
 		_, _ = db.Exec(`DELETE FROM syntrofic_tex.projects WHERE owner_id=$1`, owner.id)
 		_, _ = db.Exec(`DELETE FROM syntrofic_tex.users WHERE id IN ($1,$2)`, operator.id, owner.id)
 	}()
-	const projectName = "Authorized Admin Inventory Fixture"
+	projectName := "Authorized Admin Inventory Fixture " + owner.id[:6]
 	project, err := projects.New(db).Create(ctx, owner.id, projectName, "blank")
 	if err != nil {
+		t.Fatal(err)
+	}
+	var deletedDocumentBytes [12]byte
+	rand.Read(deletedDocumentBytes[:])
+	deletedDocument := hex.EncodeToString(deletedDocumentBytes[:])
+	if _, err := db.ExecContext(ctx, `WITH fixture AS (
+		INSERT INTO syntrofic_tex.project_entries(project_id,id,parent_id,kind,name,body)
+		SELECT $1,$2,id,'doc','Deleted browser chapter.tex','Historical browser test document'
+		  FROM syntrofic_tex.project_entries WHERE project_id=$1 AND parent_id IS NULL
+	) UPDATE syntrofic_tex.projects SET revision=revision+1 WHERE id=$1`, project.ID, deletedDocument); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `WITH fixture AS (
+		DELETE FROM syntrofic_tex.project_entries WHERE project_id=$1 AND id=$2
+	) UPDATE syntrofic_tex.projects SET revision=revision+1 WHERE id=$1`, project.ID, deletedDocument); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SYNTROFIC_TEX_ADMIN_USER_IDS", operator.id)
@@ -106,10 +124,17 @@ func TestProductOriginalAdminPages(t *testing.T) {
 		}
 		browser := exec.CommandContext(ctx, "node", filepath.Join(repo, "backend", "frontend", "test-admin.cjs"),
 			filepath.Join(repo, "prototypes", "collaboration", "node_modules", "playwright-core"),
-			chrome, server.URL, owner.id, project.ID, projectName)
-		browser.Env = append(os.Environ(), "SYNTROFIC_TEX_ADMIN_TEST_SESSION="+operator.session)
+			chrome, server.URL, owner.id, project.ID, projectName, deletedDocument)
+		browser.Env = append(os.Environ(), "SYNTROFIC_TEX_ADMIN_TEST_SESSION="+operator.session,
+			"SYNTROFIC_TEX_ADMIN_TEST_OWNER_SESSION="+owner.session)
 		if output, err := browser.CombinedOutput(); err != nil {
 			t.Fatalf("original admin browser failed: %v\n%s", err, output)
+		}
+		if result := get(operator, "/admin/project/"+project.ID); result.Code != http.StatusNotFound {
+			t.Fatalf("project page survived the browser purge: %d", result.Code)
+		}
+		if result := get(operator, "/admin/user/"+operator.id+"/audit-log/list?operation=purge-deleted-project"); result.Code != http.StatusOK || !strings.Contains(result.Body.String(), project.ID) {
+			t.Fatalf("browser permanent purge was not audited: %d", result.Code)
 		}
 	}
 }

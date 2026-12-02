@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict')
 
-const [playwrightDirectory, executablePath, baseURL, userID, projectID, projectName] = process.argv.slice(2)
+const [playwrightDirectory, executablePath, baseURL, userID, projectID, projectName, deletedDocument] = process.argv.slice(2)
 const { chromium } = require(playwrightDirectory)
 
 async function main() {
@@ -24,7 +24,50 @@ async function main() {
     assert.equal((await projectsLoaded).status(), 200)
     await page.locator('#admin-projects-root').getByRole('link', { name: projectName, exact: true }).click()
     await page.waitForURL('**/admin/project/' + projectID)
-    await page.locator('#admin-project-root').getByText(projectName, { exact: true }).first().waitFor()
+    const project = page.locator('#admin-project-root')
+    await project.getByText(projectName, { exact: true }).first().waitFor()
+
+    await project.getByRole('tab', { name: 'Deleted files', exact: true }).click()
+    await project.getByText('Deleted browser chapter.tex', { exact: true }).waitFor()
+    await project.getByRole('button', { name: 'Restore file', exact: true }).click()
+    const restore = page.waitForResponse(response =>
+      response.request().method() === 'POST' &&
+      response.url().endsWith(`/admin/project/${projectID}/doc/${deletedDocument}/restore`)
+    )
+    await page.getByRole('dialog').getByRole('button', { name: 'Restore file', exact: true }).click()
+    const restored = await restore
+    assert.equal(restored.status(), 200)
+    const copy = await restored.json()
+    assert.notEqual(copy.id, deletedDocument)
+    assert.match(copy.name, /^Deleted browser chapter-\d{8}-\d{9}\.tex$/)
+    await project.getByText(`/${copy.name}`).waitFor()
+    const owner = await browser.newContext({ baseURL })
+    try {
+      await owner.addCookies([{
+        name: 'syntrofic_tex_session', value: process.env.SYNTROFIC_TEX_ADMIN_TEST_OWNER_SESSION,
+        url: baseURL, httpOnly: true, sameSite: 'Lax',
+      }])
+      const download = await owner.request.get(`/project/${projectID}/doc/${copy.id}/download`)
+      assert.equal(download.status(), 200)
+      assert.equal(await download.text(), 'Historical browser test document')
+    } finally {
+      await owner.close()
+    }
+
+    await project.getByRole('button', { name: 'Delete', exact: true }).click()
+    const deleted = page.waitForResponse(response =>
+      response.request().method() === 'DELETE' && response.url().endsWith(`/admin/project/${projectID}`)
+    )
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click()
+    assert.equal((await deleted).status(), 200)
+
+    await project.getByRole('button', { name: 'Delete permanently', exact: true }).click()
+    const purged = page.waitForResponse(response =>
+      response.request().method() === 'DELETE' && response.url().endsWith(`/admin/project/${projectID}/purge`)
+    )
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete permanently', exact: true }).click()
+    assert.equal((await purged).status(), 200)
+    await page.waitForURL(`**/admin/user/${userID}#projects`)
   } finally {
     await browser.close()
   }
