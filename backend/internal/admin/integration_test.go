@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -19,6 +20,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/workbench"
 )
 
@@ -66,6 +68,7 @@ func TestAdminUsesCasdoorSessionAndAuditsActions(t *testing.T) {
 	}
 	defer func() {
 		_, _ = db.Exec(`DELETE FROM syntrofic_tex.admin_audit_entries WHERE initiator_id=$1`, actorID)
+		_, _ = db.Exec(`DELETE FROM syntrofic_tex.templates WHERE owner_id=$1`, targetID)
 		_, _ = db.Exec(`DELETE FROM syntrofic_tex.projects WHERE owner_id=$1`, targetID)
 		_, _ = db.Exec(`DELETE FROM syntrofic_tex.users WHERE id=ANY($1)`, []string{actorID, targetID, guestID})
 	}()
@@ -93,7 +96,25 @@ func TestAdminUsesCasdoorSessionAndAuditsActions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	service, err := New(db, Config{IDs: actorID + "," + actorID, Workbench: gateway, Projects: store})
+	gallery, err := templates.New(db, store,
+		func(context.Context, string, string, string) (projects.Snapshot, []byte, error) {
+			return projects.Snapshot{}, nil, projects.ErrNotFound
+		}, func(context.Context, string, string, string) ([]byte, []byte, error) {
+			return nil, nil, projects.ErrNotFound
+		}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	templateID := fixtureID()
+	if _, err := db.ExecContext(ctx, `INSERT INTO syntrofic_tex.templates
+		(id,owner_id,source_project_id,name,category,language,license,author_markdown,description_markdown,
+		compiler,image_name,main_file,source_snapshot,pdf,preview_object_id,thumbnail_object_id)
+		VALUES ($1,$2,$3,$4,'misc','en','MIT','An [Author](https://example.test)','Local description',
+		'pdflatex','','main.tex','\x'::bytea,'\x'::bytea,'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000002')`,
+		templateID, targetID, project.ID, "Admin template "+templateID); err != nil {
+		t.Fatal(err)
+	}
+	service, err := New(db, Config{IDs: actorID + "," + actorID, Workbench: gateway, Projects: store, Gallery: gallery})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,6 +203,18 @@ func TestAdminUsesCasdoorSessionAndAuditsActions(t *testing.T) {
 	if projectsPage.Total != 1 || projectsPage.Projects[0].Owner.ID != targetID {
 		t.Fatalf("project search by link = %+v", projectsPage)
 	}
+	var templatesPage TemplatesResult
+	call(target, http.MethodGet, "/admin/templates/list", "", "", 403, nil)
+	call(actor, http.MethodGet, "/admin/templates/list?search="+templateID, "", "", 200, &templatesPage)
+	if templatesPage.Total != 1 || templatesPage.Templates[0].Author != "An Author" || templatesPage.Templates[0].Owner.ID != targetID {
+		t.Fatalf("template inventory = %+v", templatesPage)
+	}
+	call(actor, http.MethodDelete, "/admin/templates/"+templateID, "valid", "", 200, nil)
+	call(actor, http.MethodDelete, "/admin/templates/"+templateID, "valid", "", 404, nil)
+	call(actor, http.MethodGet, "/admin/templates/list?search="+templateID, "", "", 200, &templatesPage)
+	if templatesPage.Total != 0 {
+		t.Fatalf("deleted template remains: %+v", templatesPage)
+	}
 	var projectDetails ProjectDetailsPage
 	call(actor, http.MethodGet, "/project-details/"+project.ID, "", "", 200, &projectDetails)
 	if projectDetails.Project.MainDocument != "/main.tex" || len(projectDetails.Project.Entries) == 0 ||
@@ -241,6 +274,10 @@ func TestAdminUsesCasdoorSessionAndAuditsActions(t *testing.T) {
 		t.Fatalf("restoration left project in trash: %+v", projectDetails.Project)
 	}
 	var audit AuditResult
+	call(actor, http.MethodGet, actorPath+"/audit-log/list?operation=delete-template", "", "", 200, &audit)
+	if audit.Total != 1 || !strings.Contains(string(audit.Entries[0].Info), templateID) {
+		t.Fatalf("template audit = %+v", audit)
+	}
 	call(actor, http.MethodGet, userPath+"/audit-log/list?search=AI", "", "", 200, &audit)
 	if audit.Total != 2 || audit.Entries[0].InitiatorID != actorID || audit.Counts.All != 2 {
 		t.Fatalf("user audit = %+v", audit)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/workbench"
 )
 
@@ -29,11 +30,11 @@ var (
 const guestIssuer = "syntrofic:project-guest"
 
 type Config struct {
-	IDs              string
-	Workbench        *workbench.Service
-	Projects         *projects.Service
-	TemplatesEnabled bool
-	ImageNames       []ImageName
+	IDs        string
+	Workbench  *workbench.Service
+	Projects   *projects.Service
+	Gallery    *templates.Service
+	ImageNames []ImageName
 }
 
 type Service struct {

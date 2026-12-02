@@ -115,7 +115,7 @@ type UserDetailsPage struct {
 func (s *Service) usersOptions(actor string) UsersOptions {
 	return UsersOptions{
 		SessionUserID: actor, EnabledAuth: map[string]bool{"oidc": true, "ldap": false, "saml": false},
-		PageSizes: append([]int(nil), pageSizes...), TemplatesEnabled: s.config.TemplatesEnabled,
+		PageSizes: append([]int(nil), pageSizes...), TemplatesEnabled: s.config.Gallery != nil,
 		CasdoorManaged: true, ProjectAdminRestricted: true,
 	}
 }

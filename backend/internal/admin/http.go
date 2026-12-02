@@ -20,6 +20,10 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/user/{userId}/ai-usage/reset", s.api(true, s.resetAIUsageHTTP))
 	mux.HandleFunc("POST /admin/user/{userId}/update", s.api(true, s.updateUserHTTP))
 	mux.HandleFunc("POST /admin/user/{userId}/clear-sessions", s.api(true, s.clearSessionsHTTP))
+	if s.config.Gallery != nil {
+		mux.HandleFunc("GET /admin/templates/list", s.api(false, s.templatesHTTP))
+		mux.HandleFunc("DELETE /admin/templates/{templateId}", s.api(true, s.deleteTemplateHTTP))
+	}
 }
 
 func (s *Service) usersHTTP(_ http.ResponseWriter, r *http.Request, _ auth.User) (any, error) {

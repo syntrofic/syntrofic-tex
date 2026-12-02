@@ -26,6 +26,9 @@ var richElements = map[string]bool{
 	"em": true, "strong": true, "del": true, "code": true, "pre": true, "hr": true,
 }
 
+// PlainText converts a template's markdown by the gallery's presentation rules.
+func PlainText(source string) string { return markdown(source, plainText) }
+
 // Goldmark omits raw HTML and unsafe URLs; this final allowlist matches the
 // markup displayed in the gallery and on template detail pages.
 func markdown(source string, style presentation) string {

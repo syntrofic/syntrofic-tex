@@ -163,17 +163,46 @@ func (s *Service) delete(ctx context.Context, userID, templateID, version string
 	if !s.CanManage(userID) {
 		return projects.ErrForbidden
 	}
-	if !objectID.MatchString(templateID) || !validVersion(version) {
+	if !validVersion(version) {
 		return projects.ErrNotFound
 	}
-	var preview, thumbnail string
-	err := s.db.QueryRowContext(ctx, `
-		DELETE FROM syntrofic_tex.templates WHERE id=$1 AND version::text=$2
-		RETURNING preview_object_id,thumbnail_object_id`, templateID, version).Scan(&preview, &thumbnail)
+	return s.removeTemplate(ctx, templateID, version, nil)
+}
+
+// DeleteAsAdmin removes the current template for a previously authorized site
+// administrator. It writes the administrative audit in the same transaction.
+func (s *Service) DeleteAsAdmin(ctx context.Context, templateID string, audit func(*sql.Tx, string) error) error {
+	if audit == nil {
+		return projects.ErrForbidden
+	}
+	return s.removeTemplate(ctx, templateID, "", audit)
+}
+
+func (s *Service) removeTemplate(ctx context.Context, templateID, version string, audit func(*sql.Tx, string) error) error {
+	if !objectID.MatchString(templateID) {
+		return projects.ErrNotFound
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var name, preview, thumbnail string
+	err = tx.QueryRowContext(ctx, `
+		DELETE FROM syntrofic_tex.templates WHERE id=$1 AND ($2='' OR version::text=$2)
+		RETURNING name,preview_object_id,thumbnail_object_id`, templateID, version).Scan(&name, &preview, &thumbnail)
 	if errors.Is(err, sql.ErrNoRows) {
 		return projects.ErrNotFound
 	}
 	if err != nil {
+		return err
+	}
+	if audit != nil {
+		if err := audit(tx, name); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	s.projects.DiscardTemplatePreviews(preview, thumbnail)
