@@ -21,11 +21,16 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/realtime"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/references"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/webpages"
 )
 
 func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
+	return newProductWithReferencesClient(ctx, db, nil)
+}
+
+func newProductWithReferencesClient(ctx context.Context, db *sql.DB, referenceClient *http.Client) (http.Handler, error) {
 	authConfig := auth.Config{
 		Issuer:       os.Getenv("SYNTROFIC_TEX_OIDC_ISSUER"),
 		ClientID:     os.Getenv("SYNTROFIC_TEX_OIDC_CLIENT_ID"),
@@ -90,9 +95,25 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 		}
 		bridge.Register(router)
 	}
+	referenceService, err := references.New(db, projectService, references.Config{
+		PublicURL:     os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"),
+		EncryptionKey: os.Getenv("SYNTROFIC_TEX_REFERENCES_KEY"),
+		Zotero: references.OAuthClient{
+			ID: os.Getenv("SYNTROFIC_TEX_ZOTERO_CLIENT_ID"), Secret: os.Getenv("SYNTROFIC_TEX_ZOTERO_CLIENT_SECRET"),
+		},
+		Mendeley: references.OAuthClient{
+			ID: os.Getenv("SYNTROFIC_TEX_MENDELEY_CLIENT_ID"), Secret: os.Getenv("SYNTROFIC_TEX_MENDELEY_CLIENT_SECRET"),
+		},
+		HTTPClient: referenceClient,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("configure reference integrations: %w", err)
+	}
+	referenceService.Register(router)
 	registerMessages(router, db, userID, map[string]bool{
-		"ai": false, "githubSync": false, "gitlabSync": false, "giteaSync": false,
-		"dropbox": false, "zotero": false, "mendeley": false, "gitBridge": gitBridgeEnabled,
+		"ai": false, "githubSync": false, "gitlabSync": false, "giteaSync": false, "dropbox": false,
+		"zotero": referenceService.Enabled(references.Zotero), "mendeley": referenceService.Enabled(references.Mendeley),
+		"gitBridge": gitBridgeEnabled,
 	})
 	collaboration.Register(router, documents, projectService, userID)
 	review := annotations.New(db, liveEditor.PublishReviewEvent)
@@ -139,6 +160,7 @@ func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 		pages.SetPandocConversions(pandocConversionsEnabled())
 		pages.SetPythonEnabled(pythonRunsEnabled())
 		pages.SetGitBridgeEnabled(gitBridgeEnabled)
+		pages.SetReferenceAccounts(referenceService.Linked)
 		if err := pages.RegisterPreferences(router, userPreferences.Load); err != nil {
 			return nil, fmt.Errorf("configure upstream preferences: %w", err)
 		}

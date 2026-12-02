@@ -29,10 +29,11 @@ Syntrofic TeX 基于 [Ayakaleaf Pro `pro-v6.3.4`](https://github.com/ayaka-notes
 | 文档导入与导出 | Pandoc 官方 3.9 镜像、River、gVisor | 调度 Word 与 Markdown 导入，以及 Word、Markdown、HTML 导出。读取指定项目快照，在沙箱内转换，限时提供有权限的下载。 [Pandoc 官方镜像](https://github.com/pandoc/dockerfiles) |
 | 模板库 | Poppler、Goldmark、内部图片服务 | 从同一成功构建发布源文件与 PDF，用沙箱生成两种尺寸的预览图，支持从公开版本复制到私人项目。 |
 | Python Runner | Jupyter SciPy 镜像、River、gVisor | 保存运行输入、流式传回输出和错误，处理取消并将生成文件交回编辑器。 |
+| 外部文献库 | Zotero Web API、Mendeley Catalog API、Go OAuth1/OAuth2 | 连接账号、列出个人或群组文献库，将导出的 BibTeX 写入文件树并按导入者权限刷新。 |
 | Git 集成 | go-git | 实现仓库操作、项目映射和权限。用 Git smart HTTP 提供克隆、拉取及推送，同一事务提交项目树和分支头。 [go-git](https://github.com/go-git/go-git) |
 | 运维观测 | Go 标准库 `log/slog`、Prometheus Go 客户端 | 提供结构化日志、健康检查和指标，观察协作连接错误、队列积压、编译时长及失败率。 [log/slog](https://pkg.go.dev/log/slog) · [Prometheus Go 客户端](https://github.com/prometheus/client_golang) |
 
-文献管理与 AI 在第四阶段按上游功能、数据格式和实例配置逐项对照。SDK 与服务提供商根据保留的功能确定。
+AI 和远端存储集成在第四阶段按上游协议、数据格式和实例配置逐项对照。
 
 ## 协作保存与编译版本
 
@@ -58,7 +59,8 @@ Syntrofic TeX 基于 [Ayakaleaf Pro `pro-v6.3.4`](https://github.com/ayaka-notes
 - Python Runner 的 Go API 和 River worker 已通过本地 PostgreSQL 与 gVisor 验证。固定 Jupyter SciPy 镜像通过科学计算依赖、实时输出和停止运行测试。Chrome 已在原版面板验证即时编辑、运行、实时输出、停止和嵌套文件回写。镜像预装科学计算依赖，Pyodide 的浏览器专用 JavaScript API 和运行时联网安装仍待处理。
 - 已用固定版本的 Ayakaleaf MongoDB 快照验证迁移预检、正式写入与重复执行。导入器保留项目和文件 ID、成员、附件、快照、作者、标签、聊天及批注和修订。原 MongoDB 历史及同批导出的文件存储为当前输入格式。
 - Git Bridge 已通过标准 Git 客户端、生效的个人令牌及 PostgreSQL 集成测试，验证克隆、推送、拉取在线编辑和即时撤销令牌。并发在线编辑时拒绝覆盖，并保留浏览器已有的文档 ID。
-- 仍待完成远端仓库同步、外部文献服务、AI、旧 PostgreSQL 历史及外部关联数据的迁移和完整体验对照。
+- Zotero 和 Mendeley 已接上 Go 主服务。授权换发、个人与群组库、项目权限和 BibTeX 刷新通过本地模拟服务验收，原版面板和历史恢复继续回归。
+- 仍待完成远端仓库与 Dropbox 同步、AI、旧 PostgreSQL 历史及外部关联数据的迁移和完整体验对照。
 
 ## 实施与验收
 

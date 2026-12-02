@@ -63,6 +63,17 @@ go run ./cmd/syntrofic-tex-import -source local-ayakaleaf -data /path/to/source/
 
 图片保持在内部图片服务。需要本地验收包含图片的导入时，向服务与 worker 同时注入 `SYNTROFIC_TEX_IMAGE_SERVICE_URL`、`SYNTROFIC_TEX_IMAGE_SERVICE_NAME` 和 `SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD`，使用本地图片 API。编译快照只保存图片的不可变引用及校验信息。
 
+## 外部文献库
+
+Zotero 和 Mendeley 各自设置客户端 ID 和密钥，主服务会在账户设置中显示对应的原版连接入口。两者共用 `SYNTROFIC_TEX_PUBLIC_URL` 和 `SYNTROFIC_TEX_REFERENCES_KEY`。后者是运行时注入的 32 字节 Base64URL 无填充加密密钥，用于保护数据库中的授权令牌。
+
+| 服务 | 凭据变量 | 回调路径 |
+| --- | --- | --- |
+| Zotero | `SYNTROFIC_TEX_ZOTERO_CLIENT_ID`、`SYNTROFIC_TEX_ZOTERO_CLIENT_SECRET` | `/user/zotero/oauth/callback` |
+| Mendeley | `SYNTROFIC_TEX_MENDELEY_CLIENT_ID`、`SYNTROFIC_TEX_MENDELEY_CLIENT_SECRET` | `/user/mendeley/oauth/callback` |
+
+编辑器可导入个人库或群组库到项目中的 BibTeX 文件。库连接归属于账号，链接文件的导入者才可手动刷新。测试通过本地 HTTP 模拟服务执行授权、分页和刷新。
+
 ## Git Bridge
 
 设置 `SYNTROFIC_TEX_ENABLE_GIT_BRIDGE=true` 启用原版账户设置里的 Git 令牌和编辑器里的克隆入口。给 `SYNTROFIC_TEX_GIT_BRIDGE_DIR` 配置 Go 主服务可读写的持久目录。备份时同时保存此目录与 PostgreSQL，后者记录 Git 对象对应的分支头及项目版本。
