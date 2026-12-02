@@ -46,6 +46,18 @@ type historyFile struct {
 type historyMetadata struct {
 	Main         bool `json:"main"`
 	Bibliography bool `json:"mainBibliography"`
+	source       json.RawMessage
+}
+
+func (m *historyMetadata) UnmarshalJSON(input []byte) error {
+	var flags struct {
+		Main         bool `json:"main"`
+		Bibliography bool `json:"mainBibliography"`
+	}
+	_ = json.Unmarshal(input, &flags)
+	m.Main, m.Bibliography = flags.Main, flags.Bibliography
+	m.source = bytes.Clone(input)
+	return nil
 }
 
 type historyEdit struct {
@@ -196,8 +208,17 @@ func (r *replay) addChunk(meta historyChunkMetadata) error {
 		}
 		snapshot[name] = item
 	}
-	if len(r.versions) > 0 && !sameFiles(r.state, snapshot) {
+	if len(r.versions) > 0 && !sameFiles(r.state, snapshot, false) {
 		return errors.New("history chunk snapshot does not match the previous chunk")
+	}
+	if len(r.versions) > 0 {
+		last := &r.versions[len(r.versions)-1]
+		for idx := range last.Tree {
+			e := &last.Tree[idx]
+			if item, ok := snapshot[e.Path]; ok && e.Kind == "file" {
+				e.Linked = item.Linked
+			}
+		}
 	}
 	r.state = snapshot
 	if err := r.bindDocs(chunk.Snapshot.Docs); err != nil {
@@ -257,13 +278,13 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-func sameFiles(a, b map[string]replayFile) bool {
+func sameFiles(a, b map[string]replayFile, metadata bool) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for name, one := range a {
 		two, ok := b[name]
-		if !ok || one.Body != two.Body || one.Hash != two.Hash || one.Kind != two.Kind {
+		if !ok || one.Body != two.Body || one.Hash != two.Hash || one.Kind != two.Kind || metadata && !sameLink(one.Linked, two.Linked) {
 			return false
 		}
 	}
@@ -306,6 +327,7 @@ func (r *replay) makeFile(name string, file historyFile, number int64) (replayFi
 	binary := file.ByteLength != nil || file.Content == nil && file.StringLength == nil && file.RangesHash == "" && binaryBlob(meta, hasMetadata, r.kinds[name], data)
 	if binary {
 		e.Kind, e.Hash, e.Data, e.DataDigest = "file", projects.GitBlobHash(data), data, digest(data)
+		e.Linked = r.importer.readHistoryLink(r.plan, e.ID, file.Metadata.source)
 	} else {
 		if !utf8.Valid(data) || bytes.ContainsRune(data, 0) {
 			return replayFile{}, errors.New("invalid text in upstream history")
@@ -362,6 +384,7 @@ func (r *replay) bindDocs(docs map[string]docPosition) error {
 		}
 		r.bound[item.ID] = id
 		item.Kind = "doc"
+		item.Linked = nil
 		if item.Hash != "" {
 			if !utf8.Valid(item.Data) || bytes.ContainsRune(item.Data, 0) {
 				return errors.New("invalid document contents in upstream history")
@@ -408,6 +431,9 @@ func (r *replay) apply(op historyOperation, number int64) error {
 		return nil
 	case op.Metadata != nil:
 		item.Flags = *op.Metadata
+		if item.Kind == "file" {
+			item.Linked = r.importer.readHistoryLink(r.plan, item.ID, op.Metadata.source)
+		}
 	default:
 		if err := item.edit(op.historyEdit, number); err != nil {
 			return err
@@ -522,7 +548,7 @@ func (r *replay) finish() {
 			lastFiles[e.Path] = replayFile{entry: e}
 		}
 	}
-	if last.Number > 0 && sameFiles(lastFiles, current) {
+	if last.Number > 0 && sameFiles(lastFiles, current, true) {
 		// The Mongo tree also tracks empty folders, main docs and current editor
 		// versions, which do not all have independent history-v1 operations.
 		last.Tree, last.Root, last.Bibliography = p.Tree, p.Root, p.Bibliography

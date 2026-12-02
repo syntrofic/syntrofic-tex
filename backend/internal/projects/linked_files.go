@@ -31,6 +31,20 @@ type LinkedReference struct {
 	ImportedAt    time.Time `json:"importedAt"`
 }
 
+func (ref LinkedReference) MarshalJSON() ([]byte, error) {
+	// Some legacy records predate import timestamps. Null lets the original
+	// file view fall back to its creation date and keeps the storage key.
+	type fields LinkedReference
+	var at *time.Time
+	if !ref.ImportedAt.IsZero() {
+		at = &ref.ImportedAt
+	}
+	return json.Marshal(struct {
+		fields
+		ImportedAt *time.Time `json:"importedAt"`
+	}{fields(ref), at})
+}
+
 func (ref LinkedReference) AccountLinked() bool {
 	return ref.Provider == "mendeley" || ref.Provider == "zotero"
 }

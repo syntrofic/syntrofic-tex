@@ -48,6 +48,7 @@ type entity struct {
 	Hash     string        `bson:"hash"`
 	Created  time.Time     `bson:"created"`
 	Revision int64         `bson:"rev"`
+	Linked   bson.RawValue `bson:"linkedFileData"`
 }
 
 type folder struct {

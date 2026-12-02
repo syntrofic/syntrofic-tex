@@ -59,20 +59,22 @@ func New(source *mongo.Database, files *os.Root, db *sql.DB, projectService *pro
 }
 
 type Result struct {
-	Project         string   `json:"project"`
-	Status          string   `json:"status"`
-	Members         int      `json:"members"`
-	Documents       int      `json:"documents"`
-	Attachments     int      `json:"attachments"`
-	History         int      `json:"history_revisions"`
-	Labels          int      `json:"labels"`
-	Tags            int      `json:"tags"`
-	Messages        int      `json:"messages"`
-	ShareLinks      int      `json:"share_links,omitempty"`
-	SharedAccounts  int      `json:"link_members,omitempty"`
-	SharingWarnings []string `json:"sharing_warnings,omitempty"`
-	UnmappedAuthors []string `json:"unmapped_authors,omitempty"`
-	Error           string   `json:"error,omitempty"`
+	Project         string          `json:"project"`
+	Status          string          `json:"status"`
+	Members         int             `json:"members"`
+	Documents       int             `json:"documents"`
+	Attachments     int             `json:"attachments"`
+	History         int             `json:"history_revisions"`
+	Labels          int             `json:"labels"`
+	Tags            int             `json:"tags"`
+	Messages        int             `json:"messages"`
+	ShareLinks      int             `json:"share_links,omitempty"`
+	SharedAccounts  int             `json:"link_members,omitempty"`
+	SharingWarnings []string        `json:"sharing_warnings,omitempty"`
+	LinkedFiles     int             `json:"linked_files,omitempty"`
+	LinkedWarnings  []linkedWarning `json:"linked_file_warnings,omitempty"`
+	UnmappedAuthors []string        `json:"unmapped_authors,omitempty"`
+	Error           string          `json:"error,omitempty"`
 }
 
 type importPlan struct {
@@ -92,6 +94,7 @@ type importPlan struct {
 	AuthorMapping                     map[string]string
 	UnknownAuthors                    []string       `json:"-"`
 	Sharing                           projectSharing `json:"-"`
+	linkedWarnings                    map[linkedWarning]bool
 }
 
 type entry struct {
@@ -103,6 +106,7 @@ type entry struct {
 	Data                         []byte `json:"-"`
 	DataDigest                   string
 	Ranges                       documentRanges
+	Linked                       *projects.LinkedReference `json:"Linked,omitempty"`
 }
 
 type member struct {
@@ -114,6 +118,9 @@ func (p *importPlan) status() Result {
 	result := Result{Project: p.ID, Members: len(p.Members), History: len(p.History), Labels: len(p.Labels), Tags: len(p.Tags), Messages: len(p.Messages), UnmappedAuthors: uniqueIDs(p.UnknownAuthors),
 		ShareLinks: p.Sharing.linkCount(), SharedAccounts: len(p.Sharing.members), SharingWarnings: p.Sharing.warnings}
 	for _, item := range p.Tree {
+		if item.Linked != nil {
+			result.LinkedFiles++
+		}
 		switch item.Kind {
 		case "doc":
 			result.Documents++
@@ -121,6 +128,15 @@ func (p *importPlan) status() Result {
 			result.Attachments++
 		}
 	}
+	for warning := range p.linkedWarnings {
+		result.LinkedWarnings = append(result.LinkedWarnings, warning)
+	}
+	slices.SortFunc(result.LinkedWarnings, func(a, b linkedWarning) int {
+		if order := strings.Compare(a.FileID, b.FileID); order != 0 {
+			return order
+		}
+		return strings.Compare(a.Reason, b.Reason)
+	})
 	return result
 }
 
@@ -291,7 +307,13 @@ func (i *Importer) flatten(p *importPlan, historyID string, current folder, pare
 		if created.IsZero() {
 			created = e.ID.Timestamp()
 		}
-		p.Tree = append(p.Tree, entry{ID: sourceKey(e.ID), Parent: folderID, Kind: "file", Path: path.Join(prefix, e.Name), Name: e.Name, Created: created, Version: e.Revision, Hash: e.Hash, Data: data, DataDigest: digest(data)})
+		fileID := sourceKey(e.ID)
+		linked := mongoLinked(e.Linked)
+		if linked == nil && e.Linked.Type != 0 && e.Linked.Type != bson.TypeNull {
+			p.noteLinkedWarning(fileID, "invalid linked file metadata omitted")
+		}
+		p.Tree = append(p.Tree, entry{ID: fileID, Parent: folderID, Kind: "file", Path: path.Join(prefix, e.Name), Name: e.Name, Created: created,
+			Version: e.Revision, Hash: e.Hash, Data: data, DataDigest: digest(data), Linked: i.readLinkedReference(p, fileID, linked)})
 	}
 	for _, f := range current.Children {
 		if err := i.flatten(p, historyID, f, folderID, path.Join(prefix, f.Entity.Name), docs); err != nil {

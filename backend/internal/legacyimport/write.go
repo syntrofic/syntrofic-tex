@@ -242,6 +242,21 @@ func (w *projectWriter) write(ctx context.Context, source string, fingerprint []
 	if err := w.writeHistory(ctx); err != nil {
 		return err
 	}
+	// The editor history trigger defaults omitted metadata from the live tree.
+	// Populate the live links only after historical rows carry their own facts.
+	for _, e := range p.Tree {
+		if e.Linked == nil {
+			continue
+		}
+		metadata, err := encodeLinked(e)
+		if err != nil {
+			return err
+		}
+		if _, err := w.tx.ExecContext(ctx, `UPDATE syntrofic_tex.project_entries SET linked_reference=$3::jsonb
+			WHERE (project_id,id)=($1,$2)`, p.ID, e.ID, metadata); err != nil {
+			return err
+		}
+	}
 	_, err := w.tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.legacy_project_imports(source,project_id,fingerprint) VALUES ($1,$2,$3)`, source, p.ID, fingerprint)
 	return err
 }
@@ -295,9 +310,14 @@ func (w *projectWriter) writeHistory(ctx context.Context) error {
 			}
 			body, asset := entryValues(e)
 			a := w.assets[assetKey(e)]
+			metadata, err := encodeLinked(e)
+			if err != nil {
+				return err
+			}
 			if _, err := w.tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.history_entries
-			(project_id,entry_id,since_version,parent_id,kind,name,body,asset,doc_version,created_at,git_hash,content_type,content,image_object_id)
-			VALUES ($1,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9,$10,NULLIF($11,''),NULLIF($12,''),$13,NULLIF($14,''))`, p.ID, e.ID, v.Number, e.Parent, e.Kind, e.Name, body, asset, e.Version, e.Created, e.Hash, a.ContentType, a.Content, a.ImageObject); err != nil {
+			(project_id,entry_id,since_version,parent_id,kind,name,body,asset,doc_version,created_at,git_hash,content_type,content,image_object_id,linked_reference)
+			VALUES ($1,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9,$10,NULLIF($11,''),NULLIF($12,''),$13,NULLIF($14,''),$15::jsonb)`,
+				p.ID, e.ID, v.Number, e.Parent, e.Kind, e.Name, body, asset, e.Version, e.Created, e.Hash, a.ContentType, a.Content, a.ImageObject, metadata); err != nil {
 				return err
 			}
 		}
@@ -318,7 +338,14 @@ func (w *projectWriter) writeHistory(ctx context.Context) error {
 }
 
 func sameEntry(a, b entry) bool {
-	return a.Parent == b.Parent && a.Kind == b.Kind && a.Name == b.Name && a.Body == b.Body && a.DataDigest == b.DataDigest && a.Version == b.Version
+	return a.Parent == b.Parent && a.Kind == b.Kind && a.Name == b.Name && a.Body == b.Body && a.DataDigest == b.DataDigest && a.Version == b.Version && sameLink(a.Linked, b.Linked)
+}
+
+func encodeLinked(e entry) ([]byte, error) {
+	if e.Linked == nil {
+		return nil, nil
+	}
+	return json.Marshal(e.Linked)
 }
 
 func nullableJSON(value json.RawMessage) any {
