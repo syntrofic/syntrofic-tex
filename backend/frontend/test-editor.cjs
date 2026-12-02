@@ -64,23 +64,26 @@ async function editMarker(page, marker) {
   await page.keyboard.insertText(marker)
 }
 
-async function verifyEditorSave(page, path, markers) {
-  await page.waitForFunction(async ({ download, markers }) => {
+async function verifyEditorSave(page, path, markers, removed = []) {
+  await page.waitForFunction(async ({ download, markers, removed }) => {
     const response = await fetch(download, { cache: 'no-store' })
     if (!response.ok) return false
     const content = await response.text()
-    return markers.every(marker => content.split(marker).length === 2)
+    return markers.every(marker => content.split(marker).length === 2) &&
+      removed.every(marker => !content.includes(marker))
   }, {
     download: path + '/doc/' + encodeURIComponent(project.rootDoc_id) + '/download',
     markers,
+    removed,
   }, { polling: 250, timeout: 10000 })
 }
 
-async function waitForMarkers(page, markers) {
-  await page.waitForFunction(markers => {
+async function waitForMarkers(page, markers, removed = []) {
+  await page.waitForFunction(({ markers, removed }) => {
     const content = document.querySelector('.cm-content')?.textContent || ''
-    return markers.every(marker => content.split(marker).length === 2)
-  }, markers, { timeout: 15000 })
+    return markers.every(marker => content.split(marker).length === 2) &&
+      removed.every(marker => !content.includes(marker))
+  }, { markers, removed }, { timeout: 15000 })
 }
 
 async function main() {
@@ -175,6 +178,13 @@ async function main() {
           await verifyEditorSave(peer, path, [first, second])
           await Promise.all([waitForMarkers(page, [first, second]), waitForMarkers(peer, [first, second])])
 
+          await page.keyboard.press('ControlOrMeta+z')
+          await verifyEditorSave(peer, path, [second], [first])
+          await waitForMarkers(peer, [second], [first])
+          await page.keyboard.press('ControlOrMeta+Shift+z')
+          await verifyEditorSave(peer, path, [first, second])
+          await waitForMarkers(peer, [first, second])
+
           const offline = '% 重连保留本地编辑'
           const remote = '% 断线期间保存远端编辑'
           const held = new Promise(resolve => { heldEdits = resolve })
@@ -197,6 +207,14 @@ async function main() {
           await verifyEditorSave(peer, path, [first, second, offline, remote])
           await Promise.all([waitForMarkers(page, [offline, remote]), waitForMarkers(peer, [offline, remote])])
           assert.ok(connections.length >= 2, 'the edit should survive a fresh socket')
+
+          const recovered = '% 刷新保留本地编辑'
+          heldEdits = () => {}
+          await editMarker(page, recovered)
+          await page.reload()
+          heldEdits = undefined
+          await verifyEditorSave(peer, path, [first, second, offline, remote, recovered])
+          await Promise.all([waitForMarkers(page, [recovered]), waitForMarkers(peer, [recovered])])
         } else {
           await editMarker(page, project.saveMarker)
           await verifyEditorSave(page, path, [project.saveMarker])
