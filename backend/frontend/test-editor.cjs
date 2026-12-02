@@ -120,18 +120,28 @@ async function main() {
     let peer
     const connections = []
     let heldEdits
-    page.on('pageerror', error => pageErrors.push(error.stack))
-    page.on('console', message => {
-      if (message.type() === 'error') consoleErrors.push(message.text())
-      if (process.env.SYNTROFIC_TEX_BROWSER_DEBUG && message.text().includes('error')) {
-        consoleErrors.push(message.text())
+    const monitor = editor => {
+      editor.on('pageerror', error => pageErrors.push(error.stack))
+      editor.on('console', message => {
+        if (message.type() === 'error' ||
+          (process.env.SYNTROFIC_TEX_BROWSER_DEBUG && message.text().includes('error'))) {
+          consoleErrors.push(message.text())
+        }
+      })
+      editor.on('response', response => {
+        if (response.url().startsWith(baseURL) && response.status() >= 400) {
+          unexpected.push(response.status() + ' ' + response.url())
+        }
+      })
+      if (process.env.SYNTROFIC_TEX_BROWSER_DEBUG) {
+        editor.on('request', request => {
+          if (new URL(request.url()).pathname === '/error/client') {
+            consoleErrors.push(request.postData())
+          }
+        })
       }
-    })
-    page.on('response', response => {
-      if (response.url().startsWith(baseURL) && response.status() >= 400) {
-        unexpected.push(response.status() + ' ' + response.url())
-      }
-    })
+    }
+    monitor(page)
     if (!session) {
       await mockEditorSession(page, path, events)
     } else {
@@ -157,13 +167,7 @@ async function main() {
       await page.locator('.cm-content').getByText(expectedLine, { exact: true }).waitFor({ timeout: 15000 })
       if (session && project.saveMarker) {
         peer = await context.newPage()
-        peer.on('pageerror', error => pageErrors.push(error.stack))
-        peer.on('console', message => {
-          if (message.type() === 'error') consoleErrors.push(message.text())
-          if (process.env.SYNTROFIC_TEX_BROWSER_DEBUG && message.text().includes('error')) {
-            consoleErrors.push(message.text())
-          }
-        })
+        monitor(peer)
         await peer.goto(editorURL)
         await peer.locator('.cm-content').getByText(expectedLine, { exact: true }).waitFor({ timeout: 15000 })
         const usingWasm = await page.evaluate(() => typeof window.newSyntroficTextDocument === 'function')
@@ -230,7 +234,7 @@ async function main() {
       throw new Error(error.message + '\nPage Errors: ' + pageErrors + '\nConsole Errors: ' + consoleErrors + '\nEvents: ' + events + '\nResponses: ' + unexpected + '\nEditor: ' + editorText.slice(0, 1600) + '\nPeer: ' + peerText.slice(0, 1600))
     }
     if (!session) assert.ok(events.includes('joinDoc'))
-    assert.deepEqual(pageErrors, [])
+    assert.deepEqual(pageErrors, [], [...pageErrors, ...consoleErrors, ...unexpected].join('\n'))
   } finally {
     await browser.close()
   }
