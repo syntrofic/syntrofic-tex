@@ -24,6 +24,13 @@ const filename = 'libraries/object-persistor/package.json'
 const manifest = JSON.parse(fs.readFileSync(filename, 'utf8'))
 delete manifest.dependencies['fast-crc32c']
 fs.writeFileSync(filename, JSON.stringify(manifest, null, 2) + '\n')
+
+// Use the fork and version pinned by the upstream real-time service.
+const realtime = JSON.parse(fs.readFileSync('services/real-time/package.json', 'utf8'))
+const webFile = 'services/web/package.json'
+const web = JSON.parse(fs.readFileSync(webFile, 'utf8'))
+web.devDependencies['socket.io-client'] = realtime.dependencies['socket.io-client']
+fs.writeFileSync(webFile, JSON.stringify(web, null, 2) + '\n')
 NODE
 YARN_ENABLE_IMMUTABLE_INSTALLS=false "${yarn[@]}" workspaces focus @overleaf/web overleaf
 

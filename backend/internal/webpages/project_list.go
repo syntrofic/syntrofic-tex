@@ -25,6 +25,7 @@ type User struct {
 
 type Service struct {
 	projectList *template.Template
+	artifacts   fs.FS
 	public      fs.FS
 	user        func(*http.Request) (User, bool)
 	csrf        func(*http.Request) string
@@ -43,70 +44,95 @@ func New(artifactDir string, user func(*http.Request) (User, bool), csrf func(*h
 	if _, err := fs.Stat(public, "manifest.json"); err != nil {
 		return nil, fmt.Errorf("load frontend asset manifest: %w", err)
 	}
-	projectList, err := template.New("project-list").Funcs(template.FuncMap{
+	artifacts := os.DirFS(artifactDir)
+	projectList, err := loadTemplate(artifacts, "project-list.gohtml", pageData{})
+	if err != nil {
+		return nil, err
+	}
+	return &Service{projectList: projectList, artifacts: artifacts, public: public, user: user, csrf: csrf}, nil
+}
+
+func loadTemplate(artifacts fs.FS, name string, data any) (*template.Template, error) {
+	page, err := template.New(name).Funcs(template.FuncMap{
 		"json": func(value any) (string, error) {
 			data, err := json.Marshal(value)
 			return string(data), err
 		},
-	}).ParseFS(os.DirFS(artifactDir), "project-list.gohtml")
+	}).ParseFS(artifacts, name)
 	if err != nil {
-		return nil, fmt.Errorf("load project list template: %w", err)
+		return nil, fmt.Errorf("load %s: %w", name, err)
 	}
-	projectList = projectList.Lookup("project-list.gohtml")
 	// html/template checks markup contexts the first time it renders.
-	if err := projectList.Execute(&bytes.Buffer{}, projectListData{}); err != nil {
-		return nil, fmt.Errorf("validate project list template: %w", err)
+	if err := page.Execute(&bytes.Buffer{}, data); err != nil {
+		return nil, fmt.Errorf("validate %s: %w", name, err)
 	}
-	return &Service{projectList: projectList, public: public, user: user, csrf: csrf}, nil
+	return page, nil
 }
 
 func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /project", s.showProjectList)
-	assets := http.FileServerFS(s.public)
+	assets := s.assetHandler()
 	for _, path := range []string{
 		"/js/", "/stylesheets/", "/img/", "/images/", "/fonts/", "/static/",
 		"/favicon.ico", "/favicon.svg", "/favicon-16x16.png", "/favicon-32x32.png",
+		"/favicon-compiling.svg", "/favicon-compiled.svg", "/favicon-error.svg",
 		"/mask-favicon.svg", "/apple-touch-icon.png", "/web.sitemanifest.json",
 		"/sl-touch-icon-192x192.png",
 	} {
-		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
-			name := strings.TrimPrefix(r.URL.Path, "/")
-			info, err := fs.Stat(s.public, name)
-			if err != nil || !info.Mode().IsRegular() {
-				http.NotFound(w, r)
-				return
-			}
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			assets.ServeHTTP(w, r)
-		})
+		mux.Handle("GET "+path, assets)
 	}
 }
 
-type projectListData struct {
+func (s *Service) assetHandler() http.Handler {
+	assets := http.FileServerFS(s.public)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		info, err := fs.Stat(s.public, name)
+		if err != nil || !info.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		assets.ServeHTTP(w, r)
+	})
+}
+
+type pageData struct {
 	User        User
 	CSRFToken   string
 	ScriptNonce string
 }
 
 func (s *Service) showProjectList(w http.ResponseWriter, r *http.Request) {
+	page, ok := s.sessionPage(w, r)
+	if !ok {
+		return
+	}
+	renderPage(w, s.projectList, page, page, false)
+}
+
+func (s *Service) sessionPage(w http.ResponseWriter, r *http.Request) (pageData, bool) {
 	user, ok := s.user(r)
 	if !ok || user.ID == "" {
 		query := url.Values{"redir": {r.URL.RequestURI()}}
 		http.Redirect(w, r, "/login?"+query.Encode(), http.StatusSeeOther)
-		return
+		return pageData{}, false
 	}
 	csrf := s.csrf(r)
 	if csrf == "" {
 		http.Error(w, "Session is unavailable", http.StatusInternalServerError)
-		return
+		return pageData{}, false
 	}
 
 	var nonceBytes [24]byte
 	rand.Read(nonceBytes[:])
 	nonce := base64.StdEncoding.EncodeToString(nonceBytes[:])
-	page := projectListData{User: user, CSRFToken: csrf, ScriptNonce: nonce}
+	return pageData{User: user, CSRFToken: csrf, ScriptNonce: nonce}, true
+}
+
+func renderPage(w http.ResponseWriter, tmpl *template.Template, page pageData, data any, editor bool) {
 	var body bytes.Buffer
-	if err := s.projectList.Execute(&body, page); err != nil {
+	if err := tmpl.Execute(&body, data); err != nil {
 		http.Error(w, "Project page is unavailable", http.StatusInternalServerError)
 		return
 	}
@@ -114,9 +140,16 @@ func (s *Service) showProjectList(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", fmt.Sprintf(
+	policy := fmt.Sprintf(
 		"default-src 'self'; script-src 'self' 'nonce-%s'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
-		nonce,
-	))
+		page.ScriptNonce,
+	)
+	if editor {
+		policy = fmt.Sprintf(
+			"default-src 'self'; script-src 'self' 'nonce-%s' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+			page.ScriptNonce,
+		)
+	}
+	w.Header().Set("Content-Security-Policy", policy)
 	_, _ = body.WriteTo(w)
 }

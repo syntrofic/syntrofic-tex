@@ -17,6 +17,22 @@ const userId = 'SYNTROFIC_PROJECT_USER_ID_PLACEHOLDER'
 const email = 'SYNTROFIC_PROJECT_EMAIL_PLACEHOLDER'
 const sessionEmail = 'SYNTROFIC_PROJECT_SESSION_EMAIL_PLACEHOLDER'
 const nonce = 'SYNTROFIC_PROJECT_NONCE_PLACEHOLDER'
+const projectId = 'SYNTROFIC_EDITOR_ID_PLACEHOLDER'
+const projectName = 'SYNTROFIC_EDITOR_NAME_PLACEHOLDER'
+const compileSettings = 'SYNTROFIC_EDITOR_COMPILE_SETTINGS_PLACEHOLDER'
+
+function editorThemes(controller, name) {
+  const begin = 'const ' + name + ' = ['
+  const start = controller.indexOf(begin)
+  const end = controller.indexOf('\n]', start)
+  if (start < 0 || end < 0) throw new Error('Missing upstream editor themes: ' + name)
+  return controller.slice(start + begin.length, end).trim().split('\n').map(line => {
+    const pattern = /^\s*\{ name: '([a-z_]+)', dark: (true|false) \},$/
+    const match = line.match(pattern)
+    if (!match) throw new Error('Unsupported upstream theme entry: ' + line)
+    return { name: match[1], dark: match[2] === 'true' }
+  })
+}
 
 async function main() {
   const publicDirectory = path.join(webDirectory, 'public')
@@ -117,6 +133,10 @@ async function main() {
       maxEntitiesPerProject: settings.maxEntitiesPerProject,
       maxUploadSize: settings.maxUploadSize,
       projectUploadTimeout: settings.projectUploadTimeout,
+      textExtensions: settings.textExtensions,
+      editableFilenames: settings.editableFilenames,
+      validRootDocExtensions: settings.validRootDocExtensions,
+      fileIgnorePattern: settings.fileIgnorePattern,
       templateLinks: settings.templateLinks,
       wikiEnabled: Boolean(settings.proxyLearn),
       templatesEnabled: Boolean(settings.templates?.user_id),
@@ -124,26 +144,99 @@ async function main() {
     },
   }
 
-  let page = pug.renderFile(path.join(webDirectory, 'app/views/project/list-react.pug'), locals)
-  function bind(marker, expression) {
-    if (!page.includes(marker)) {
-      throw new Error('Upstream project list no longer renders expected data: ' + marker)
+  function render(source, pageLocals, replacements) {
+    runtimeEmitted = false
+    let page = pug.renderFile(path.join(webDirectory, source), { ...locals, ...pageLocals })
+    // Preserve the glob's consecutive braces without opening a Go template action.
+    const glob = pugRuntime.escape(JSON.stringify(settings.fileIgnorePattern))
+    page = page.replaceAll(glob, glob.replaceAll('{{', '\\u007b\\u007b'))
+    for (const [marker, expression] of Object.entries({
+      [csrf]: '{{ .CSRFToken }}',
+      [user]: '{{ json .User }}',
+      [email]: '{{ .User.Email }}',
+      [userId]: '{{ .User.ID }}',
+      [pugRuntime.escape(JSON.stringify(sessionEmail))]: '{{ json .User.Email }}',
+      [nonce]: '{{ .ScriptNonce }}',
+      ...replacements,
+    })) {
+      if (!page.includes(marker)) {
+        throw new Error('Upstream page no longer renders expected data: ' + source + ' ' + marker)
+      }
+      page = page.replaceAll(marker, expression)
     }
-    page = page.replaceAll(marker, expression)
+    return page
   }
-  bind(csrf, '{{ .CSRFToken }}')
-  bind(user, '{{ json .User }}')
-  bind(email, '{{ .User.Email }}')
-  bind(userId, '{{ .User.ID }}')
-  bind(pugRuntime.escape(JSON.stringify(sessionEmail)), '{{ json .User.Email }}')
-  bind(nonce, '{{ .ScriptNonce }}')
+
+  const projectList = render('app/views/project/list-react.pug', {})
+  const controller = readFileSync(path.join(webDirectory, 'app/src/Features/Project/ProjectController.mjs'), 'utf8')
+  const editor = render('app/views/project/ide-react.pug', {
+    title: projectName,
+    currentUrl: '/project/' + projectId,
+    fixedSizeDocument: true,
+    metadata: { viewport: false },
+    showThinFooter: true,
+    initialLoadingScreenTheme: 'system',
+    project_id: projectId,
+    projectName,
+    user: { inactiveTutorials: [], toJSON: () => user },
+    userSettings: {
+      mode: 'none',
+      editorTheme: 'textmate',
+      editorLightTheme: 'textmate',
+      editorDarkTheme: 'overleaf_dark',
+      overallTheme: 'system',
+      fontSize: 12,
+      autoComplete: true,
+      autoPairDelimiters: true,
+      pdfViewer: 'pdfjs',
+      previewTabs: false,
+      fontFamily: 'lucida',
+      lineHeight: 'normal',
+      mathPreview: true,
+      breadcrumbs: false,
+      editorTabs: true,
+      nonBlinkingCursor: false,
+      referencesSearchMode: 'advanced',
+      darkModePdf: false,
+      floatingMenu: true,
+    },
+    capabilities: [],
+    learnedWords: [],
+    projectTags: [],
+    compileSettings: { toJSON: () => compileSettings },
+    defaultLatexCompiler: settings.defaultLatexCompiler,
+    maxDocLength: settings.max_doc_length,
+    maxReconnectGracefullyIntervalMs: settings.maxReconnectGracefullyIntervalMs,
+    imageNames: (settings.allowedImageNames || []).map(image => ({
+      ...image,
+      allowed: !image.alphaOnly && !image.monthlyExperimental,
+      rolling: image.monthlyExperimental,
+    })),
+    languages: settings.languages,
+    editorThemes: editorThemes(controller, 'THEME_LIST'),
+    legacyEditorThemes: editorThemes(controller, 'LEGACY_THEME_LIST'),
+    otMigrationStage: 0,
+    moduleIncludes: () => '',
+  }, {
+    [projectId]: '{{ .Project.ID }}',
+    [projectName]: '{{ .Project.Name }}',
+    [compileSettings]: '{&quot;compileTimeout&quot;:{{ .Project.Features.CompileTimeout }}}',
+  })
 
   mkdirSync(destination, { recursive: true })
-  cpSync(publicDirectory, path.join(destination, 'public'), {
+  const assets = path.join(destination, 'public')
+  cpSync(publicDirectory, assets, {
     recursive: true,
     filter: file => !file.endsWith('.map'),
   })
-  writeFileSync(path.join(destination, 'project-list.gohtml'), page)
+  const socketAssets = path.join(assets, 'socket.io')
+  mkdirSync(socketAssets, { recursive: true })
+  writeFileSync(
+    path.join(socketAssets, 'socket.io.js'),
+    readFileSync(fromWeb.resolve('socket.io-client/dist/socket.io.min.js'))
+  )
+  writeFileSync(path.join(destination, 'project-list.gohtml'), projectList)
+  writeFileSync(path.join(destination, 'editor.gohtml'), editor)
 }
 
 main().catch(error => {

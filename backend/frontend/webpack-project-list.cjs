@@ -1,7 +1,7 @@
 const path = require('node:path')
 
 const original = require(path.join(process.cwd(), 'webpack.config.prod.js'))
-const names = ['main-style', 'pages/project-list', 'tracking']
+const names = ['main-style', 'pages/project-list', 'pages/ide', 'tracking']
 const entry = Object.fromEntries(names.map(name => {
   if (!original.entry[name]) throw new Error('Missing upstream webpack entry: ' + name)
   return [name, original.entry[name]]

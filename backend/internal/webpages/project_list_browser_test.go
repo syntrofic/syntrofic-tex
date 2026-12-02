@@ -27,7 +27,7 @@ func TestBuiltProjectListInBrowser(t *testing.T) {
 		FirstName: "Local",
 		LastName:  "Author",
 	}
-	service, err := New(filepath.Join(frontend, "dist"), func(*http.Request) (User, bool) {
+	service, err := New(frontendArtifacts(frontend), func(*http.Request) (User, bool) {
 		return user, true
 	}, func(*http.Request) string { return "browser-smoke-csrf" })
 	if err != nil {
@@ -63,7 +63,15 @@ func TestBuiltProjectListInBrowser(t *testing.T) {
 		filepath.Join(rootDir, "prototypes", "collaboration", "node_modules", "playwright-core"),
 		chrome, server.URL,
 	)
+	command.Env = append(os.Environ(), "SYNTROFIC_TEX_BROWSER_TEST_SESSION=")
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("browser smoke test: %v\n%s", err, output)
 	}
+}
+
+func frontendArtifacts(frontend string) string {
+	if dir := os.Getenv("SYNTROFIC_TEX_FRONTEND_DIR"); dir != "" {
+		return dir
+	}
+	return filepath.Join(frontend, "dist")
 }
