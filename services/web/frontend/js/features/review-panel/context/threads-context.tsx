@@ -275,9 +275,14 @@ export const ThreadsProvider: FC<React.PropsWithChildren> = ({ children }) => {
     const actions = {
       async addComment(pos: number, text: string, content: string) {
         const threadId = RangesTracker.generateId() as ThreadId
+        const anchor = await currentDocument.createCommentAnchor(
+          pos, pos + text.length
+        )
 
         await postJSON(`/project/${projectId}/thread/${threadId}/messages`, {
-          body: { content },
+          body: anchor
+            ? { content, documentId: currentDocument.doc_id, anchor }
+            : { content },
         })
 
         sendEvent('rp-new-comment', {
@@ -285,6 +290,9 @@ export const ThreadsProvider: FC<React.PropsWithChildren> = ({ children }) => {
           'mentions-count': countMentionedUsers(content),
         })
 
+        if (anchor) {
+          return
+        }
         const op: CommentOperation = {
           c: text,
           p: pos,

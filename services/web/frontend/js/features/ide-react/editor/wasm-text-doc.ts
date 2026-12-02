@@ -12,8 +12,12 @@ type WasmDocument = {
   text(): string
   edit(operations: ShareJsOperation): { update: string } | string
   merge(update: string): EditOperation[] | string
+  makeAnchor(from: number, to: number): CommentAnchor | string
+  resolveAnchor(start: string, end: string): { position: number; text: string } | null
   close(): void
 }
+
+export type CommentAnchor = { start: string; end: string }
 
 type WasmRuntime = Window & {
   Go: new () => {
@@ -126,6 +130,32 @@ export class WasmTextDoc extends EventEmitter {
 
   getText() {
     return this.closedText ?? this.local.text()
+  }
+
+  async createCommentAnchor(from: number, to: number) {
+    const result = this.local.makeAnchor(from, to)
+    if (typeof result === 'string') {
+      throw new Error(result)
+    }
+    if (this.queue.length > 0) {
+      await new Promise<void>((resolve, reject) => {
+        const timeout = window.setTimeout(() => {
+          this.removeListener('saved', onSaved)
+          reject(new Error('Unable to save the comment selection'))
+        }, 10000)
+        const onSaved = () => {
+          window.clearTimeout(timeout)
+          resolve()
+        }
+        this.once('saved', onSaved)
+        this.flush()
+      })
+    }
+    return result
+  }
+
+  resolveCommentAnchor(anchor: CommentAnchor) {
+    return this.local.resolveAnchor(anchor.start, anchor.end)
   }
 
   insert(position: number, text: string) {

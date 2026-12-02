@@ -31,13 +31,13 @@ func (s *Service) joinDocument(ctx context.Context, client *peer, args []json.Ra
 	}
 	options := map[string]any{"canSkipLeaveDoc": true}
 	var lines []string
+	var state []byte
 	version := document.Version
 	if requested.Wasm {
 		name := collaboration.Name(client.project, id)
 		if err := s.documents.Seed(ctx, name); err != nil {
 			return editorError("document state is unavailable")
 		}
-		var state []byte
 		version, state, err = s.documents.ReadState(ctx, name)
 		if err != nil {
 			return editorError("document state is unavailable")
@@ -53,6 +53,22 @@ func (s *Service) joinDocument(ctx context.Context, client *peer, args []json.Ra
 		}
 		lines = wireLines(document.Content)
 	}
+	var ranges any = map[string]any{"comments": []any{}, "changes": []any{}}
+	if s.review != nil && !client.restricted {
+		commentRanges, err := s.review.DocumentRanges(ctx, client.project, id, state)
+		if err != nil {
+			return editorError("document review ranges are unavailable")
+		}
+		if requested.Wasm {
+			options["commentAnchors"] = commentRanges.Anchors
+		} else {
+			for i := range commentRanges.Comments {
+				op := &commentRanges.Comments[i].Op
+				op.Content = wireText(op.Content)
+			}
+		}
+		ranges = commentRanges
+	}
 	s.mu.Lock()
 	if requested.Wasm {
 		client.wasmDocs[id] = true
@@ -60,8 +76,7 @@ func (s *Service) joinDocument(ctx context.Context, client *peer, args []json.Ra
 		delete(client.wasmDocs, id)
 	}
 	s.mu.Unlock()
-	return []any{nil, lines, version, []any{},
-		map[string]any{"comments": []any{}, "changes": []any{}}, "sharejs-text-ot", options}
+	return []any{nil, lines, version, []any{}, ranges, "sharejs-text-ot", options}
 }
 
 func (s *Service) isWasmPeer(client *peer, document string) bool {

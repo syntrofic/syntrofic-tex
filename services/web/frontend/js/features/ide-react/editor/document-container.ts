@@ -3,7 +3,7 @@
 
 import RangesTracker from '@overleaf/ranges-tracker'
 import { OTType, ShareJsDoc, applyOpsToSnapshot } from './share-js-doc'
-import { loadWasmCollaboration } from './wasm-text-doc'
+import { type CommentAnchor, loadWasmCollaboration } from './wasm-text-doc'
 import { debugConsole } from '@/utils/debugging'
 import { Socket } from '@/features/ide-react/connection/types/socket'
 import { IdeEventEmitter } from '@/features/ide-react/create-ide-event-emitter'
@@ -48,6 +48,7 @@ type LeaveCallback = JoinCallback
 type JoinDocResponseOptions = {
   canSkipLeaveDoc?: boolean
   wasmState?: string
+  commentAnchors?: { id: ThreadId; anchor: CommentAnchor }[]
 }
 
 const wasmJoinOptions = {
@@ -135,6 +136,7 @@ export class DocumentContainer extends EventEmitter {
   // leaveDoc handler is a no-op (doc rooms retired), so we can skip the
   // leaveDoc RPC and just clean up locally.
   private canSkipLeaveDoc = false
+  private commentAnchors = new Map<ThreadId, CommentAnchor>()
 
   doc?: ShareJsDoc
   cm6?: EditorFacade
@@ -207,6 +209,10 @@ export class DocumentContainer extends EventEmitter {
 
   submitOp(...ops: AnyOperation[]) {
     this.doc?.submitOp(ops)
+  }
+
+  createCommentAnchor(from: number, to: number) {
+    return this.doc?.createCommentAnchor(from, to)
   }
 
   private checkConsistency = (editor: EditorFacade) => {
@@ -322,15 +328,63 @@ export class DocumentContainer extends EventEmitter {
 
   private onDisconnectHandler = () => this.onDisconnect()
 
+  private onCommentAnchor = (
+    document: string,
+    thread: ThreadId,
+    anchor: CommentAnchor | null
+  ) => {
+    if (document !== this.doc_id) {
+      return
+    }
+    if (anchor) {
+      this.commentAnchors.set(thread, anchor)
+      this.syncCommentAnchor(thread, anchor)
+    } else {
+      this.commentAnchors.delete(thread)
+      this.ranges?.removeCommentId(thread)
+    }
+    this.emit('ranges:dirty')
+  }
+
+  private setCommentAnchors(anchors: JoinDocResponseOptions['commentAnchors']) {
+    const next = new Map(anchors?.map(({ id, anchor }) => [id, anchor]))
+    for (const id of this.commentAnchors.keys()) {
+      if (!next.has(id)) {
+        this.ranges?.removeCommentId(id)
+      }
+    }
+    this.commentAnchors = next
+    for (const [id, anchor] of next) {
+      this.syncCommentAnchor(id, anchor)
+    }
+    this.emit('ranges:dirty')
+  }
+
+  private syncCommentAnchor(thread: ThreadId, anchor: CommentAnchor) {
+    const current = this.doc?.resolveCommentAnchor(anchor)
+    if (!current) {
+      return
+    }
+    const old = this.ranges?.getComment(thread)
+    if (old?.op.p !== current.position || old?.op.c !== current.text) {
+      this.ranges?.applyOp(
+        { p: current.position, c: current.text, t: thread },
+        undefined
+      )
+    }
+  }
+
   private bindToSocketEvents() {
     this.socket.on('otUpdateApplied', this.onUpdateAppliedHandler)
     this.socket.on('otUpdateError', this.onErrorHandler)
+    this.socket.on('syntrofic-comment-anchor', this.onCommentAnchor)
     return this.socket.on('disconnect', this.onDisconnectHandler)
   }
 
   private unBindFromSocketEvents() {
     this.socket.removeListener('otUpdateApplied', this.onUpdateAppliedHandler)
     this.socket.removeListener('otUpdateError', this.onErrorHandler)
+    this.socket.removeListener('syntrofic-comment-anchor', this.onCommentAnchor)
     return this.socket.removeListener('disconnect', this.onDisconnectHandler)
   }
 
@@ -550,6 +604,7 @@ export class DocumentContainer extends EventEmitter {
           }
           this.joined = true
           this.doc?.mergeWasmState(options.wasmState, version)
+          this.setCommentAnchors(options.commentAnchors)
           callback?.()
         }
       )
@@ -665,10 +720,13 @@ export class DocumentContainer extends EventEmitter {
       type,
       options.wasmState
     )
-    if (type === 'sharejs-text-ot') {
+    if (type === 'sharejs-text-ot' && !options.wasmState) {
       this.decodeRanges(ranges)
     }
     this.ranges = new RangesTracker(ranges?.changes, ranges?.comments)
+    if (options.wasmState) {
+      this.setCommentAnchors(options.commentAnchors)
+    }
     this.bindToShareJsDocEvents()
   }
 
@@ -1033,6 +1091,9 @@ export class DocumentContainer extends EventEmitter {
     this.ranges!.track_changes = track_changes_as != null
     for (const op of this.filterOps(ops)) {
       this.ranges!.applyOp(op, { user_id: track_changes_as })
+    }
+    for (const [thread, anchor] of this.commentAnchors) {
+      this.syncCommentAnchor(thread, anchor)
     }
     if (old_id_seed != null) {
       this.ranges!.setIdSeed(old_id_seed)

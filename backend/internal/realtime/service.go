@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
@@ -35,6 +36,7 @@ type projectReader interface {
 type Service struct {
 	projects  projectReader
 	documents *collaboration.Store
+	review    *annotations.Service
 	identity  *auth.Service
 	lifetime  context.Context
 
@@ -155,6 +157,7 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 
 	client := &peer{id: session, project: ticket.project, user: user, socket: conn, request: r,
 		wasmDocs: make(map[string]bool), restricted: project.RestrictedTokenMember}
+	project.Features.TrackChangesVisible = s.review != nil && !client.restricted
 	s.join(client)
 	defer s.leave(client)
 
@@ -456,11 +459,15 @@ func editorError(message string) []any {
 func wireLines(text string) []string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
-		var encoded strings.Builder
-		for _, value := range []byte(line) {
-			encoded.WriteRune(rune(value))
-		}
-		lines[i] = encoded.String()
+		lines[i] = wireText(line)
 	}
 	return lines
+}
+
+func wireText(text string) string {
+	var encoded strings.Builder
+	for _, value := range []byte(text) {
+		encoded.WriteRune(rune(value))
+	}
+	return encoded.String()
 }

@@ -31,7 +31,7 @@ import type {
 import { HistoryOTShareDoc } from '../../../../../types/share-doc'
 import { isSplitTestEnabled } from '@/utils/splitTestUtils'
 import { OfflineDocBackupRecord } from './offline-doc-backup'
-import { WasmTextDoc } from './wasm-text-doc'
+import { type CommentAnchor, WasmTextDoc } from './wasm-text-doc'
 
 const intermittentConnectionImprovementsEnabled = isSplitTestEnabled(
   'intermittent-connection-improvements'
@@ -196,6 +196,18 @@ export class ShareJsDoc extends EventEmitter {
 
   usesWasm() {
     return this._doc instanceof WasmTextDoc
+  }
+
+  async createCommentAnchor(from: number, to: number) {
+    if (this._doc instanceof WasmTextDoc) {
+      return this._doc.createCommentAnchor(from, to)
+    }
+  }
+
+  resolveCommentAnchor(anchor: CommentAnchor) {
+    if (this._doc instanceof WasmTextDoc) {
+      return this._doc.resolveCommentAnchor(anchor)
+    }
   }
 
   mergeWasmState(state: string, version: number, author?: string) {

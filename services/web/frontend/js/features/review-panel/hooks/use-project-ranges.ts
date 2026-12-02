@@ -12,6 +12,7 @@ export default function useProjectRanges() {
   const [error, setError] = useState<Error>()
   const [projectRanges, setProjectRanges] = useState<Map<string, Ranges>>()
   const [loading, setLoading] = useState(true)
+  const [refresh, setRefresh] = useState(0)
   const { socket } = useConnectionContext()
   const otMigrationStage = getMeta('ol-otMigrationStage')
   const { projectSnapshot } = useProjectContext()
@@ -42,7 +43,17 @@ export default function useProjectRanges() {
         .catch(error => setError(error))
         .finally(() => setLoading(false))
     }
-  }, [projectId, otMigrationStage, projectSnapshot])
+  }, [projectId, otMigrationStage, projectSnapshot, refresh])
+
+  useSocketListener(
+    socket,
+    'syntrofic-comment-anchor',
+    useCallback(() => {
+      if (otMigrationStage !== 1) {
+        setRefresh(current => current + 1)
+      }
+    }, [otMigrationStage])
+  )
 
   useSocketListener(
     socket,

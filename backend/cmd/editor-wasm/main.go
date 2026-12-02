@@ -8,6 +8,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/Deln0r/ygo"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
 )
 
@@ -80,15 +81,33 @@ func newDocument(_ js.Value, args []js.Value) any {
 		}
 		return operations
 	})
+	makeAnchor := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		anchor, err := anchors.Create(value, args[0].Int(), args[1].Int())
+		if err != nil {
+			return err.Error()
+		}
+		return map[string]any{"start": anchor.Start, "end": anchor.End}
+	})
+	resolveAnchor := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		anchor := anchors.Range{Start: args[0].String(), End: args[1].String()}
+		position, text, err := anchor.Resolve(doc, value)
+		if err != nil {
+			return nil
+		}
+		return map[string]any{"position": position, "text": text}
+	})
 	var closeDoc js.Func
 	closeDoc = js.FuncOf(func(_ js.Value, _ []js.Value) any {
 		text.Release()
 		edit.Release()
 		merge.Release()
+		makeAnchor.Release()
+		resolveAnchor.Release()
 		closeDoc.Release()
 		return nil
 	})
-	return map[string]any{"text": text, "edit": edit, "merge": merge, "close": closeDoc}
+	return map[string]any{"text": text, "edit": edit, "merge": merge, "close": closeDoc,
+		"makeAnchor": makeAnchor, "resolveAnchor": resolveAnchor}
 }
 
 func applyUpdate(doc *ygo.Doc, encoded string) error {
