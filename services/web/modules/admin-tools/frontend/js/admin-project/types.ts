@@ -14,6 +14,7 @@ export type ProjectEntry = {
 export type AdminProjectMeta = {
   // false with OVERLEAF_DISABLE_LINK_SHARING
   linkSharingEnabled: boolean
+  projectAdminRestricted?: boolean
   project: {
     id: string
     name: string
@@ -31,6 +32,7 @@ export type AdminProjectMeta = {
     size?: number
     deletedAt?: string
     entries: ProjectEntry[]
+    canOpen?: boolean
   }
   owner?: Person
   // the owner of a deleted project, also when the owner is gone

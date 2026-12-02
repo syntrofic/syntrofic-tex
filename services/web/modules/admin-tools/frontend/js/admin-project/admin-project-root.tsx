@@ -26,7 +26,7 @@ import DeletedFilesTab from './tabs/deleted-files-tab'
 // with its status and the actions, one row of tabs
 function AdminProjectPage() {
   const { t } = useTranslation()
-  const { owner, ownerId } = getAdminProject()
+  const { owner, ownerId, sessionUserId, projectAdminRestricted } = getAdminProject()
   // the overview's form updates the name in the header after a save
   const [project, setProject] = useState(() => getAdminProject().project)
   const [activeTab, setActiveTab] = useBookmarkableTabSet('overview')
@@ -40,6 +40,7 @@ function AdminProjectPage() {
     onEditingChange: (editing: boolean) => setEditingTab(editing ? key : null),
   })
   const ownerKey = owner?.id ?? ownerId
+  const canEdit = !projectAdminRestricted || sessionUserId === ownerKey
   const ownerName =
     [owner?.firstName, owner?.lastName].filter(Boolean).join(' ') ||
     owner?.email ||
@@ -128,7 +129,7 @@ function AdminProjectPage() {
           <ProjectStatusBadge status={project.status} />
         </div>
         <div className="admin-panel-actions">
-          {!deleted && editableTabs.includes(activeTab) && (
+          {!deleted && canEdit && editableTabs.includes(activeTab) && (
             <OLTooltip
               id="admin-project-edit"
               description={t('edit')}
@@ -144,7 +145,7 @@ function AdminProjectPage() {
               />
             </OLTooltip>
           )}
-          {!deleted && (
+          {!deleted && project.canOpen !== false && (
             <>
               {linkAction('open_in_new', t('open_project'), `/project/${project.id}`)}
               {linkAction(
@@ -154,7 +155,7 @@ function AdminProjectPage() {
               )}
             </>
           )}
-          {projectActions(t, project).map(action => (
+          {projectActions(t, project, !projectAdminRestricted).map(action => (
             <OLTooltip
               key={action.key}
               id={`admin-${action.key}`}

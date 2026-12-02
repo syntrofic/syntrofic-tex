@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 import ListSearch from '../../shared/list-search'
 import type { UsersQuery } from '../types'
 import { CreateUserButton } from './user-actions'
+import { getOptions } from '../meta'
 
 // As on the original admin page: the search box and the create button. The
 // filters sit in the table header.
@@ -23,6 +24,7 @@ function UsersToolbar({
   bulkActions?: React.ReactNode
 }) {
   const { t } = useTranslation()
+  const { casdoorManaged } = getOptions()
 
   return (
     <section className="admin-panel-toolbar">
@@ -32,10 +34,12 @@ function UsersToolbar({
         onSearch={(search, options) => updateQuery({ search }, options)}
         placeholder={t('search_by_name_email_or_id')}
       />
-      <div className="admin-panel-toolbar-actions">
-        {bulkActions}
-        <CreateUserButton onDone={onCreated} />
-      </div>
+      {!casdoorManaged && (
+        <div className="admin-panel-toolbar-actions">
+          {bulkActions}
+          <CreateUserButton onDone={onCreated} />
+        </div>
+      )}
     </section>
   )
 }

@@ -66,6 +66,7 @@ function FeaturesTab({
   onEditingChange: (editing: boolean) => void
 }) {
   const { t } = useTranslation()
+  const { casdoorManaged, sessionUserId } = getAdminUser()
   const f = user.features
   const [form, setForm] = useState<Form>(() => formFrom(user))
   const { isLoading, isSuccess, isError, error, runAsync, reset } =
@@ -154,10 +155,11 @@ function FeaturesTab({
     label: string,
     on: boolean,
     checked: boolean,
-    onChange: (checked: boolean) => void
+    onChange: (checked: boolean) => void,
+    canEdit = !casdoorManaged
   ): [string, React.ReactNode] => [
     label,
-    editing ? (
+    editing && canEdit ? (
       <div key={key} className="admin-panel-inline-field">
         <OLFormSwitch
           id={`admin-user-feature-${key}`}
@@ -203,7 +205,7 @@ function FeaturesTab({
         rows={[
           [
             t('collaborators_per_project'),
-            editing
+            editing && !casdoorManaged
               ? numberInput(
                   'collaborators',
                   validCollaborators(form.collaborators),
@@ -222,7 +224,7 @@ function FeaturesTab({
         rows={[
           [
             t('compile_timeout'),
-            editing
+            editing && !casdoorManaged
               ? numberInput(
                   'compileTimeout',
                   validCompileTimeout(form.compileTimeout),
@@ -243,7 +245,7 @@ function FeaturesTab({
       <DetailsTable
         rows={[
           toggle('ai', t('enabled'), user.aiEnabled, form.aiEnabled, checked =>
-            change({ aiEnabled: checked })
+            change({ aiEnabled: checked }), true
           ),
           [
             t('ai_usage'),
@@ -259,7 +261,7 @@ function FeaturesTab({
                   onClick={resetAiUsage}
                   isLoading={aiReset.isLoading}
                   disabled={
-                    aiUsage.used === 0 || user.id === getAdminUser().sessionUserId
+                    aiUsage.used === 0 || user.id === sessionUserId
                   }
                 >
                   {t('reset')}

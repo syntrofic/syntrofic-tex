@@ -18,6 +18,7 @@ export type UserDetails = AdminUser & {
 export type AdminUserMeta = {
   user: UserDetails
   sessionUserId: string
+  casdoorManaged?: boolean
   integrations?: {
     gitTokens: {
       id: string

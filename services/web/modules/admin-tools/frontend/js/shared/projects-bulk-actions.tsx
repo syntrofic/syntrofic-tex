@@ -6,6 +6,7 @@ import OLTooltip from '@/shared/components/ol/ol-tooltip'
 import OLButtonGroup from '@/shared/components/ol/ol-button-group'
 import OLButtonToolbar from '@/shared/components/ol/ol-button-toolbar'
 import { ConfirmModal, type Action } from '../admin-users/components/user-actions'
+import { getOptions } from '../admin-users/meta'
 import {
   changeOwnerAction,
   projectActions,
@@ -14,7 +15,7 @@ import {
 import { runEach } from './selection'
 
 // each with its owner: the site's list ticks projects of several owners
-type Project = { id: string; name: string; status: ProjectStatus; ownerId: string }
+type Project = { id: string; name: string; status: ProjectStatus; ownerId: string; canOpen?: boolean }
 
 // The ticked projects' bulk buttons, as core's project tools: the row
 // actions (change owner, delete; restore and purge when deleted) run on each
@@ -30,6 +31,7 @@ function ProjectsBulkActions({
   onDone: () => void
 }) {
   const { t } = useTranslation()
+  const { projectAdminRestricted } = getOptions()
   const [open, setOpen] = useState<string | null>(null)
   // whether the open modal ran its action: a cancel keeps the ticks
   const ran = useRef(false)
@@ -45,7 +47,9 @@ function ProjectsBulkActions({
       action => action.key === key
     )!
 
-  const groups = deleted
+  const groups = projectAdminRestricted
+    ? [[deleted ? 'project-restore' : 'project-delete']]
+    : deleted
     ? [['project-restore'], ['project-purge']]
     : [['change-owner'], ['project-delete']]
   const template = (key: string) => actionOf(projects[0], key)
@@ -72,7 +76,7 @@ function ProjectsBulkActions({
 
   return (
     <OLButtonToolbar aria-label={t('actions')} className="admin-panel-bulk-actions">
-      {!deleted && (
+      {!deleted && projects.every(project => project.canOpen !== false) && (
         <OLButtonGroup>
           <OLTooltip
             id="admin-projects-bulk-download"

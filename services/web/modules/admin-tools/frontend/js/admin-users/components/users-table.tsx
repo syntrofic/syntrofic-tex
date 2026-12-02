@@ -230,14 +230,14 @@ function UserRow({
   onSelect: (checked: boolean) => void
 }) {
   const { t } = useTranslation()
-  const { sessionUserId } = getOptions()
+  const { sessionUserId, casdoorManaged } = getOptions()
   const name = [user.firstName, user.lastName].filter(Boolean).join(' ')
   const matchedEmails = user.matchedEmails ?? []
   const primaryBadge = matchedEmails.length > 0 && <PrimaryBadge />
 
   return (
     <tr>
-      <td className="admin-panel-cell-checkbox d-none d-md-table-cell">
+      {!casdoorManaged && <td className="admin-panel-cell-checkbox d-none d-md-table-cell">
         <OLFormCheckbox
           id={`admin-users-select-${user.id}`}
           autoComplete="off"
@@ -246,7 +246,7 @@ function UserRow({
           disabled={user.id === sessionUserId}
           onChange={event => onSelect(event.target.checked)}
         />
-      </td>
+      </td>}
       <td className="admin-panel-cell-user">
         <div className="admin-panel-user-name">
           <a href={`/admin/user/${user.id}`}>{name || user.email}</a>
@@ -295,9 +295,9 @@ function UserRow({
       <td className={COLUMN.lastLoggedIn}>
         <RelativeDate date={user.deleted ? user.deletedAt : user.lastLoggedIn} />
       </td>
-      <td className={classnames('admin-panel-cell-actions', COLUMN.actions)}>
+      {!casdoorManaged && <td className={classnames('admin-panel-cell-actions', COLUMN.actions)}>
         <UserActions user={user} onDone={onActionDone} />
-      </td>
+      </td>}
     </tr>
   )
 }
@@ -318,7 +318,7 @@ function UsersTable({
   selection: ReturnType<typeof useSelection>
 }) {
   const { t } = useTranslation()
-  const { sessionUserId } = getOptions()
+  const { sessionUserId, casdoorManaged } = getOptions()
   const users = result.users
   // the own account cannot be disabled or deleted, so it is not ticked
   const selectable = users.filter(user => user.id !== sessionUserId).map(user => user.id)
@@ -340,7 +340,7 @@ function UsersTable({
       <OLTable container={false} className="admin-panel-table">
         <thead>
           <tr>
-            <th className="admin-panel-cell-checkbox d-none d-md-table-cell">
+            {!casdoorManaged && <th className="admin-panel-cell-checkbox d-none d-md-table-cell">
               <OLFormCheckbox
                 id="admin-users-select-all"
                 autoComplete="off"
@@ -349,7 +349,7 @@ function UsersTable({
                 disabled={selectable.length === 0}
                 onChange={event => selection.setAll(selectable, event.target.checked)}
               />
-            </th>
+            </th>}
             <SortableHeader sortBy="name" label={t('name')} {...headerProps} />
             <FilterHeader
               id="admin-users-filter-auth"
@@ -395,12 +395,12 @@ function UsersTable({
               className={COLUMN.lastLoggedIn}
               {...headerProps}
             />
-            <th
+            {!casdoorManaged && <th
               scope="col"
               className={classnames('admin-panel-cell-actions', COLUMN.actions)}
             >
               {t('actions')}
-            </th>
+            </th>}
           </tr>
         </thead>
         <tbody>
@@ -415,7 +415,7 @@ function UsersTable({
           ))}
           {users.length === 0 && (
             <tr>
-              <td colSpan={8} className="admin-panel-empty">
+              <td colSpan={casdoorManaged ? 6 : 8} className="admin-panel-empty">
                 {t('no_search_results')}
               </td>
             </tr>

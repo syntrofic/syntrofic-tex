@@ -18,7 +18,7 @@ type DeletedDoc = { id: string; name: string; deletedAt: string }
 // lists the copies made from it here
 function DeletedFilesTab() {
   const { t } = useTranslation()
-  const { project, deletedDocs = [] } = getAdminProject()
+  const { project, deletedDocs = [], projectAdminRestricted } = getAdminProject()
   const [open, setOpen] = useState<DeletedDoc | null>(null)
   const [copies, setCopies] = useState<Record<string, string[]>>({})
 
@@ -42,9 +42,11 @@ function DeletedFilesTab() {
             <tr>
               <th scope="col">{t('name')}</th>
               <th scope="col">{t('deleted_at')}</th>
-              <th scope="col" className="admin-panel-cell-actions">
-                {t('actions')}
-              </th>
+              {!projectAdminRestricted && (
+                <th scope="col" className="admin-panel-cell-actions">
+                  {t('actions')}
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -61,7 +63,7 @@ function DeletedFilesTab() {
                 <td>
                   <RelativeDate date={doc.deletedAt} />
                 </td>
-                <td className="admin-panel-cell-actions">
+                {!projectAdminRestricted && <td className="admin-panel-cell-actions">
                   <div className="admin-panel-actions">
                     <OLTooltip
                       id={`admin-doc-restore-${doc.id}`}
@@ -78,12 +80,12 @@ function DeletedFilesTab() {
                       />
                     </OLTooltip>
                   </div>
-                </td>
+                </td>}
               </tr>
             ))}
             {deletedDocs.length === 0 && (
               <tr>
-                <td colSpan={3} className="admin-panel-empty">
+                <td colSpan={projectAdminRestricted ? 2 : 3} className="admin-panel-empty">
                   —
                 </td>
               </tr>

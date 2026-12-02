@@ -14,6 +14,7 @@ import {
   RelativeDate,
 } from '../admin-users/components/users-table'
 import type { MatchedEmail } from '../admin-users/types'
+import { getOptions } from '../admin-users/meta'
 import ListSearch from './list-search'
 import ListFooter from './list-footer'
 import SortHeader from './sort-header'
@@ -57,6 +58,7 @@ type ProjectsResult = {
     lastUpdated?: string
     deletedAt?: string
     status: RowStatus
+    canOpen?: boolean
     // the site's list: each row's owner
     owner?: {
       id?: string
@@ -101,6 +103,7 @@ function ProjectsList({
   inUrl?: boolean
 }) {
   const { t } = useTranslation()
+  const { projectAdminRestricted } = getOptions()
   const [open, setOpen] = useState<{ project: ProjectRow; action: Action } | null>(null)
   const ownerOf = (project: ProjectRow) => ownerId ?? project.owner?.id ?? ''
   const { query, result, loading, error, updateQuery, reload } = usePagedList<
@@ -304,7 +307,7 @@ function ProjectsList({
                   </td>
                   <td className="admin-panel-cell-actions">
                     <div className="admin-panel-actions">
-                      {project.status !== 'deleted' && (
+                      {project.status !== 'deleted' && project.canOpen !== false && (
                         <OLTooltip
                           id={`admin-open-project-${project.id}`}
                           description={t('open_project')}
@@ -323,10 +326,10 @@ function ProjectsList({
                         </OLTooltip>
                       )}
                       {[
-                        ...(project.status !== 'deleted'
+                        ...(project.status !== 'deleted' && !projectAdminRestricted
                           ? [changeOwnerAction(t, project.id, ownerOf(project))]
                           : []),
-                        ...projectActions(t, project),
+                        ...projectActions(t, project, !projectAdminRestricted),
                       ].map(action => (
                         <OLTooltip
                           key={action.key}

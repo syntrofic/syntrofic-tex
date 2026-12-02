@@ -69,6 +69,8 @@ export type UsersResult = {
 
 export type AdminUsersOptions = {
   sessionUserId: string
+  casdoorManaged?: boolean
+  projectAdminRestricted?: boolean
   enabledAuth: { ldap: boolean; saml: boolean; oidc: boolean }
   pageSizes: number[]
   activeUsersCount: number

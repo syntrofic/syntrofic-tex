@@ -35,7 +35,8 @@ export function ProjectStatusBadge({ status }: { status: ProjectStatus }) {
 // Projects tab and the project page offer the same actions
 export function projectActions(
   t: TFunction,
-  project: { id: string; status: ProjectStatus }
+  project: { id: string; status: ProjectStatus },
+  canPurge = true
 ): Action[] {
   return project.status === 'deleted'
     ? [
@@ -55,7 +56,7 @@ export function projectActions(
           warning: t('this_action_cannot_be_undone'),
           run: () => deleteJSON(`/admin/project/${project.id}/purge`),
         },
-      ]
+      ].filter(action => canPurge || action.key !== 'project-purge')
     : [
         {
           key: 'project-delete',

@@ -297,13 +297,13 @@ function UserActions({
   editDisabled?: boolean
 }) {
   const { t } = useTranslation()
-  const { sessionUserId } = getOptions()
+  const { sessionUserId, casdoorManaged } = getOptions()
   const [open, setOpen] = useState<Action | null>(null)
   const isSelf = user.id === sessionUserId
   const url = `/admin/user/${user.id}`
 
   const actions: Action[] = []
-  if (user.deleted) {
+  if (!casdoorManaged && user.deleted) {
     actions.push(
       {
         key: 'restore',
@@ -322,7 +322,7 @@ function UserActions({
         run: () => deleteJSON(url),
       }
     )
-  } else {
+  } else if (!casdoorManaged) {
     actions.push(
       passwordLinkAction(t, user),
       {

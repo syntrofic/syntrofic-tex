@@ -21,13 +21,14 @@ import SessionsTab from './tabs/sessions-tab'
 // of tabs on top
 function AdminUserPage() {
   const { t } = useTranslation()
+  const { casdoorManaged } = getAdminUser()
   // the account form updates the header after a save
   const [user, setUser] = useState(() => getAdminUser().user)
   const [activeTab, setActiveTab] = useBookmarkableTabSet('account')
   // the header's pencil opens the form of the tab, so it shows on the tabs
   // that have one; each tab keeps its own edit mode
   const [editingTab, setEditingTab] = useState<string | null>(null)
-  const editableTabs = ['account', 'features']
+  const editableTabs = casdoorManaged ? ['features'] : ['account', 'features']
   const formProps = (key: string) => ({
     user,
     onSaved: setUser,
