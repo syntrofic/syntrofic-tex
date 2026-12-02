@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -64,11 +65,14 @@ func TestProductSiteAdminControls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	socketServer, err := newProduct(ctx, db)
+	connections := connstats.New()
+	socketServer, err := newProduct(connstats.WithTracker(ctx, connections), db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	remote := httptest.NewServer(socketServer)
+	remote := httptest.NewUnstartedServer(socketServer)
+	remote.Config.ConnState = connections.ConnState
+	remote.Start()
 	defer remote.Close()
 
 	request := func(app http.Handler, method, path string, user productTestUser, contentType, value string, includeCSRF bool) *httptest.ResponseRecorder {
@@ -148,6 +152,9 @@ func TestProductSiteAdminControls(t *testing.T) {
 	}
 	beforeClose := connect()
 	defer beforeClose.CloseNow()
+	if groups := connections.Snapshot(0); len(groups) < 3 || groups[0].Total != 0 || groups[2].Total < 1 {
+		t.Fatalf("hijacked editor socket appeared in HTTP counts, or fixture identity socket is missing: %+v", groups)
+	}
 	expect(post("/admin/closeEditor", operator, `{"notAField":true}`), 400, "")
 	closed := post("/admin/closeEditor", operator, "{}")
 	expect(closed, 302, "")
@@ -199,21 +206,19 @@ func TestProductSiteAdminControls(t *testing.T) {
 	expect(audit, 200, `"delayMs":1000`)
 
 	if artifacts != "" && os.Getenv("SYNTROFIC_TEX_CHROME") != "" {
-		browserSiteControls(t, routeServer, project.ID, operator)
+		browserSiteControls(t, remote.URL, project.ID, operator)
 	}
 }
 
-func browserSiteControls(t *testing.T, app http.Handler, projectID string, operator productTestUser) {
+func browserSiteControls(t *testing.T, serverURL, projectID string, operator productTestUser) {
 	t.Helper()
-	server := httptest.NewServer(app)
-	defer server.Close()
 	root, err := filepath.Abs("../../..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), "node", filepath.Join(root, "backend", "frontend", "test-site-admin.cjs"),
 		filepath.Join(root, "prototypes", "collaboration", "node_modules", "playwright-core"),
-		os.Getenv("SYNTROFIC_TEX_CHROME"), server.URL, projectID)
+		os.Getenv("SYNTROFIC_TEX_CHROME"), serverURL, projectID)
 	cmd.Env = append(os.Environ(), "SYNTROFIC_TEX_SITE_CONTROLS_TEST_SESSION="+operator.session)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("original site admin Chrome: %v\n%s", err, output)

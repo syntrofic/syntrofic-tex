@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
@@ -82,6 +83,7 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	if db != nil {
 		ping = db.PingContext
 	}
+	ctx = connstats.WithTracker(ctx, connstats.New())
 	application, err := newProduct(ctx, db)
 	if err != nil {
 		return err

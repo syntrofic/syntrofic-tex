@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/admin"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
@@ -21,6 +22,7 @@ import (
 
 func newAdmin(db *sql.DB, projectService *projects.Service, ai *workbench.Service, gallery *templates.Service,
 	projectHistory *history.Service, siteOperations *siteops.Service, disconnectEditors func(),
+	socketGroups func() []connstats.Group,
 ) (*admin.Service, error) {
 	ids := os.Getenv("SYNTROFIC_TEX_ADMIN_USER_IDS")
 	if strings.TrimSpace(ids) == "" {
@@ -33,7 +35,7 @@ func newAdmin(db *sql.DB, projectService *projects.Service, ai *workbench.Servic
 	}
 	return admin.New(db, admin.Config{
 		IDs: ids, Projects: projectService, Workbench: ai, Gallery: gallery, History: projectHistory, ImageNames: images,
-		SiteOperations: siteOperations, DisconnectEditors: disconnectEditors,
+		SiteOperations: siteOperations, DisconnectEditors: disconnectEditors, SocketGroups: socketGroups,
 	})
 }
 
@@ -44,7 +46,9 @@ func registerAdminPages(router *http.ServeMux, pages *webpages.Service, admins *
 			var err error
 			switch view {
 			case "admin-site":
-				page.Detail, err = admins.AnnouncementPage(ctx)
+				var site admin.SiteView
+				site, err = admins.SitePage(ctx)
+				page.Detail, page.Options = site.Messages, site.SocketGroups
 			case "admin-users":
 				page.Result, page.Options, err = admins.UsersPage(ctx, query)
 			case "admin-user":

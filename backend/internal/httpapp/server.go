@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
 )
 
 const (
@@ -48,6 +50,9 @@ func Serve(ctx context.Context, address string, handler http.Handler, logger *sl
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       time.Minute,
+	}
+	if stats := connstats.FromContext(ctx); stats != nil {
+		server.ConnState = stats.ConnState
 	}
 	defer server.Close()
 

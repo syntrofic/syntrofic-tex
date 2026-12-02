@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
 	"golang.org/x/oauth2"
 )
 
@@ -55,6 +56,7 @@ func New(ctx context.Context, db *sql.DB, cfg Config) (*Service, error) {
 			return http.ErrUseLastResponse
 		},
 	}
+	client = connstats.FromContext(ctx).HTTPClient(connstats.Casdoor, client)
 	providerCtx := oidc.ClientContext(ctx, client)
 	provider, err := oidc.NewProvider(providerCtx, cfg.Issuer)
 	if err != nil {

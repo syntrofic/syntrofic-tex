@@ -15,20 +15,34 @@ import (
 	"unicode/utf8"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
 )
 
 const maxSiteFormBytes = 64 << 10
 const maxDisconnectMillis = 2147483647
 
-func (s *Service) AnnouncementPage(ctx context.Context) ([]siteops.Message, error) {
+type SiteView struct {
+	Messages     []siteops.Message
+	SocketGroups []connstats.Group
+}
+
+func (s *Service) SitePage(ctx context.Context) (SiteView, error) {
 	if _, err := s.requireAdmin(ctx); err != nil {
-		return nil, err
+		return SiteView{}, err
 	}
 	if s.config.SiteOperations == nil {
-		return nil, ErrNotFound
+		return SiteView{}, ErrNotFound
 	}
-	return s.config.SiteOperations.Messages(ctx)
+	messages, err := s.config.SiteOperations.Messages(ctx)
+	if err != nil {
+		return SiteView{}, err
+	}
+	view := SiteView{Messages: messages}
+	if s.config.SocketGroups != nil {
+		view.SocketGroups = s.config.SocketGroups()
+	}
+	return view, nil
 }
 
 func (s *Service) registerSiteForms(mux *http.ServeMux) {

@@ -529,12 +529,17 @@ function renderLocalizedPages(lang, translate, manifest, output) {
   const adminMarkers = { [adminOptions]: '{{ json .AdminOptions }}' }
   const systemMessage = 'SYNTROFIC_ADMIN_MESSAGE_PLACEHOLDER'
   const messageMarkup = '<ul class="system-messages"><li class="system-message row-spaced">' + systemMessage + '</li></ul>'
+  const socketGroupLabel = 'SYNTROFIC_ADMIN_SOCKET_GROUP_PLACEHOLDER'
+  const socketDetail = 'SYNTROFIC_ADMIN_SOCKET_DETAIL_PLACEHOLDER'
+  const socketMarkup = '<li>' + socketGroupLabel + ' - total : 1<ul><li>' + socketDetail + '</li></ul></li>'
   const admins = {
     'admin-site': render('app/views/admin/index.pug', {
       ...adminLocals, title: 'System Admin', currentUrl: '/admin',
-      systemMessages: [{ content: systemMessage }], openSockets: {},
+      systemMessages: [{ content: systemMessage }], openSockets: { [socketGroupLabel]: [socketDetail] },
     }, {
       [messageMarkup]: '{{ range .AdminDetail }}' + messageMarkup.replace(systemMessage, '{{ .Content }}') + '{{ end }}',
+      [socketMarkup]: '{{ range .AdminOptions }}<li>{{ .Label }} - total : {{ .Total }}' +
+        '{{ if .Details }}<ul>{{ range .Details }}<li>{{ . }}</li>{{ end }}</ul>{{ end }}</li>{{ end }}',
     }, true),
     'admin-users': render(adminSource + 'admin-users.pug', {
       ...adminLocals, initialResult: adminResult,

@@ -16,6 +16,17 @@ async function main() {
     await page.goto('/admin')
     await page.getByRole('heading', { name: 'Admin Panel', exact: true }).waitFor()
 
+    await page.getByRole('tab', { name: 'Open Sockets', exact: true }).click()
+    const sockets = page.locator('#open-sockets')
+    await sockets.getByText(/^Inbound HTTP sockets - total : [1-9]\d*/).waitFor()
+    await sockets.getByText('Editor WebSockets - total : 1', { exact: true }).waitFor()
+    await sockets.getByText(/^Outbound Casdoor HTTP sockets - total : [1-9]\d*$/).waitFor()
+    const details = await sockets.innerText()
+    assert.match(details, /Opening : \d+.*Active : \d+.*Idle : \d+/s)
+    assert.doesNotMatch(details, /127\.0\.0\.1|\.well-known|\/project\//)
+    assert.ok(!details.includes(projectID))
+    await page.getByRole('tab', { name: 'System Messages', exact: true }).click()
+
     async function submit(label, route) {
       const result = page.waitForResponse(response =>
         response.request().method() === 'POST' && new URL(response.url()).pathname === route

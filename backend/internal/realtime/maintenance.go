@@ -12,6 +12,21 @@ import (
 const maintenanceNotice = "Sorry, we are performing a quick update to the editor and need to close it down. Please refresh the page to continue."
 const disconnectPoll = 500 * time.Millisecond
 
+// ActiveConnections counts editor sockets after their project has joined.
+func (s *Service) ActiveConnections() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var total int
+	for _, room := range s.rooms {
+		for _, client := range room.peers {
+			if client.ready {
+				total++
+			}
+		}
+	}
+	return total
+}
+
 // ConfigureMaintenance shares editor admission and disconnect commands with all
 // Go web processes. Existing connections keep working when admission closes.
 func (s *Service) ConfigureMaintenance(site *siteops.Service) {

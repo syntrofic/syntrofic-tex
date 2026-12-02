@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
@@ -40,6 +41,7 @@ type Config struct {
 	ImageNames        []ImageName
 	SiteOperations    *siteops.Service
 	DisconnectEditors func()
+	SocketGroups      func() []connstats.Group
 }
 
 type Service struct {

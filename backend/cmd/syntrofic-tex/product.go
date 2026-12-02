@@ -14,6 +14,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/chat"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitaccess"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
@@ -53,6 +54,7 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	if db == nil {
 		return nil, errors.New("product routes require SYNTROFIC_TEX_DATABASE_URL")
 	}
+	connections := connstats.FromContext(ctx)
 
 	discoveryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -132,7 +134,7 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		Mendeley: references.OAuthClient{
 			ID: os.Getenv("SYNTROFIC_TEX_MENDELEY_CLIENT_ID"), Secret: os.Getenv("SYNTROFIC_TEX_MENDELEY_CLIENT_SECRET"),
 		},
-		HTTPClient: clients.references,
+		HTTPClient: connections.HTTPClient(connstats.References, clients.references),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configure reference integrations: %w", err)
@@ -142,7 +144,7 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	if err != nil {
 		return nil, fmt.Errorf("configure remote Git synchronization: %w", err)
 	}
-	dropbox, err := newDropbox(db, projectService, projectGit, clients.dropbox)
+	dropbox, err := newDropbox(db, projectService, projectGit, connections.HTTPClient(connstats.Dropbox, clients.dropbox))
 	if err != nil {
 		return nil, fmt.Errorf("configure Dropbox: %w", err)
 	}
@@ -213,7 +215,8 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		gallery.Register(router)
 	}
 
-	admins, err := newAdmin(db, projectService, ai, gallery, projectHistory, siteOperations, liveEditor.SignalEditorMaintenance)
+	admins, err := newAdmin(db, projectService, ai, gallery, projectHistory, siteOperations, liveEditor.SignalEditorMaintenance,
+		func() []connstats.Group { return connections.Snapshot(liveEditor.ActiveConnections()) })
 	if err != nil {
 		return nil, fmt.Errorf("configure site administration: %w", err)
 	}
