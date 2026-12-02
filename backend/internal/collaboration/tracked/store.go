@@ -73,12 +73,11 @@ type anchoredRecord struct {
 	Deleted *string   `json:"deleted"`
 }
 
-// Save replaces the document's tracked ranges while holding the same
-// transaction and project lock used for its collaboration state.
-func Save(ctx context.Context, tx *sql.Tx, project, document string, text *ygo.Text, changes []Change) ([]Ref, error) {
+// AnchorChanges represents each tracked operation as a stable position on a
+// text replica. Live persistence and offline snapshots use the same anchors.
+func AnchorChanges(text *ygo.Text, changes []Change) ([]Ref, error) {
 	refs := make([]Ref, 0, len(changes))
-	records := make([]anchoredRecord, 0, len(changes))
-	for i, change := range changes {
+	for _, change := range changes {
 		var anchor anchors.Range
 		var err error
 		if change.Op.Insert != nil {
@@ -90,8 +89,21 @@ func Save(ctx context.Context, tx *sql.Tx, project, document string, text *ygo.T
 			return nil, err
 		}
 		refs = append(refs, Ref{ID: change.ID, Anchor: anchor, Delete: change.Op.Delete, Metadata: change.Metadata})
-		records = append(records, anchoredRecord{ID: change.ID, Ordinal: i, Author: change.Metadata.Author,
-			At: change.Metadata.At, Start: anchor.Start, End: anchor.End, Deleted: change.Op.Delete})
+	}
+	return refs, nil
+}
+
+// Save replaces the document's tracked ranges while holding the same
+// transaction and project lock used for its collaboration state.
+func Save(ctx context.Context, tx *sql.Tx, project, document string, text *ygo.Text, changes []Change) ([]Ref, error) {
+	refs, err := AnchorChanges(text, changes)
+	if err != nil {
+		return nil, err
+	}
+	records := make([]anchoredRecord, 0, len(refs))
+	for i, ref := range refs {
+		records = append(records, anchoredRecord{ID: ref.ID, Ordinal: i, Author: ref.Metadata.Author,
+			At: ref.Metadata.At, Start: ref.Anchor.Start, End: ref.Anchor.End, Deleted: ref.Delete})
 	}
 	payload, err := json.Marshal(records)
 	if err != nil {

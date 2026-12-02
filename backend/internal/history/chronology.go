@@ -166,8 +166,10 @@ func (s *Service) rawChange(ctx context.Context, tx *sql.Tx, project string, bef
 	beforeReviews, afterReviews map[string]reviewhistory.Ranges,
 ) (rawChange, error) {
 	change := rawChange{Operations: []map[string]any{}, Timestamp: timestamp(after.changed), Origin: after.origin}
-	if after.author != nil {
-		change.Authors = []string{after.author.ID}
+	for _, author := range after.authors {
+		if author != nil {
+			change.Authors = append(change.Authors, author.ID)
+		}
 	}
 	// Remove old paths first, then add new paths, so rename destination
 	// collisions cannot prevent the browser snapshot from replaying a revision.

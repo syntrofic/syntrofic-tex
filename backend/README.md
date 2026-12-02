@@ -28,6 +28,21 @@ go run ./cmd/syntrofic-tex migrate
 
 迁移角色需要创建 schema 和 Goose 版本表的权限。Goose 使用 PostgreSQL 会话级锁串行执行应用迁移。随后在同一 schema 中按顺序应用 River 迁移。应用进程只读检查连接状态。
 
+## 导入 Ayakaleaf Pro 6.3.4 项目
+
+在本机使用停止写入后的 MongoDB 副本及同批次文件副本。源项目的文档应已从 Redis 刷入 MongoDB，项目历史也应已保存。`-data` 指向上游 `data` 目录的副本，其中 `history/overleaf-chunks` 存放历史，`history/overleaf-project-blobs` 和 `history/overleaf-global-blobs` 存放文件。对象存储部署可先将相同键布局的对象复制到本机目录。
+
+从环境注入只读源库连接 `SYNTROFIC_TEX_SOURCE_MONGO_URI`、已迁移的目标连接 `SYNTROFIC_TEX_DATABASE_URL`、目标 Casdoor 签发方 `SYNTROFIC_TEX_OIDC_ISSUER`。`users.json` 使用 `{"上游用户 ID":"目标用户 ID"}` 对象，目标账号须已在 Syntrofic TeX 通过相同签发方注册。项目所有者与现有成员必须逐一映射。历史记录中没有映射的作者显示为未知，检查结果会列出相关源 ID。
+
+```sh
+go run ./cmd/syntrofic-tex migrate
+go run ./cmd/syntrofic-tex-import -source local-ayakaleaf -data /path/to/source/data -users /path/to/users.json
+```
+
+为指定批次附加一个或多个 `-project`。`-mongo-db` 默认为 `sharelatex`。保留 `-source` 名称，便于识别同一来源和重复运行。预检通过为 `ready`，确认后在相同命令末尾添加 `-apply`。每个项目单独提交，重复导入相同源数据为 `already_imported`，遇到已存在的其他项目或已更改的源快照会报告冲突。命令逐行输出 JSON，有项目失败时退出码为 1。
+
+导入写入项目、成员关系、正文、附件、标签、历史、批注、修订和聊天。图片沿用内部图片服务，含图片的项目需要提供下文的图片服务环境变量。源登录凭据、已有分享令牌、待接受邀请与第三方文件连接需要通过目标系统重新配置。此命令读取 MongoDB 存储的历史块，使用上游 PostgreSQL 存储旧历史的项目需要单独转换。
+
 ## 本机启动产品路由
 
 运行 [前端构建](frontend/README.md) 以生成上游页面和生产静态资源。在本地 PostgreSQL 执行迁移，再向 Go 进程提供这些运行配置：

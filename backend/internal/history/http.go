@@ -256,6 +256,8 @@ func (s *Service) authors(w http.ResponseWriter, r *http.Request, tx *sql.Tx, ac
 		SELECT u.id, u.email, u.first_name, u.last_name FROM syntrofic_tex.users u JOIN (
 		    SELECT author_id FROM syntrofic_tex.history_revisions WHERE project_id = $1
 		    UNION
+		    SELECT author_id FROM syntrofic_tex.legacy_history_authors WHERE project_id = $1
+		    UNION
 		    SELECT user_id FROM syntrofic_tex.project_members WHERE project_id = $1
 		) project_user ON project_user.author_id = u.id ORDER BY u.id`, access.id)
 	if err != nil {

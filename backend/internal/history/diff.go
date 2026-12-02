@@ -139,7 +139,7 @@ type changeMeta struct {
 }
 
 func metadata(rev revision) changeMeta {
-	return changeMeta{Users: []*user{rev.author}, Start: rev.changed.UnixMilli(), End: rev.changed.UnixMilli(), Origin: rev.origin}
+	return changeMeta{Users: rev.authors, Start: rev.changed.UnixMilli(), End: rev.changed.UnixMilli(), Origin: rev.origin}
 }
 
 type inputRange struct {
@@ -223,11 +223,9 @@ type textPart struct {
 
 func diffFileRevisions(ctx context.Context, tx *sql.Tx, project, id string, from, to int64) ([]docChange, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT e.body, r.changed_at, r.origin, coalesce(u.id, ''), coalesce(u.email, ''),
-		       coalesce(u.first_name, ''), coalesce(u.last_name, '')
+		SELECT e.body, r.changed_at, r.origin, syntrofic_tex.history_revision_authors(r.project_id, r.version, r.author_id)
 		  FROM syntrofic_tex.history_entries e
 		  JOIN syntrofic_tex.history_revisions r ON (r.project_id, r.version) = (e.project_id, e.since_version)
-		  LEFT JOIN syntrofic_tex.users u ON u.id = r.author_id
 		 WHERE e.project_id = $1 AND e.entry_id = $2 AND e.kind = 'doc'
 		   AND e.since_version <= $4 AND (e.until_version IS NULL OR e.until_version > $3)
 		 ORDER BY e.since_version`, project, id, from, to)
@@ -241,14 +239,13 @@ func diffFileRevisions(ctx context.Context, tx *sql.Tx, project, id string, from
 	for rows.Next() {
 		var body string
 		var rev revision
-		var actor user
-		var origin []byte
-		if err := rows.Scan(&body, &rev.changed, &origin, &actor.ID, &actor.Email, &actor.FirstName, &actor.LastName); err != nil {
+		var origin, authors []byte
+		if err := rows.Scan(&body, &rev.changed, &origin, &authors); err != nil {
 			return nil, err
 		}
 		rev.origin = origin
-		if actor.ID != "" {
-			rev.author = &actor
+		if err := json.Unmarshal(authors, &rev.authors); err != nil {
+			return nil, err
 		}
 		if parts == nil {
 			parts = []textPart{{content: []rune(body), kind: diffmatchpatch.DiffEqual}}

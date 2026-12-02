@@ -42,7 +42,7 @@ type revision struct {
 	version                          int64
 	name, rootDocument, bibliography string
 	changed                          time.Time
-	author                           *user
+	authors                          []*user
 	origin                           json.RawMessage
 }
 
@@ -122,21 +122,17 @@ func normalizeMissing(err error) error {
 
 func readRevision(ctx context.Context, tx *sql.Tx, project string, version int64) (revision, error) {
 	var item revision
-	var actor user
-	var origin []byte
+	var origin, authors []byte
 	item.version = version
 	err := tx.QueryRowContext(ctx, `
 		SELECT r.name, coalesce(r.root_doc_id, ''), coalesce(r.main_bibliography_doc_id, ''),
-		       r.changed_at, r.origin, coalesce(u.id, ''), coalesce(u.email, ''),
-		       coalesce(u.first_name, ''), coalesce(u.last_name, '')
+		       r.changed_at, r.origin, syntrofic_tex.history_revision_authors(r.project_id, r.version, r.author_id)
 		  FROM syntrofic_tex.history_revisions r
-		  LEFT JOIN syntrofic_tex.users u ON u.id = r.author_id
 		 WHERE (r.project_id, r.version) = ($1, $2)`, project, version).
-		Scan(&item.name, &item.rootDocument, &item.bibliography, &item.changed, &origin,
-			&actor.ID, &actor.Email, &actor.FirstName, &actor.LastName)
+		Scan(&item.name, &item.rootDocument, &item.bibliography, &item.changed, &origin, &authors)
 	item.origin = origin
-	if actor.ID != "" {
-		item.author = &actor
+	if err == nil {
+		err = json.Unmarshal(authors, &item.authors)
 	}
 	return item, normalizeMissing(err)
 }
