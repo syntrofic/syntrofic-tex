@@ -11,6 +11,7 @@ import ChatPane from '@/features/chat/components/chat-pane'
 import ChatIndicator from '@/features/chat/components/chat-indicator'
 import getMeta from '@/utils/meta'
 import classNames from 'classnames'
+import useInstanceFeatures from '@modules/instance-features/frontend/js/use-instance-features'
 import IntegrationsPanel from '@/features/integrations-panel/integrations-panel'
 import { useChatContext } from '@/features/chat/context/chat-context'
 import { useEditorAnalytics } from '@/shared/hooks/use-editor-analytics'
@@ -71,6 +72,8 @@ export const RailLayout = () => {
   const { features } = useProjectContext()
   const { isRestrictedTokenMember } = useEditorContext()
   const gitBridgeEnabled = getMeta('ol-gitBridgeEnabled')
+  const { dropbox, githubSync, gitlabSync, giteaSync } = useInstanceFeatures()
+  const syncIntegrationEnabled = gitBridgeEnabled || dropbox || githubSync || gitlabSync || giteaSync
   const { isOverleaf } = getMeta('ol-ExposedSettings')
 
   const { view, setSettingsShown, focusMode } = useLayoutContext()
@@ -119,7 +122,7 @@ export const RailLayout = () => {
         icon: 'integration_instructions',
         title: t('integrations'),
         component: <IntegrationsPanel />,
-        hide: !isOverleaf && !gitBridgeEnabled,
+        hide: !isOverleaf && !syncIntegrationEnabled,
       },
       {
         key: 'review-panel',
@@ -147,7 +150,7 @@ export const RailLayout = () => {
       view,
       isRestrictedTokenMember,
       isOverleaf,
-      gitBridgeEnabled,
+      syncIntegrationEnabled,
     ]
   )
 

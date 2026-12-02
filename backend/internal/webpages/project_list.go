@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/dropboxsync"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 )
@@ -43,6 +44,8 @@ type Service struct {
 	pandocConversions bool
 	pythonEnabled     bool
 	gitBridgeEnabled  bool
+	dropboxAppName    string
+	dropboxFlash      dropboxFlashLoader
 	preferences       preferenceLoader
 	referenceAccounts func(context.Context, string) (map[string]bool, error)
 	templateGallery   *templates.Service
@@ -156,6 +159,8 @@ type pageData struct {
 	PandocConversions  bool
 	PythonEnabled      bool
 	GitBridgeEnabled   bool
+	DropboxAppName     string
+	DropboxFlash       dropboxsync.Flash
 	Preferences        preferences.State
 	TemplateCategories []templates.Category
 	TemplateManager    bool
@@ -221,6 +226,7 @@ func (s *Service) sessionPage(w http.ResponseWriter, r *http.Request) (pageData,
 	page := pageData{
 		User: user, CSRFToken: csrf, ScriptNonce: nonce, PandocConversions: s.pandocConversions,
 		Preferences: state, PythonEnabled: s.pythonEnabled, GitBridgeEnabled: s.gitBridgeEnabled,
+		DropboxAppName: s.dropboxAppName,
 	}
 	s.addTemplateGallery(&page)
 	return page, true

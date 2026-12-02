@@ -26,6 +26,9 @@ const restrictedTokenVariant = 'SYNTROFIC_RESTRICTED_TOKEN_VARIANT_PLACEHOLDER'
 const tokenCapabilities = '[&quot;SYNTROFIC_TOKEN_CAPABILITIES_PLACEHOLDER&quot;]'
 const tokenPostURL = 'SYNTROFIC_TOKEN_POST_URL_PLACEHOLDER'
 const pandocEnabled = 'SYNTROFIC_PANDOC_ENABLED_PLACEHOLDER'
+const dropboxAppName = 'SYNTROFIC_DROPBOX_APP_NAME'
+const dropboxSuccess = 'SYNTROFIC_DROPBOX_LINK_SUCCESS'
+const dropboxError = 'SYNTROFIC_DROPBOX_LINK_ERROR'
 const gitBridgeEnabled = 'SYNTROFIC_GIT_BRIDGE_ENABLED'
 const pythonEnabled = 'SYNTROFIC_PYTHON_RUNTIME_PLACEHOLDER'
 const pythonVariant = 'SYNTROFIC_PYTHON_VARIANT_PLACEHOLDER'
@@ -205,6 +208,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       fileIgnorePattern: settings.fileIgnorePattern,
       templateLinks: templateCategories,
       wikiEnabled: Boolean(settings.proxyLearn),
+      dropboxAppName,
       templatesEnabled: templateEnabled,
       enablePandocConversions: pandocEnabled,
       syntroficPythonRunner: pythonEnabled,
@@ -232,6 +236,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       [preferenceTheme]: '{{ .Preferences.InitialTheme }}',
       [pugRuntime.escape(JSON.stringify(templateCategories))]: '{{ if .TemplateCategories }}{{ json .TemplateCategories }}{{ else }}[]{{ end }}',
       [pugRuntime.escape(JSON.stringify(templateEnabled))]: '{{ if .TemplateCategories }}true{{ else }}false{{ end }}',
+      [pugRuntime.escape(JSON.stringify(dropboxAppName))]: '{{ if .DropboxAppName }}{{ json .DropboxAppName }}{{ else }}&quot;Syntrofic TeX&quot;{{ end }}',
       [pugRuntime.escape(JSON.stringify(pandocEnabled))]: '{{ if .PandocConversions }}true{{ else }}false{{ end }}',
       [pugRuntime.escape(JSON.stringify(pythonEnabled))]: '{{ if .PythonEnabled }}true{{ else }}false{{ end }}',
     }
@@ -367,10 +372,21 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     labsExperiments: [],
     personalAccessTokens: [],
     gitBridgeEnabled,
+    projectSyncSuccessMessage: dropboxSuccess,
+    projectSyncErrorMessage: dropboxError,
     memberOfSSOEnabledGroups: [],
     capabilities: [],
   }, {
     [`content="${gitBridgeEnabled}"`]: '{{ if .GitBridgeEnabled }}content=""{{ end }}',
+    [`content="${dropboxSuccess}"`]: '{{ if .DropboxFlash.Success }}content="' +
+      pugRuntime.escape(translate('dropbox_successfully_linked_description')) + '"{{ end }}',
+    [`content="${dropboxError}"`]: '{{ if .DropboxFlash.Key }}{{ if not .DropboxFlash.Success }}content="' +
+      '{{ if eq .DropboxFlash.Key "dropbox_duplicate_names_error" }}' +
+      pugRuntime.escape(translate('dropbox_duplicate_names_error')) + '{{ .DropboxFlash.Detail }}' +
+      '{{ else if eq .DropboxFlash.Key "dropbox_already_linked_error" }}' +
+      pugRuntime.escape(translate('dropbox_already_linked_error')) +
+      '{{ else }}' + pugRuntime.escape(translate('generic_something_went_wrong')) +
+      '{{ end }}"{{ end }}{{ end }}',
   }, true)
 
   const templateSource = 'modules/template-gallery/app/views/'

@@ -23,7 +23,7 @@ func (s *Service) RegisterPreferences(mux *http.ServeMux, load preferenceLoader)
 	s.preferences = load
 	mux.HandleFunc("GET /user/settings", func(w http.ResponseWriter, r *http.Request) {
 		page, ok := s.sessionPage(w, r)
-		if ok {
+		if ok && s.addDropboxSettings(w, r, &page) {
 			renderPage(w, settings, page, page, false)
 		}
 	})

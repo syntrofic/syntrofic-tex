@@ -5,6 +5,7 @@ import { useSSOContext, SSOSubscription } from '../context/sso-context'
 import { SSOLinkingWidget } from './linking/sso-widget'
 import getMeta from '../../../utils/meta'
 import { useBroadcastUser } from '@/shared/hooks/user-channel/use-broadcast-user'
+import useInstanceFeatures from '@modules/instance-features/frontend/js/use-instance-features'
 import Notification from '@/shared/components/notification'
 
 const availableIntegrationLinkingWidgets = importOverleafModules(
@@ -45,8 +46,10 @@ function LinkingSection() {
     path: string
   }[]
 
+  const { dropbox, githubSync, gitlabSync, giteaSync } = useInstanceFeatures()
   const renderSyncSection =
-    getMeta('ol-isSaas') || getMeta('ol-gitBridgeEnabled')
+    getMeta('ol-isSaas') || getMeta('ol-gitBridgeEnabled') ||
+    dropbox || githubSync || gitlabSync || giteaSync
 
   const allIntegrationLinkingWidgets = integrationLinkingWidgets.concat(
     oauth2ServerComponents
