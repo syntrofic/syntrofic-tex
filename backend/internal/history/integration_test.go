@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -91,12 +92,13 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 	review := annotations.New(db, nil)
 	review.SetTrackedChanges(store, projectService.LockProjectEvents, nil)
 	review.Register(router)
-	history.New(db, projectService, func(_ context.Context, id, event string, args ...any) {
+	versions := history.New(db, projectService, func(_ context.Context, id, event string, args ...any) {
 		if id != project.ID || len(args) == 0 {
 			t.Fatalf("malformed restoration event %s %v", id, args)
 		}
 		events = append(events, event)
-	}).Register(router)
+	})
+	versions.Register(router)
 	app := identity.Middleware(router)
 	request := func(method, endpoint, token, body string, status int) []byte {
 		t.Helper()
@@ -377,6 +379,54 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 		if len(readThreads()) != 1 {
 			t.Fatalf("removed documents still expose live discussions: %+v", readThreads())
 		}
+	})
+
+	t.Run("version tools reuse committed history and editor visibility", func(t *testing.T) {
+		member := history.VersionAccess{ProjectID: project.ID, UserID: reviewer}
+		admin := history.VersionAccess{ProjectID: project.ID, UserID: owner, Administrator: true}
+		const mainPath = "main.tex"
+		body, err := versions.ReadFileAtVersion(ctx, member, mainPath, 1)
+		require(t, err)
+		if body != main.Content {
+			t.Fatal("historical read did not return the committed document")
+		}
+		if _, err := versions.ReadFileAtVersion(ctx, member, "frog.jpg", 1); err == nil || !strings.Contains(err.Error(), "binary file") {
+			t.Fatalf("binary historical file = %v", err)
+		}
+		var latest int64
+		require(t, db.QueryRowContext(ctx, `SELECT revision FROM syntrofic_tex.projects WHERE id=$1`, project.ID).Scan(&latest))
+		if _, err := versions.CompareVersions(ctx, member, 1, latest+1, nil); err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Fatalf("future history version = %v", err)
+		}
+		created, err := versions.SaveVersion(ctx, member, nil, "Reviewer MCP label")
+		require(t, err)
+		if created.Version != latest {
+			t.Fatalf("label used version %d instead of %d", created.Version, latest)
+		}
+		if err := versions.RestoreVersion(ctx, member, latest, nil); err == nil || !strings.Contains(err.Error(), "cannot edit") {
+			t.Fatalf("reviewer restore = %v", err)
+		}
+		require(t, versions.DeleteVersion(ctx, admin, created.ID))
+		if _, err := versions.ListVersions(ctx, history.VersionAccess{ProjectID: project.ID, UserID: stranger}); !errors.Is(err, projects.ErrNotFound) {
+			t.Fatalf("uninvited project history = %v", err)
+		}
+		_, err = db.ExecContext(ctx, `UPDATE syntrofic_tex.history_revisions
+			SET changed_at=CURRENT_TIMESTAMP-interval '2 days' WHERE project_id=$1 AND version<$2`, project.ID, latest)
+		require(t, err)
+		batch, err := versions.ListChanges(ctx, member, nil)
+		require(t, err)
+		if len(batch.Changes) != 1 || batch.Changes[0].To != latest || batch.Before != nil || batch.Note == "" {
+			t.Fatalf("24-hour history selection = %+v", batch)
+		}
+		if _, err := versions.ReadFileAtVersion(ctx, member, mainPath, 1); err == nil || !strings.Contains(err.Error(), "full project history") {
+			t.Fatalf("history before editor visibility = %v", err)
+		}
+		body, err = versions.ReadFileAtVersion(ctx, admin, mainPath, 1)
+		require(t, err)
+		if body != main.Content {
+			t.Fatal("administrator could not read the same historical document")
+		}
+		require(t, versions.RestoreVersion(ctx, admin, 1, nil))
 	})
 }
 

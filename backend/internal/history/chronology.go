@@ -17,12 +17,24 @@ type updatesResponse struct {
 }
 
 type update struct {
-	From       int64            `json:"fromV"`
-	To         int64            `json:"toV"`
-	Meta       changeMeta       `json:"meta"`
-	Labels     []label          `json:"labels"`
-	Pathnames  []string         `json:"pathnames"`
-	ProjectOps []map[string]any `json:"project_ops"`
+	From       int64              `json:"fromV"`
+	To         int64              `json:"toV"`
+	Meta       changeMeta         `json:"meta"`
+	Labels     []label            `json:"labels"`
+	Pathnames  []string           `json:"pathnames"`
+	ProjectOps []projectOperation `json:"project_ops"`
+}
+
+type operationPath struct {
+	Pathname    string `json:"pathname"`
+	NewPathname string `json:"newPathname,omitempty"`
+}
+
+type projectOperation struct {
+	Add    *operationPath `json:"add,omitempty"`
+	Remove *operationPath `json:"remove,omitempty"`
+	Rename *operationPath `json:"rename,omitempty"`
+	At     int64          `json:"atV"`
 }
 
 func retainedVersions(ctx context.Context, tx *sql.Tx, project string, from, to int64, limit int, descending bool) ([]int64, error) {
@@ -93,20 +105,20 @@ func revisionUpdate(previous, current snapshot, labels []label) update {
 		labels = []label{}
 	}
 	item := update{From: previous.version, To: current.version, Meta: metadata(current.revision),
-		Labels: labels, Pathnames: []string{}, ProjectOps: []map[string]any{}}
+		Labels: labels, Pathnames: []string{}, ProjectOps: []projectOperation{}}
 	item.Meta.Start = previous.changed.UnixMilli()
 	for _, change := range fileChanges(previous, current) {
-		operation := map[string]string{"pathname": change.Pathname}
+		operation := &operationPath{Pathname: change.Pathname}
 		switch change.Operation {
 		case "edited":
 			item.Pathnames = append(item.Pathnames, change.Pathname)
 		case "removed":
-			item.ProjectOps = append(item.ProjectOps, map[string]any{"remove": operation, "atV": previous.version})
+			item.ProjectOps = append(item.ProjectOps, projectOperation{Remove: operation, At: previous.version})
 		case "added":
-			item.ProjectOps = append(item.ProjectOps, map[string]any{"add": operation, "atV": previous.version})
+			item.ProjectOps = append(item.ProjectOps, projectOperation{Add: operation, At: previous.version})
 		case "renamed":
-			operation["newPathname"] = change.NewPathname
-			item.ProjectOps = append(item.ProjectOps, map[string]any{"rename": operation, "atV": previous.version})
+			operation.NewPathname = change.NewPathname
+			item.ProjectOps = append(item.ProjectOps, projectOperation{Rename: operation, At: previous.version})
 		}
 	}
 	return item

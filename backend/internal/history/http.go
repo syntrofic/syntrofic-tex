@@ -392,31 +392,14 @@ func (s *Service) createLabel(w http.ResponseWriter, r *http.Request, tx *sql.Tx
 	if err := decodeJSON(w, r, &input); err != nil {
 		return err
 	}
-	comment := strings.TrimSpace(input.Comment)
-	if input.Version == nil || *input.Version < 0 || comment == "" || len(comment) > 512 || strings.ContainsRune(comment, 0) {
+	if input.Version == nil {
 		return projects.ErrInvalid
 	}
-	if _, err := readRevision(r.Context(), tx, access.id, *input.Version); err != nil {
-		return err
-	}
-	id := newID()
-	if _, err := tx.ExecContext(r.Context(), `
-		INSERT INTO syntrofic_tex.history_labels (id, project_id, version, user_id, comment)
-		VALUES ($1, $2, $3, $4, $5)`, id, access.id, *input.Version, access.userID, comment); err != nil {
-		return err
-	}
-	result, err := readLabels(r.Context(), tx, access.id)
+	item, err := insertLabel(r.Context(), tx, access, *input.Version, input.Comment)
 	if err != nil {
 		return err
 	}
-	index := slices.IndexFunc(result, func(item label) bool { return item.ID == id })
-	if index < 0 {
-		return projects.ErrNotFound
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	sendJSON(w, result[index])
+	sendJSON(w, item)
 	return nil
 }
 
@@ -424,20 +407,11 @@ func (s *Service) deleteLabel(w http.ResponseWriter, r *http.Request, tx *sql.Tx
 	if !canReview(access.role) {
 		return projects.ErrForbidden
 	}
-	result, err := tx.ExecContext(r.Context(), `
-		DELETE FROM syntrofic_tex.history_labels
-		 WHERE project_id = $1 AND id = $2 AND (user_id = $3 OR $4 = 'owner')`,
-		access.id, r.PathValue("labelID"), access.userID, access.role)
-	if err != nil {
-		return err
-	}
-	if affected, err := result.RowsAffected(); err != nil || affected == 0 {
-		if err != nil {
-			return err
-		}
+	err := removeLabel(r.Context(), tx, access, r.PathValue("labelID"))
+	if errors.Is(err, errLabelOwner) {
 		return projects.ErrNotFound
 	}
-	if err := tx.Commit(); err != nil {
+	if err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

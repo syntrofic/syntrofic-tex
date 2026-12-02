@@ -78,67 +78,75 @@ func (s *Service) restoreFile(w http.ResponseWriter, r *http.Request, tx *sql.Tx
 	if input.Version == nil || *input.Version < 0 || !validPath(input.Path) {
 		return projects.ErrInvalid
 	}
-	ctx := r.Context()
-	restore, err := beginRestore(ctx, tx, access, *input.Version)
+
+	result, err := s.restoreFileVersion(r.Context(), tx, access, *input.Version, input.Path, strings.HasSuffix(r.URL.Path, "/restore_file"))
 	if err != nil {
 		return err
 	}
-	prior := restore.target.byPath[input.Path]
-	if prior.kind != "doc" && prior.kind != "file" {
-		return projects.ErrNotFound
+	sendJSON(w, result)
+	return nil
+}
+
+func (s *Service) restoreFileVersion(ctx context.Context, tx *sql.Tx, access projectAccess, version int64, pathname string, deletedFile bool) (restoredEntry, error) {
+	restore, err := beginRestore(ctx, tx, access, version)
+	if err != nil {
+		return restoredEntry{}, err
 	}
-	restore.origin.Kind, restore.origin.Path = "file-restore", input.Path
-	deletedFile := strings.HasSuffix(r.URL.Path, "/restore_file")
+	prior := restore.target.byPath[pathname]
+	if prior.kind != "doc" && prior.kind != "file" {
+		return restoredEntry{}, projects.ErrNotFound
+	}
+	restore.origin.Kind, restore.origin.Path = "file-restore", pathname
 	if deletedFile && prior.linked != nil {
 		// The legacy restore-deleted-file route runs the normal file importer
 		// on the downloaded bytes. Reverting a linked file uses its metadata.
 		data, err := s.fileBytes(ctx, tx, access.id, prior)
 		if err != nil {
-			return err
+			return restoredEntry{}, err
 		}
 		prior.linked = nil
-		if text, editable := projects.EditableUploadText(path.Base(input.Path), data); editable {
+		if text, editable := projects.EditableUploadText(path.Base(pathname), data); editable {
 			prior.kind, prior.body = "doc", text
 		}
 	}
 	if !deletedFile && prior.kind == "doc" {
-		restore.review, err = reviewhistory.Read(ctx, tx, access.id, *input.Version, prior.id)
+		restore.review, err = reviewhistory.Read(ctx, tx, access.id, version, prior.id)
 		if err != nil {
-			return err
+			return restoredEntry{}, err
 		}
 	}
 
-	pathname, parent := input.Path, path.Dir(input.Path)
+	targetPath, parent := pathname, path.Dir(pathname)
 	if parent == "." {
 		parent = ""
 	}
 	folder, err := restore.ensureFolder(ctx, tx, parent)
 	if err != nil {
-		return err
+		return restoredEntry{}, err
 	}
-	selected := restore.current.byPath[pathname]
+	selected := restore.current.byPath[targetPath]
 	if deletedFile && selected.id != "" {
-		pathname = restore.availablePath(parent, path.Base(pathname))
+		targetPath = restore.availablePath(parent, path.Base(pathname))
 	} else if selected.kind == "folder" {
-		return projects.ErrConflict
+		return restoredEntry{}, projects.ErrConflict
 	} else if selected.id != "" {
 		if err := restore.remove(ctx, tx, selected); err != nil {
-			return err
+			return restoredEntry{}, err
 		}
 	}
-	added, err := restore.add(ctx, tx, prior, folder.id, pathname)
+	added, err := restore.add(ctx, tx, prior, folder.id, targetPath)
 	if err != nil {
-		return err
+		return restoredEntry{}, err
 	}
 	root, bibliography := restore.current.rootDocument, restore.current.bibliography
-	if pathname == input.Path && added.kind == "doc" {
+	if targetPath == pathname && added.kind == "doc" {
 		if selected.id != "" && selected.id == root || root == "" && prior.id == restore.target.rootDocument {
 			root = added.id
 		}
 		if selected.id != "" && selected.id == bibliography || bibliography == "" && prior.id == restore.target.bibliography {
 			bibliography = added.id
 		}
-	} else if pathname == input.Path && added.kind == "file" {
+	} else if targetPath == pathname && added.kind == "file" {
 		if selected.id != "" && selected.id == root {
 			root = ""
 		}
@@ -147,11 +155,10 @@ func (s *Service) restoreFile(w http.ResponseWriter, r *http.Request, tx *sql.Tx
 		}
 	}
 	if err := restore.commit(ctx, tx, root, bibliography); err != nil {
-		return err
+		return restoredEntry{}, err
 	}
 	s.publishRestoration(ctx, restore)
-	sendJSON(w, restoredEntry{ID: added.id, Type: added.kind})
-	return nil
+	return restoredEntry{ID: added.id, Type: added.kind}, nil
 }
 
 func (s *Service) restoreProject(w http.ResponseWriter, r *http.Request, tx *sql.Tx, access projectAccess) error {
@@ -165,18 +172,27 @@ func (s *Service) restoreProject(w http.ResponseWriter, r *http.Request, tx *sql
 	if input.Version == nil || *input.Version < 0 {
 		return projects.ErrInvalid
 	}
-	ctx := r.Context()
-	restore, err := beginRestore(ctx, tx, access, *input.Version)
+
+	result, err := s.restoreProjectVersion(r.Context(), tx, access, *input.Version)
 	if err != nil {
 		return err
+	}
+	sendJSON(w, result)
+	return nil
+}
+
+func (s *Service) restoreProjectVersion(ctx context.Context, tx *sql.Tx, access projectAccess, version int64) ([]restoredEntry, error) {
+	restore, err := beginRestore(ctx, tx, access, version)
+	if err != nil {
+		return nil, err
 	}
 	restore.origin.Kind = "project-restore"
-	restore.review, err = reviewhistory.Read(ctx, tx, access.id, *input.Version, "")
+	restore.review, err = reviewhistory.Read(ctx, tx, access.id, version, "")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := restore.removeObstructions(ctx, tx); err != nil {
-		return err
+		return nil, err
 	}
 
 	result := []restoredEntry{}
@@ -189,7 +205,7 @@ func (s *Service) restoreProject(w http.ResponseWriter, r *http.Request, tx *sql
 		current := restore.result[pathname]
 		if current.id != "" && (current.kind == "doc" || !equivalent(current, prior)) {
 			if err := restore.remove(ctx, tx, current); err != nil {
-				return err
+				return nil, err
 			}
 			current = entry{}
 		}
@@ -200,7 +216,7 @@ func (s *Service) restoreProject(w http.ResponseWriter, r *http.Request, tx *sql
 			}
 			current, err = restore.add(ctx, tx, prior, restore.result[parent].id, pathname)
 			if err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if current.kind != "folder" {
@@ -220,14 +236,13 @@ func (s *Service) restoreProject(w http.ResponseWriter, r *http.Request, tx *sql
 		}
 	}
 	if err := restore.removePaths(ctx, tx, extras); err != nil {
-		return err
+		return nil, err
 	}
 	if err := restore.commit(ctx, tx, root, bibliography); err != nil {
-		return err
+		return nil, err
 	}
 	s.publishRestoration(ctx, restore)
-	sendJSON(w, result)
-	return nil
+	return result, nil
 }
 
 func equivalent(current, prior entry) bool {

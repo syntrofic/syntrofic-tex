@@ -71,6 +71,7 @@ type label struct {
 	Comment   string `json:"comment"`
 	Created   string `json:"created_at"`
 	ChangedAt int64  `json:"lastUpdatedTimestamp"`
+	savedBy   *string
 }
 
 type projectAccess struct {
@@ -205,7 +206,8 @@ func (s *Service) fileBytes(ctx context.Context, tx *sql.Tx, project string, ite
 func readLabels(ctx context.Context, tx *sql.Tx, project string) ([]label, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT l.id, l.version, coalesce(l.user_id, ''), l.comment, l.created_at, r.changed_at,
-		       coalesce(nullif(trim(concat_ws(' ', u.first_name, u.last_name)), ''), nullif(u.email, ''), 'Anonymous')
+		       coalesce(nullif(trim(concat_ws(' ', u.first_name, u.last_name)), ''), nullif(u.email, ''), 'Anonymous'),
+		       coalesce(u.email,''),coalesce(u.first_name,''),coalesce(u.last_name,'')
 		  FROM syntrofic_tex.history_labels l
 		  JOIN syntrofic_tex.history_revisions r ON (r.project_id, r.version) = (l.project_id, l.version)
 		  LEFT JOIN syntrofic_tex.users u ON u.id = l.user_id
@@ -218,11 +220,13 @@ func readLabels(ctx context.Context, tx *sql.Tx, project string) ([]label, error
 	for rows.Next() {
 		var item label
 		var created, changed time.Time
-		if err := rows.Scan(&item.ID, &item.Version, &item.UserID, &item.Comment, &created, &changed, &item.UserName); err != nil {
+		var author user
+		if err := rows.Scan(&item.ID, &item.Version, &item.UserID, &item.Comment, &created, &changed, &item.UserName, &author.Email, &author.FirstName, &author.LastName); err != nil {
 			return nil, err
 		}
 		item.Created = timestamp(created)
 		item.ChangedAt = changed.UnixMilli()
+		item.savedBy = versionAuthor(&author)
 		items = append(items, item)
 	}
 	return items, rows.Err()
