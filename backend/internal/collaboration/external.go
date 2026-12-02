@@ -14,6 +14,16 @@ import (
 // ReplaceDocumentInTx applies an externally replaced document to its existing
 // ygo state. The caller already holds the project lock and write permission.
 func (store *Store) ReplaceDocumentInTx(ctx context.Context, tx *sql.Tx, projectID, documentID, author, after string) (projects.UploadedDocument, error) {
+	return store.replaceDocumentInTx(ctx, tx, projectID, documentID, author, after, true)
+}
+
+// ReplaceGitDocumentInTx updates the collaboration state without advancing
+// the project revision. The caller records one revision for the whole push.
+func (store *Store) ReplaceGitDocumentInTx(ctx context.Context, tx *sql.Tx, projectID, documentID, author, after string) (projects.UploadedDocument, error) {
+	return store.replaceDocumentInTx(ctx, tx, projectID, documentID, author, after, false)
+}
+
+func (store *Store) replaceDocumentInTx(ctx context.Context, tx *sql.Tx, projectID, documentID, author, after string, advanceProject bool) (projects.UploadedDocument, error) {
 	key := documentKey{project: projectID, document: documentID}
 	result := projects.UploadedDocument{ID: documentID, AuthorID: author, After: after}
 	if err := tx.QueryRowContext(ctx, `SELECT version,body FROM syntrofic_tex.project_entries
@@ -68,7 +78,7 @@ func (store *Store) ReplaceDocumentInTx(ctx context.Context, tx *sql.Tx, project
 	if len(updates) == 0 {
 		result.Update = merged
 	}
-	if _, err := saveMaterialized(ctx, tx, key, author, after, merged); err != nil {
+	if _, err := writeMaterialized(ctx, tx, key, author, after, merged, advanceProject); err != nil {
 		return result, err
 	}
 	result.Version++
