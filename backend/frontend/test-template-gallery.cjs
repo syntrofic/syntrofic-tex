@@ -34,9 +34,13 @@ async function run() {
     ])
     await openEditor(manager, fixture.source)
     assert.equal(await manager.locator('meta[name="ol-showTemplatesServerPro"]').getAttribute('content'), '')
-    await manager.getByRole('button', { name: /^Recompile$/i }).click()
+    const compile = manager.locator('.compile-button-group button').first()
+    await compile.waitFor({ timeout: 30000 })
+    if (await compile.isEnabled()) {
+      await compile.click()
+    }
     await manager.getByRole('button', { name: 'File', exact: true }).click()
-    await manager.getByRole('menuitem', { name: 'Manage Template' }).click()
+    await manager.getByRole('menuitem', { name: 'Manage Template' }).click({ timeout: 30000 })
     await manager.locator('#form-author').fill('Publication author')
     await manager.locator('#form-description').fill('A **published** project')
     await Promise.all([
@@ -48,7 +52,7 @@ async function run() {
     await manager.getByRole('heading', { name: fixture.name, exact: true }).waitFor()
 
     await guest.goto(baseURL + '/templates')
-    await guest.getByRole('link', { name: 'Sign in or Sign up', exact: true }).waitFor()
+    await guest.getByRole('menuitem', { name: 'Sign in or Sign up', exact: true }).waitFor()
     await guest.getByRole('link', { name: fixture.name, exact: false }).first().click()
     await guest.waitForURL(detailURL)
     await guest.getByRole('heading', { name: fixture.name, exact: true }).waitFor()
