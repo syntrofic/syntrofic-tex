@@ -134,6 +134,17 @@ func TestProductProjectListUsesPostgreSQLSession(t *testing.T) {
 	checkStatus(request("GET", "/system/messages", "", "", true), 200)
 	checkStatus(request("GET", "/project/"+result.ID+"/metadata", "", "", true), 200)
 	if os.Getenv("SYNTROFIC_TEX_PRODUCT_TEST_REAL_COMPILE") == "1" {
+		wordCountURL := "/project/" + result.ID + "/wordcount?rootResourcePath=%2Fmain.tex"
+		checkStatus(request("GET", wordCountURL, "", "", false), http.StatusUnauthorized)
+		countReply := request("GET", wordCountURL, "", "", true)
+		checkStatus(countReply, http.StatusOK)
+		var count struct {
+			TeXCount compilejobs.WordCount `json:"texcount"`
+		}
+		if err := json.Unmarshal(countReply.Body.Bytes(), &count); err != nil ||
+			count.TeXCount.Headers != 2 || count.TeXCount.HeadWords != 5 || count.TeXCount.Errors != 0 {
+			t.Fatalf("upstream word count contract did not include the document heading: %s", countReply.Body)
+		}
 		compiled := request("POST", "/project/"+result.ID+"/compile", `{"stopOnFirstError":true}`, meta[1], true)
 		checkStatus(compiled, 200)
 		var build struct {

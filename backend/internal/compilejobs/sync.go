@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 )
 
 const syncQueue = "tex_synctex"
@@ -137,16 +136,8 @@ func (s *Service) syncHTTP(fromCode bool) func(http.ResponseWriter, *http.Reques
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		payload := syncArgs{BuildID: buildID, ProjectID: projectID, UserID: userID, Query: query}
-		inserted, err := s.queue.Insert(ctx, payload, &river.InsertOpts{Queue: syncQueue, MaxAttempts: 1})
-		if err != nil {
-			writeHTTPError(w, err)
-			return
-		}
-		result, err := s.waitSync(ctx, inserted.Job.ID)
-		if err != nil {
-			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			_, _ = s.queue.JobCancel(cleanup, inserted.Job.ID)
-			stop()
+		var result syncResult
+		if err := s.runTool(ctx, syncQueue, payload, &result); err != nil {
 			writeHTTPError(w, err)
 			return
 		}
@@ -166,32 +157,6 @@ func (s *Service) syncHTTP(fromCode bool) func(http.ResponseWriter, *http.Reques
 			reply["code"] = append([]CodePosition{}, result.Positions.Code...)
 		}
 		_ = json.NewEncoder(w).Encode(reply)
-	}
-}
-
-func (s *Service) waitSync(ctx context.Context, id int64) (syncResult, error) {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		job, err := s.queue.JobGet(ctx, id)
-		if err != nil {
-			return syncResult{}, err
-		}
-		switch job.State {
-		case rivertype.JobStateCancelled, rivertype.JobStateDiscarded:
-			return syncResult{}, errors.New("SyncTeX job failed")
-		case rivertype.JobStateCompleted:
-			var meta struct {
-				Output syncResult `json:"output"`
-			}
-			err := json.Unmarshal(job.Metadata, &meta)
-			return meta.Output, err
-		}
-		select {
-		case <-ctx.Done():
-			return syncResult{}, ctx.Err()
-		case <-ticker.C:
-		}
 	}
 }
 

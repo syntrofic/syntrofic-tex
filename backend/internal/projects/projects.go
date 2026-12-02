@@ -572,17 +572,30 @@ type Snapshot struct {
 // Snapshot reads an authorized project's complete set of files in one PostgreSQL snapshot.
 // Paths are relative to the compile root. The revision and document versions identify the exact input read.
 func (s *Service) Snapshot(ctx context.Context, userID, projectID string) (Snapshot, error) {
-	return s.snapshot(ctx, userID, projectID, false)
+	return s.snapshot(ctx, userID, projectID, snapshotAll)
 }
 
 // SnapshotForCompile retains a verified image reference with a size and SHA-256.
 // The worker resolves image bytes in memory immediately before writing them to
 // its temporary build directory.
 func (s *Service) SnapshotForCompile(ctx context.Context, userID, projectID string) (Snapshot, error) {
-	return s.snapshot(ctx, userID, projectID, true)
+	return s.snapshot(ctx, userID, projectID, snapshotReferences)
 }
 
-func (s *Service) snapshot(ctx context.Context, userID, projectID string, byReference bool) (Snapshot, error) {
+// SnapshotForWordCount reads the confirmed source files without retrieving attachments.
+func (s *Service) SnapshotForWordCount(ctx context.Context, userID, projectID string) (Snapshot, error) {
+	return s.snapshot(ctx, userID, projectID, snapshotText)
+}
+
+type snapshotMode int
+
+const (
+	snapshotAll snapshotMode = iota
+	snapshotReferences
+	snapshotText
+)
+
+func (s *Service) snapshot(ctx context.Context, userID, projectID string, mode snapshotMode) (Snapshot, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return Snapshot{}, err
@@ -601,6 +614,9 @@ func (s *Service) snapshot(ctx context.Context, userID, projectID string, byRefe
 		Png2PDF: p.png2pdf, Files: []SnapshotFile{},
 	}
 	for _, file := range walkEntries(rootID, children) {
+		if mode == snapshotText && file.kind != "doc" {
+			continue
+		}
 		content := []byte(file.body)
 		if file.kind == "file" {
 			content, err = s.attachmentBytes(ctx, file.entry)
@@ -613,7 +629,7 @@ func (s *Service) snapshot(ctx context.Context, userID, projectID string, byRefe
 		}
 		item := SnapshotFile{ID: file.id, Path: file.path, Kind: file.kind, Version: file.version, Content: content}
 		bundledImage := file.kind == "file" && file.asset != uploadedAsset
-		if byReference && (file.imageObjectID != "" || bundledImage) {
+		if mode == snapshotReferences && (file.imageObjectID != "" || bundledImage) {
 			digest := sha256.Sum256(content)
 			item.Image = &SnapshotImage{ObjectID: file.imageObjectID, SHA256: hex.EncodeToString(digest[:]), Size: len(content)}
 			if bundledImage {

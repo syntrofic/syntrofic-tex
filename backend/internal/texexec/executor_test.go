@@ -138,5 +138,9 @@ func TestPinnedSandboxCompiler(t *testing.T) {
 		if err != nil || len(reverse.Code) == 0 || reverse.Code[0].File != "article/chapter.tex" || reverse.Code[0].Line != 3 {
 			t.Fatalf("PDF to nested source: %+v, %v", reverse, err)
 		}
+		count, err := executor.WordCount(t.Context(), project)
+		if err != nil || count.TextWords != 4 || count.Errors != 0 {
+			t.Fatalf("word count with included nested file: %+v, %v", count, err)
+		}
 	})
 }

@@ -54,6 +54,7 @@ func (s *Service) register(mux *http.ServeMux, userID func(*http.Request) (strin
 	handle("GET /project/{projectID}/compile/{buildID}", s.statusHTTP)
 	handle("GET /project/{projectID}/sync/code", s.syncHTTP(true))
 	handle("GET /project/{projectID}/sync/pdf", s.syncHTTP(false))
+	handle("GET /project/{projectID}/wordcount", s.wordCountHTTP)
 	handle("GET /project/{projectID}/build/{buildID}/output/{filename}", s.artifactHTTP)
 	handle("GET /project/{projectID}/user/{compileUserID}/build/{buildID}/output/{filename}", s.artifactHTTP)
 	handle("GET /download/project/{projectID}/build/{buildID}/output/output.pdf", s.downloadPDF)
