@@ -174,14 +174,17 @@ func (e *Executor) runSandboxCustom(ctx context.Context, directory string, timeo
 	name := filepath.Base(directory)
 
 	// A deadline during create can leave a container behind. Naming it first
-	// permits cleanup even if Docker's client never reports its ID.
+	// permits cleanup even if Docker's client never reports its ID. Removal
+	// runs asynchronously: container names are unique per staged build, so
+	// the caller does not need to wait for teardown before publishing the
+	// result (gVisor container removal otherwise adds visible latency to
+	// every compile).
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		if output, deleteErr := e.docker(cleanup, "rm", "--force", name); deleteErr != nil &&
-			!bytes.Contains(output, []byte("No such container")) {
-			err = errors.Join(err, fmt.Errorf("remove TeX sandbox: %w", deleteErr))
-		}
+		go func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			_, _ = e.docker(cleanup, "rm", "--force", name)
+		}()
 	}()
 
 	sandbox := []string{"create",
