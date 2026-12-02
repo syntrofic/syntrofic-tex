@@ -63,6 +63,9 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 	handle("DELETE /tag/{tagID}/project/{projectID}", s.updateTagProjectsHTTP(false, false))
 	handle("POST /tag/{tagID}/projects/remove", s.updateTagProjectsHTTP(false, true))
 	handle("POST /project/{projectID}/rename", s.renameProjectHTTP)
+	for _, prefix := range []string{"/project", "/Project"} {
+		handle("POST "+prefix+"/{projectID}/clone", s.cloneProjectHTTP)
+	}
 	register("POST /project/{projectID}/settings", guestWriteAccess, s.settingsHTTP)
 	for _, state := range []string{"archive", "trash"} {
 		for _, method := range []string{http.MethodPost, http.MethodDelete} {
