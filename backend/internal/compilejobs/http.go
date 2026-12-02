@@ -16,12 +16,13 @@ import (
 )
 
 type compileRequest struct {
-	RootDocumentID   string `json:"rootDoc_id"`
-	RootResourcePath string `json:"rootResourcePath"`
-	Compiler         string `json:"compiler"`
-	Draft            bool   `json:"draft"`
-	StopOnFirstError bool   `json:"stopOnFirstError"`
-	Png2PDF          *bool  `json:"png2pdf"`
+	RootDocumentID      string `json:"rootDoc_id"`
+	RootResourcePath    string `json:"rootResourcePath"`
+	Compiler            string `json:"compiler"`
+	Draft               bool   `json:"draft"`
+	StopOnFirstError    bool   `json:"stopOnFirstError"`
+	Png2PDF             *bool  `json:"png2pdf"`
+	IncrementalCompiles *bool  `json:"incrementalCompilesEnabled"`
 }
 
 type response struct {
@@ -55,6 +56,7 @@ func (s *Service) register(mux *http.ServeMux, userID func(*http.Request) (strin
 	handle("GET /project/{projectID}/sync/code", s.syncHTTP(true))
 	handle("GET /project/{projectID}/sync/pdf", s.syncHTTP(false))
 	handle("GET /project/{projectID}/wordcount", s.wordCountHTTP)
+	handle("DELETE /project/{projectID}/output", s.clearPreviewHTTP)
 	handle("GET /project/{projectID}/build/{buildID}/output/{filename}", s.artifactHTTP)
 	handle("GET /project/{projectID}/user/{compileUserID}/build/{buildID}/output/{filename}", s.artifactHTTP)
 	handle("GET /download/project/{projectID}/build/{buildID}/output/output.pdf", s.downloadPDF)
@@ -91,7 +93,9 @@ func (s *Service) compileHTTP(w http.ResponseWriter, r *http.Request, userID str
 		return
 	}
 	input.FileLineErrors = r.URL.Query().Get("file_line_errors") == "true"
-	id, err := s.submit(r.Context(), userID, input)
+	allowCache := r.URL.Query().Get("auto_compile") == "true" &&
+		(options.IncrementalCompiles == nil || *options.IncrementalCompiles)
+	id, err := s.submit(r.Context(), userID, input, allowCache)
 	if errors.Is(err, errBusy) {
 		writeJSON(w, response{Status: "too-recently-compiled"})
 		return
@@ -174,6 +178,14 @@ func prepareInput(snapshot projects.Snapshot, request compileRequest) (Input, er
 
 func (s *Service) cancelHTTP(w http.ResponseWriter, r *http.Request, userID string) {
 	if err := s.cancel(r.Context(), userID, r.PathValue("projectID")); err != nil {
+		writeHTTPError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Service) clearPreviewHTTP(w http.ResponseWriter, r *http.Request, userID string) {
+	if err := s.clearPreview(r.Context(), userID, r.PathValue("projectID")); err != nil {
 		writeHTTPError(w, err)
 		return
 	}

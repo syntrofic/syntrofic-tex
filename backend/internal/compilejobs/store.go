@@ -33,10 +33,7 @@ type build struct {
 
 func (b build) active() bool { return b.Status == statusQueued || b.Status == statusRunning }
 
-func (s *Service) submit(ctx context.Context, userID string, input Input) (string, error) {
-	var random [12]byte
-	rand.Read(random[:])
-	input.BuildID = hex.EncodeToString(random[:])
+func (s *Service) submit(ctx context.Context, userID string, input Input, allowCache bool) (string, error) {
 	input.Snapshot.Files = slices.Clone(input.Snapshot.Files)
 	for i := range input.Snapshot.Files {
 		file := &input.Snapshot.Files[i]
@@ -48,6 +45,8 @@ func (s *Service) submit(ctx context.Context, userID string, input Input) (strin
 	if err != nil {
 		return "", err
 	}
+	// Bump the cache version if the bundled engine or output semantics change.
+	cacheKey := previewKey(data)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -56,6 +55,19 @@ func (s *Service) submit(ctx context.Context, userID string, input Input) (strin
 	projectID := input.Snapshot.ProjectID
 	if err := lockMembership(ctx, tx, userID, projectID); err != nil {
 		return "", err
+	}
+	if allowCache {
+		var id string
+		err := tx.QueryRowContext(ctx, `
+			SELECT id FROM syntrofic_tex.compile_builds
+			WHERE project_id = $1 AND user_id = $2 AND cache_key = $3 AND status = 'success'
+			ORDER BY finished_at DESC LIMIT 1`, projectID, userID, cacheKey).Scan(&id)
+		if err == nil {
+			return id, tx.Commit()
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
 	}
 	// Close a stranded build before checking the active-build constraint. River
 	// records terminal state even if a worker dies before publishing a result.
@@ -68,19 +80,22 @@ func (s *Service) submit(ctx context.Context, userID string, input Input) (strin
 		  AND r.id = b.river_job_id AND r.state IN ('completed', 'discarded', 'cancelled')`, projectID, userID); err != nil {
 		return "", err
 	}
+	var random [12]byte
+	rand.Read(random[:])
+	buildID := hex.EncodeToString(random[:])
 	var id string
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO syntrofic_tex.compile_builds (id, project_id, user_id, revision, input, status)
-		VALUES ($1, $2, $3, $4, $5, 'queued')
+		INSERT INTO syntrofic_tex.compile_builds (id, project_id, user_id, revision, input, cache_key, status)
+		VALUES ($1, $2, $3, $4, $5, $6, 'queued')
 		ON CONFLICT (project_id, user_id) WHERE status IN ('queued', 'running') DO NOTHING
-		RETURNING id`, input.BuildID, projectID, userID, input.Snapshot.Revision, data).Scan(&id)
+		RETURNING id`, buildID, projectID, userID, input.Snapshot.Revision, data, cacheKey).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", errBusy
 	}
 	if err != nil {
 		return "", err
 	}
-	job, err := s.queue.InsertTx(ctx, tx, compileArgs{BuildID: input.BuildID}, &river.InsertOpts{Queue: queueName, MaxAttempts: 3})
+	job, err := s.queue.InsertTx(ctx, tx, compileArgs{BuildID: id}, &river.InsertOpts{Queue: queueName, MaxAttempts: 3})
 	if err != nil {
 		return "", err
 	}
@@ -88,6 +103,32 @@ func (s *Service) submit(ctx context.Context, userID string, input Input) (strin
 		return "", err
 	}
 	return id, tx.Commit()
+}
+
+func previewKey(input []byte) string {
+	hash := sha256.New()
+	hash.Write([]byte("texlive-2026.1-sandbox-v1\x00"))
+	hash.Write(input)
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+func (s *Service) clearPreview(ctx context.Context, userID, projectID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := lockMembership(ctx, tx, userID, projectID); err != nil {
+		return err
+	}
+	// The preview may still be open in another tab. Drop reuse eligibility
+	// while leaving old build identifiers and their authorized downloads valid.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE syntrofic_tex.compile_builds SET cache_key = NULL
+		WHERE project_id = $1 AND user_id = $2 AND cache_key IS NOT NULL`, projectID, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func lockMembership(ctx context.Context, tx *sql.Tx, userID, projectID string) error {
@@ -173,6 +214,10 @@ func (s *Service) claim(ctx context.Context, buildID string, attempt int) (Input
 	}
 	if err := json.Unmarshal(data, &input); err != nil {
 		return Input{}, errors.New("invalid stored compile input")
+	}
+	// Older rows also kept their build identifier inside the captured JSON.
+	if input.BuildID == "" {
+		input.BuildID = buildID
 	}
 	return input, nil
 }

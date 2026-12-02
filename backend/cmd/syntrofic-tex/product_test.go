@@ -200,6 +200,33 @@ func TestProductProjectListUsesPostgreSQLSession(t *testing.T) {
 		checkStatus(request("GET", syncBase+"code?"+sourceQuery.Encode(), "", "", true), http.StatusBadRequest)
 		sourceQuery.Set("file", "missing.tex")
 		checkStatus(request("GET", syncBase+"code?"+sourceQuery.Encode(), "", "", true), http.StatusNotFound)
+
+		projectPath := "/project/" + result.ID
+		autoCompileURL := projectPath + "/compile?auto_compile=true"
+		readBuildID := func(reply *httptest.ResponseRecorder) string {
+			t.Helper()
+			checkStatus(reply, http.StatusOK)
+			var result struct {
+				ID     string `json:"buildId"`
+				Status string `json:"status"`
+			}
+			if err := json.Unmarshal(reply.Body.Bytes(), &result); err != nil ||
+				result.ID == "" || result.Status != compilejobs.StatusSuccess {
+				t.Fatalf("preview compile failed: %s", reply.Body)
+			}
+			return result.ID
+		}
+		const sameOptions = `{"stopOnFirstError":true}`
+		if cached := readBuildID(request("POST", autoCompileURL, sameOptions, meta[1], true)); cached != build.ID {
+			t.Fatalf("automatic compile did not reuse the identical snapshot: %s", cached)
+		}
+		clearURL := projectPath + "/output"
+		checkStatus(request("DELETE", clearURL, "", "", true), http.StatusForbidden)
+		checkStatus(request("DELETE", clearURL, "", meta[1], true), http.StatusOK)
+		if fresh := readBuildID(request("POST", autoCompileURL, sameOptions, meta[1], true)); fresh == build.ID {
+			t.Fatal("clearing the preview cache reused an old build")
+		}
+		checkStatus(request("GET", projectPath+"/build/"+build.ID+"/output/output.pdf", "", "", true), http.StatusOK)
 	}
 
 	if chrome := os.Getenv("SYNTROFIC_TEX_CHROME"); chrome != "" {

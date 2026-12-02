@@ -34,7 +34,7 @@ const (
 
 // Input contains the exact project revision and options captured on submission.
 type Input struct {
-	BuildID          string
+	BuildID          string `json:",omitempty"`
 	Snapshot         projects.Snapshot
 	Draft            bool
 	StopOnFirstError bool
