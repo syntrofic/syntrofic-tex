@@ -101,7 +101,7 @@ func TestProductProjectMCP(t *testing.T) {
 	if w := request(http.MethodPost, endpoint, "", owner); w.Code != http.StatusUnauthorized {
 		t.Fatalf("cookie alone accessed a bearer endpoint: %d", w.Code)
 	}
-	if w := request(http.MethodPost, endpoint, outsiderToken, owner); w.Code != http.StatusNotFound {
+	if w := request(http.MethodPost, endpoint, outsiderToken, owner); w.Code != http.StatusForbidden {
 		t.Fatalf("unrelated token received status %d", w.Code)
 	}
 	session := func(token string) *mcp.ClientSession {

@@ -113,7 +113,9 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
 	role, restricted, err := s.projects.ProjectRole(r.Context(), user, projectID)
 	if errors.Is(err, projects.ErrNotFound) || errors.Is(err, projects.ErrForbidden) {
-		writeError(w, http.StatusNotFound, "Project not found")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "restricted"})
 		return
 	}
 	if err != nil {
@@ -199,8 +201,10 @@ func consumeToolRate(ctx context.Context, a actor, tool string) error {
 
 func toolLimit(tool string) (points, seconds int) {
 	switch tool {
-	case "compile", "get_compile_log":
+	case "compile":
 		return 200, 600
+	case "get_compile_log":
+		return 1000, 3600
 	case "restore_project":
 		return 10, 60
 	case "send_chat_message":

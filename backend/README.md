@@ -71,6 +71,8 @@ go run ./cmd/syntrofic-tex-import -source local-ayakaleaf -data /path/to/source/
 
 将已通过 Casdoor 登录的站内账号 ID 加入 `SYNTROFIC_TEX_ADMIN_USER_IDS`，使用逗号分隔。配置的管理员通过原版页面查看用户和项目、处理保留的回收站数据、管理 AI 权限与用量、清除站内会话并查看审计记录。账号身份和登录凭据由 Casdoor 管理。
 
+设置 `SYNTROFIC_TEX_PROJECT_RETENTION_DAYS=90` 可自动过期已永久删除并保留满 90 天的项目。未设置或为 `0` 时保留这些项目供管理员处理。已排入清理队列的项目图片会在确认没有其他项目或历史版本引用后删除。
+
 管理后台需要同一份本地前端构建。设置 `SYNTROFIC_TEX_ADMIN_PRODUCT_TEST_DATABASE_URL` 与 `SYNTROFIC_TEX_ADMIN_TEST_FRONTEND_DIR` 可运行 `TestProductOriginalAdminPages`，使用本地模拟 OIDC 和独立的 PostgreSQL 数据库。
 
 ## Dropbox 同步

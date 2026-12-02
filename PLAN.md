@@ -57,7 +57,7 @@ AI 和远端存储集成在第四阶段按上游协议、数据格式和实例�
 - 真实 Pandoc 3.9 和 gVisor 通过了 Word 与 Markdown 导入、Word/Markdown/HTML 导出、中文与内嵌图片往返。Chrome 从原版菜单导入 Markdown 并下载了 Word 文件。
 - 本机运行 Ayakaleaf Pro 6.3.4 ARM64 镜像作为对照。普通账号、同一示例项目、Chrome 浅色模式与 1400×900 视口下，项目列表和编辑器首屏的截图逐像素一致。浏览器另行验证了系统主题切换和原版符号面板的插入操作。 [上游镜像](https://github.com/ayaka-notes/ayakaleaf-pro/pkgs/container/overleaf-pro)
 - 已迁移模板发布、公开浏览、模板版本 PDF 和 ZIP、复制为项目以及管理操作。Chrome 已从原版编辑器走通编译、发布、浏览、下载、复制、修改及删除，并由真实 TeX Live 和 Poppler 沙箱生成 PDF 和预览。
-- Python Runner 的 Go API 和 River worker 已通过本地 PostgreSQL 与 gVisor 验证。固定 Jupyter SciPy 镜像通过科学计算依赖、实时输出和停止运行测试。Chrome 已在原版面板验证即时编辑、运行、实时输出、停止和嵌套文件回写。镜像预装科学计算依赖，Pyodide 的浏览器专用 JavaScript API 和运行时联网安装仍待处理。
+- Python Runner 的 Go API 和 River worker 已通过本地 PostgreSQL 与 gVisor 验证。固定 Jupyter SciPy 镜像通过科学计算依赖、实时输出和停止运行测试。Chrome 已在原版面板验证即时编辑、运行、实时输出、停止和嵌套文件回写。镜像预装科学计算依赖，Pyodide 的浏览器专用 JavaScript API 和完整的内置包覆盖仍待对照。
 - 已用固定版本的 Ayakaleaf MongoDB 快照验证迁移预检、正式写入与重复执行，并用独立的 PostgreSQL 源、目标库验证旧版数字历史 ID 和已确认历史分片。导入器保留项目和文件 ID、成员、附件、快照、作者、标签、聊天及批注和修订。历史元数据可来自 MongoDB 或旧 PostgreSQL，同批导出的历史对象与附件都从本地磁盘读取。
 - Git Bridge 已通过标准 Git 客户端、生效的个人令牌及 PostgreSQL 集成测试，验证克隆、推送、拉取在线编辑和即时撤销令牌。并发在线编辑时拒绝覆盖，并保留浏览器已有的文档 ID。
 - 项目 MCP 复用同一 Git 令牌，保留原版 33 个工具的入口。文件、新建目录、项目设置、聊天、评论、修订、历史和编译均从 Go 使用同一项目数据与权限。编译输出签名链接有效期为五分钟，使用本地 PostgreSQL、River 和官方 MCP 客户端验证。
