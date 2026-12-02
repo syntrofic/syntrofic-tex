@@ -20,6 +20,7 @@ Syntrofic TeX 基于 [Ayakaleaf Pro `pro-v6.3.4`](https://github.com/ayaka-notes
 | Go 主服务 | Go 标准库 `net/http` | 提供页面入口、静态资源和 API。组装身份、项目、协作、历史、文件、编译 API 和集成模块。 [net/http](https://pkg.go.dev/net/http) |
 | 身份认证 | Casdoor、`go-oidc`、`golang.org/x/oauth2` | 页面只提供一个「登录或注册」入口并直跳 Casdoor。采用授权码和 PKCE S256，校验 `state`、`nonce`、签名、`iss` 和 `aud`。以 `(iss, sub)` 唯一绑定用户，邮箱用作联系信息。 [go-oidc](https://github.com/coreos/go-oidc) · [Go OAuth2](https://pkg.go.dev/golang.org/x/oauth2) |
 | 项目与权限 | Go 业务模块、PostgreSQL | 定义项目、文件树、成员角色和邀请。项目权限统一覆盖 HTTP、协作连接、历史、下载和 Git 入口。 |
+| 项目 MCP | 官方 Go MCP SDK、Git Bridge 令牌 | 复用项目权限、历史、实时协作和编译服务，提供原版 33 个工具。编译产物链接使用独立密钥签名并在下载时复核权限。 [Go MCP SDK](https://github.com/modelcontextprotocol/go-sdk) |
 | 实时协作 | Deln0r/ygo，原型固定 `v1.57.0` | 主服务和 Go/Wasm 共用并发合并核心，按文件同步正文。接入在线状态、光标、撤销、断线重连及持久化后的保存确认。 [ygo 源码](https://github.com/Deln0r/ygo/tree/v1.57.0) |
 | 版本历史、批注与修订追踪 | ygo 文档快照与相对位置、PostgreSQL | 定义项目整体修订、作者、恢复规则和批注权限。跨文件版本由项目层管理，批注锚点随正文编辑移动。 [ygo 源码](https://github.com/Deln0r/ygo/tree/v1.57.0) |
 | 数据访问与迁移 | PostgreSQL、pgx、goose | 各模块定义数据接口、表结构、事务与迁移。Ayakaleaf 数据按导入流程映射到新模型。 [pgx](https://github.com/jackc/pgx) · [goose](https://github.com/pressly/goose) |
@@ -59,13 +60,16 @@ AI 和远端存储集成在第四阶段按上游协议、数据格式和实例�
 - Python Runner 的 Go API 和 River worker 已通过本地 PostgreSQL 与 gVisor 验证。固定 Jupyter SciPy 镜像通过科学计算依赖、实时输出和停止运行测试。Chrome 已在原版面板验证即时编辑、运行、实时输出、停止和嵌套文件回写。镜像预装科学计算依赖，Pyodide 的浏览器专用 JavaScript API 和运行时联网安装仍待处理。
 - 已用固定版本的 Ayakaleaf MongoDB 快照验证迁移预检、正式写入与重复执行，并用独立的 PostgreSQL 源、目标库验证旧版数字历史 ID 和已确认历史分片。导入器保留项目和文件 ID、成员、附件、快照、作者、标签、聊天及批注和修订。历史元数据可来自 MongoDB 或旧 PostgreSQL，同批导出的历史对象与附件都从本地磁盘读取。
 - Git Bridge 已通过标准 Git 客户端、生效的个人令牌及 PostgreSQL 集成测试，验证克隆、推送、拉取在线编辑和即时撤销令牌。并发在线编辑时拒绝覆盖，并保留浏览器已有的文档 ID。
+- 项目 MCP 复用同一 Git 令牌，保留原版 33 个工具的入口。文件、新建目录、项目设置、聊天、评论、修订、历史和编译均从 Go 使用同一项目数据与权限。编译输出签名链接有效期为五分钟，使用本地 PostgreSQL、River 和官方 MCP 客户端验证。
 - Zotero 和 Mendeley 已接上 Go 主服务。授权换发、个人与群组库、项目权限和 BibTeX 刷新通过本地模拟服务验收，原版 Chrome 已验证授权、群组库选择、导入、刷新和解绑。历史版本回退保留文献来源和导入者。
 - 原版项目列表和编辑器从 PostgreSQL 加载当前账号的标签。Chrome 验证了复制项目并保留选中标签，数据库测试覆盖新文件 ID、二进制附件、主文档、编译器及文献刷新权限。
 - 远端 Git 同步已接入主服务。真实本地 Gitea 验证了原版 Chrome 中的 OAuth 授权、文件导入和私有仓库导出，还验证了同步分歧及手动合并。GitHub 和 GitLab 的账号与仓库 API 通过本地协议模拟。
 - Dropbox 原版账户和编辑器面板已通过 Chrome 验证。本地模拟服务覆盖 OAuth、手动同步、签名 webhook、读写角色以及冲突时保留两份内容。
 - AI 的 Chat Completions、Responses、编译修复、工具调用续接和账号用量已通过本地模型模拟测试。Chrome 在原版助手面板验证同意、发出消息、读取流式回答和刷新后保留同意状态。
 - 原版回收站和多项目 ZIP 通过本地 Chrome 验证。移入与恢复仍按成员分别处理，已确认永久删除的项目保留受限数据，并断开现有协作连接。管理后台的用户、项目列表和详情已用 Chrome 打开，普通账号无法取得页面数据或入口。PostgreSQL 测试验证了 AI 权限与配额、会话撤销、管理审计以及回收站项目的管理员恢复。
-- 管理后台仍需补齐模板和文件的恢复及清理操作。编译配置、旧链接及个性设置的连续迁移与整体体验对照继续进行。
+- 管理后台已接入模板管理、从项目历史恢复已删除正文、管理员永久清除和按保留期过期。本地 PostgreSQL 验证了管理员权限、恢复后的新文档 ID、审计及图片服务失败后的重试。保留期可按实例配置。
+- 两个固定摘要的 TeX Live 配置已用 Chrome 与实际 gVisor 编译验证。透明 PNG 转成 PDF 后保留透明度及排版宽度。旧版数据导入已用 MongoDB 和 PostgreSQL 验证账户偏好、字典、标签、教程和映射后的分享链接，并在撤销后重跑导入确认链接继续失效。
+- 仍在逐项比对上游完整操作流程。跨年份 TeX Live、多主题和不同视口的截图、真实外部服务授权及 Pyodide 专有行为需要独立验收。
 
 ## 实施与验收
 

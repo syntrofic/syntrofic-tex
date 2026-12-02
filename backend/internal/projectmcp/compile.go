@@ -88,7 +88,7 @@ func (s *Service) addCompileTools(server *mcp.Server) {
 			if err != nil {
 				return nil, err
 			}
-			return strings.TrimSuffix(s.publicURL, "/") + "/project/" + actor.ProjectID + "/mcp/download/" + token, nil
+			return actor.Origin + "/project/" + actor.ProjectID + "/mcp/download/" + token, nil
 		})
 	addTool(server, "word_count", "Count words in the main document or a saved TeX file with TeXcount.",
 		func(ctx context.Context, input wordCountInput) (any, error) {

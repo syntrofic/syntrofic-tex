@@ -21,6 +21,10 @@ func (s *Service) publishUploadedDocument(ctx context.Context, projectID string,
 	s.mu.Unlock()
 	refs, err := s.documents.TrackedChanges(ctx, collaboration.Name(projectID, replacement.ID))
 	tracked := collaboration.CommitResult{Version: replacement.Version, Tracked: refs, TrackedChanged: err == nil}
+	source := replacement.Source
+	if source == "" {
+		source = "upload"
+	}
 	var operations []textops.Operation
 	for _, client := range clients {
 		if !s.activeSession(ctx, client) {
@@ -38,7 +42,7 @@ func (s *Service) publishUploadedDocument(ctx context.Context, projectID string,
 			}
 			_ = sendEvent(ctx, client.socket, "otUpdateApplied", map[string]any{
 				"v": replacement.Version - 1, "doc": replacement.ID, "op": operations,
-				"meta": map[string]string{"source": "upload", "user_id": author, "type": "external"},
+				"meta": map[string]string{"source": source, "user_id": author, "type": "external"},
 			})
 		}
 		s.sendTrackedChanges(ctx, client, replacement.ID, tracked)

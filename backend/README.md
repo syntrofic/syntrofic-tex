@@ -98,6 +98,10 @@ Zotero 和 Mendeley 各自设置客户端 ID 和密钥，主服务会在账户�
 
 使用 `SYNTROFIC_TEX_GIT_PROJECT_TEST_DATABASE_URL` 可在本机运行真实 Git 的克隆、推送、拉取和令牌撤销测试。
 
+同一个开关启用编辑器集成面板里的项目 MCP。客户端通过 Streamable HTTP 连接 `/project/<项目ID>/mcp`，使用 `Authorization: Bearer <Git 令牌>`。原版工具与编辑器共用项目权限、文件、审阅、聊天、历史和编译。
+
+需要通过 MCP 生成编译产物链接时，设置 `SYNTROFIC_TEX_MCP_DOWNLOAD_KEY` 为 32 字节随机密钥的无填充 Base64URL 编码，并设置 `SYNTROFIC_TEX_PUBLIC_URL`。链接有效期为五分钟，下载时再次校验签发人对该项目及该次构建的访问权限。用 `SYNTROFIC_TEX_MCP_PRODUCT_TEST_DATABASE_URL` 与 `SYNTROFIC_TEX_MCP_COMPILE_TEST_DATABASE_URL` 可分别运行本地整站和 River 验收。
+
 ## GitHub、GitLab 与 Gitea 项目同步
 
 为启用的服务填写 `SYNTROFIC_TEX_<PROVIDER>_SYNC_CLIENT_ID` 和 `SYNTROFIC_TEX_<PROVIDER>_SYNC_CLIENT_SECRET`，其中 `<PROVIDER>` 是 `GITHUB`、`GITLAB` 或 `GITEA`。设置 `SYNTROFIC_TEX_PUBLIC_URL`，在提供方登记 `/user/<provider>-sync/oauth2/callback` 回调。自建实例通过同一前缀的 `WEB_URL` 和可选的 `API_URL` 指定地址。

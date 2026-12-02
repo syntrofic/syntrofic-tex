@@ -36,6 +36,7 @@ type editorUploadResult struct {
 type UploadedDocument struct {
 	ID, AuthorID  string
 	Before, After string
+	Source        string
 	Version       int64
 	Update        []byte
 }

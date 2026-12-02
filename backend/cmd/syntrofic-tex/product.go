@@ -19,6 +19,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projectmcp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/realtime"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/references"
@@ -86,7 +87,12 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	gitBridgeEnabled := os.Getenv("SYNTROFIC_TEX_ENABLE_GIT_BRIDGE") == "true"
 	gitTokens := gitaccess.New(db, gitBridgeEnabled)
 	gitTokens.Register(router)
+	var downloadKey []byte
 	if gitBridgeEnabled {
+		downloadKey, err = projectmcp.ParseDownloadKey(os.Getenv("SYNTROFIC_TEX_MCP_DOWNLOAD_KEY"))
+		if err != nil {
+			return nil, fmt.Errorf("configure project MCP downloads: %w", err)
+		}
 		authenticate := func(ctx context.Context, token string) (string, error) {
 			user, err := gitTokens.Authenticate(ctx, token)
 			if errors.Is(err, gitaccess.ErrUnauthorized) {
@@ -161,7 +167,8 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	liveEditor.SetReview(review)
 	liveEditor.Register(router)
 	review.Register(router)
-	chat.New(db, liveEditor.PublishProjectEvent).Register(router)
+	projectChat := chat.New(db, liveEditor.PublishProjectEvent)
+	projectChat.Register(router)
 	projectHistory := history.New(db, projectService, liveEditor.PublishProjectEvent)
 	projectHistory.Register(router)
 	compilations, err := compilejobs.New(db, projectService)
@@ -246,7 +253,22 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	if dropbox != nil {
 		go dropbox.Run(ctx)
 	}
-	return identity.Middleware(projectService.GuestMiddleware(httpapp.ProtectSessionWrites(csrf, router))), nil
+	browser := identity.Middleware(projectService.GuestMiddleware(httpapp.ProtectSessionWrites(csrf, router)))
+	if !gitBridgeEnabled {
+		return browser, nil
+	}
+	public := http.NewServeMux()
+	public.Handle("/", browser)
+	mcpConfig := projectmcp.Config{
+		PublicURL: os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"), DownloadKey: downloadKey,
+		Projects: projectService, Documents: documents, Review: review, History: projectHistory,
+		Chat: projectChat, Compile: compilations,
+	}
+	if admins != nil {
+		mcpConfig.IsAdmin = admins.IsAdmin
+	}
+	projectmcp.New(db, gitTokens, mcpConfig).Register(public)
+	return public, nil
 }
 
 func newProjects(db *sql.DB) (*projects.Service, error) {

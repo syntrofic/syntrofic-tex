@@ -278,6 +278,16 @@ type settingsRequest struct {
 }
 
 func (s *Service) updateSettings(ctx context.Context, userID, projectID string, input settingsRequest) error {
+	return s.updateSettingsWithRootPath(ctx, userID, projectID, input, nil)
+}
+
+// SetEditorSettings applies project compilation settings from a project-scoped client.
+func (s *Service) SetEditorSettings(ctx context.Context, userID, projectID string, compiler, image, rootPath, spellCheck *string) error {
+	return s.updateSettingsWithRootPath(ctx, userID, projectID,
+		settingsRequest{Compiler: compiler, ImageName: image, SpellCheckLanguage: spellCheck}, rootPath)
+}
+
+func (s *Service) updateSettingsWithRootPath(ctx context.Context, userID, projectID string, input settingsRequest, rootPath *string) error {
 	if input.Name != nil {
 		name, err := projectName(*input.Name)
 		if err != nil {
@@ -315,6 +325,16 @@ func (s *Service) updateSettings(ctx context.Context, userID, projectID string, 
 	unlock := s.lockTree(projectID)
 	defer unlock()
 	err := s.modify(ctx, userID, projectID, canUpdate, func(tx *sql.Tx) error {
+		if rootPath != nil {
+			rootDoc, err := findPath(ctx, tx, projectID, *rootPath)
+			if err != nil {
+				return err
+			}
+			if rootDoc.kind != "doc" {
+				return ErrInvalid
+			}
+			input.RootDocID = &rootDoc.id
+		}
 		for _, id := range []*string{input.RootDocID, input.MainBibliographyDocID} {
 			if id != nil {
 				if _, err := editableEntry(ctx, tx, projectID, *id, "doc"); err != nil {

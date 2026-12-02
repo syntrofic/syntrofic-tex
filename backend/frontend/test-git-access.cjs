@@ -33,6 +33,17 @@ async function run() {
     assert.equal(metadata.scope, 'git_bridge')
     assert.ok(!JSON.stringify(metadata).includes(secret), 'check echoed a credential')
 
+    const mcpPath = '/project/' + projectID + '/mcp'
+    const initialized = await page.request.post(mcpPath, {
+      headers: { ...options.headers, Accept: 'application/json, text/event-stream' },
+      data: {
+        jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'local-chrome', version: '1' } },
+      },
+    })
+    assert.equal(initialized.status(), 200)
+    assert.equal((await initialized.json()).result.serverInfo.name, 'overleaf')
+
     await page.getByRole('button', { name: 'Add another token', exact: true }).waitFor()
     await page.locator('.linking-git-bridge-revoke-button').click()
     await modal.getByRole('button', { name: 'Delete', exact: true }).click()
@@ -50,7 +61,13 @@ async function run() {
     await gitModal.getByText('Clone with Git', { exact: true }).waitFor()
     const command = await gitModal.locator('code').textContent()
     assert.ok(command.startsWith('git clone ') && command.endsWith('/git/' + projectID))
-    console.log('Original Git token generation, catalog, immediate revocation and editor clone dialog verified')
+    await editor.keyboard.press('Escape')
+    await gitModal.waitFor({ state: 'hidden' })
+    await editor.getByRole('button', { name: /^MCP server/i }).click()
+    const mcpModal = editor.getByRole('dialog')
+    await mcpModal.getByRole('tab', { name: 'Codex' }).click()
+    assert.ok((await mcpModal.textContent()).includes(baseURL + mcpPath))
+    console.log('Original Git tokens, clone dialog, and MCP connection dialog verified')
   } finally {
     await browser.close()
   }

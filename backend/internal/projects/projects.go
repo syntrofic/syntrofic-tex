@@ -318,7 +318,15 @@ func constraintError(err error) error {
 	return err
 }
 
-func readRecord(ctx context.Context, tx *sql.Tx, userID, projectID string) (projectRecord, error) {
+// ProjectRole returns the caller's current role without loading the project tree.
+func (s *Service) ProjectRole(ctx context.Context, userID, projectID string) (role string, restricted bool, err error) {
+	project, err := readRecord(ctx, s.db, userID, projectID)
+	return project.role, project.legacyMember, err
+}
+
+func readRecord(ctx context.Context, tx interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, userID, projectID string) (projectRecord, error) {
 	if !objectID.MatchString(projectID) {
 		return projectRecord{}, ErrNotFound
 	}

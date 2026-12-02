@@ -14,16 +14,28 @@ import (
 // ReplaceDocumentInTx applies an externally replaced document to its existing
 // ygo state. The caller already holds the project lock and write permission.
 func (store *Store) ReplaceDocumentInTx(ctx context.Context, tx *sql.Tx, projectID, documentID, author, after string) (projects.UploadedDocument, error) {
-	return store.replaceDocumentInTx(ctx, tx, projectID, documentID, author, after, true)
+	return store.replaceDocumentInTx(ctx, tx, projectID, documentID, author, after, true, false)
 }
 
 // ReplaceGitDocumentInTx updates the collaboration state without advancing
 // the project revision. The caller records one revision for the whole push.
 func (store *Store) ReplaceGitDocumentInTx(ctx context.Context, tx *sql.Tx, projectID, documentID, author, after string) (projects.UploadedDocument, error) {
-	return store.replaceDocumentInTx(ctx, tx, projectID, documentID, author, after, false)
+	return store.replaceDocumentInTx(ctx, tx, projectID, documentID, author, after, false, false)
 }
 
-func (store *Store) replaceDocumentInTx(ctx context.Context, tx *sql.Tx, projectID, documentID, author, after string, advanceProject bool) (projects.UploadedDocument, error) {
+// EditDocumentInTx applies an API edit using the same CRDT and review state as the editor.
+func (store *Store) EditDocumentInTx(ctx context.Context, tx *sql.Tx, projectID, documentID, author, after string, track bool) (projects.UploadedDocument, error) {
+	if !track {
+		settings, err := tracked.Configured(ctx, tx, projectID)
+		if err != nil {
+			return projects.UploadedDocument{}, err
+		}
+		track = settings[author]
+	}
+	return store.replaceDocumentInTx(ctx, tx, projectID, documentID, author, after, true, track)
+}
+
+func (store *Store) replaceDocumentInTx(ctx context.Context, tx *sql.Tx, projectID, documentID, author, after string, advanceProject, track bool) (projects.UploadedDocument, error) {
 	key := documentKey{project: projectID, document: documentID}
 	result := projects.UploadedDocument{ID: documentID, AuthorID: author, After: after}
 	if err := tx.QueryRowContext(ctx, `SELECT version,body FROM syntrofic_tex.project_entries
@@ -68,8 +80,8 @@ func (store *Store) replaceDocumentInTx(ctx context.Context, tx *sql.Tx, project
 	if len(result.Update) == 0 || text.String() != after {
 		return result, errUnusableUpdate
 	}
-	if len(refs) > 0 {
-		remaining := tracked.Advance(changes, operations, author, time.Now(), false, false)
+	if track || len(refs) > 0 {
+		remaining := tracked.Advance(changes, operations, author, time.Now(), track, false)
 		if _, err := tracked.Save(ctx, tx, projectID, documentID, text, remaining); err != nil {
 			return result, err
 		}

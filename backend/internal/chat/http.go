@@ -69,27 +69,27 @@ func (s *Service) handle(route action) http.HandlerFunc {
 			_ = json.NewEncoder(w).Encode(result.messages)
 			return
 		}
-		if s.publish != nil {
-			// Committed events should still reach collaborators if the sender
-			// closes its HTTP request just after committing the change.
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
-			s.publish(ctx, project, result.event, result.payload)
-			cancel()
-		}
+		s.publishMessage(r.Context(), project, result)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
 func (s *Service) apply(r *http.Request, a access, send bool, input chatInput, route action) (chatResponse, error) {
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	return s.transaction(r.Context(), a, send, func(tx *sql.Tx) (chatResponse, error) {
+		return route(r, tx, a, input)
+	})
+}
+
+func (s *Service) transaction(ctx context.Context, a access, send bool, run func(*sql.Tx) (chatResponse, error)) (chatResponse, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return chatResponse{}, err
 	}
 	defer tx.Rollback()
-	if err := lockAccess(r.Context(), tx, a, send); err != nil {
+	if err := lockAccess(ctx, tx, a, send); err != nil {
 		return chatResponse{}, err
 	}
-	result, err := route(r, tx, a, input)
+	result, err := run(tx)
 	if err != nil {
 		return chatResponse{}, err
 	}
@@ -119,7 +119,11 @@ func (s *Service) list(r *http.Request, tx *sql.Tx, a access, _ chatInput) (chat
 }
 
 func (s *Service) send(r *http.Request, tx *sql.Tx, a access, input chatInput) (chatResponse, error) {
-	created, err := createMessage(r.Context(), tx, a, input.Content)
+	return sendMessage(r.Context(), tx, a, input)
+}
+
+func sendMessage(ctx context.Context, tx *sql.Tx, a access, input chatInput) (chatResponse, error) {
+	created, err := createMessage(ctx, tx, a, input.Content)
 	if err != nil {
 		return chatResponse{}, err
 	}
