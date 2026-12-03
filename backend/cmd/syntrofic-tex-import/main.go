@@ -99,12 +99,9 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 		return err
 	}
 	defer pg.Close()
-	var images *projects.ImageStore
-	if url := os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_URL"); url != "" {
-		images, err = projects.NewImageStore(url, os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_NAME"), os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD"))
-		if err != nil {
-			return err
-		}
+	images, err := projects.ImageStoreFromEnv()
+	if err != nil {
+		return err
 	}
 	projectService := projects.NewWithImageStore(pg, images)
 	if err := projectService.ConfigureSharing(os.Getenv("SYNTROFIC_TEX_SHARING_KEY"), projects.InvitationMailConfig{}, nil); err != nil {

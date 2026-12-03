@@ -1,0 +1,188 @@
+package projects
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestMemoryImageStoreRoundTrip(t *testing.T) {
+	ctx := t.Context()
+	mem := &MemoryImages{}
+	store := NewMemoryImageStore(mem)
+	const key = "12345678-1234-4abc-8abc-123456789abc"
+	original := []byte{0x89, 'P', 'N', 'G', 1, 2, 3, 4}
+	id, err := store.save(ctx, key, "figure.png", original)
+	if err != nil || id != key {
+		t.Fatalf("save: id=%s err=%v", id, err)
+	}
+	got, err := store.ReadPrivate(ctx, id)
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("read: %v %#v", err, got)
+	}
+	if err := store.remove(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ReadPrivate(ctx, id); err != ErrImageStoreUnavailable {
+		t.Fatalf("expected missing object, got %v", err)
+	}
+}
+
+func TestMemoryImageStoreRejectsLargeImage(t *testing.T) {
+	_, err := NewMemoryImageStore(&MemoryImages{}).save(t.Context(), "12345678-1234-4abc-8abc-123456789abc", "huge.png", make([]byte, maxImageBytes+1))
+	if err != errImageRejected {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestDirectoryImageStorePersistsOriginalBytes(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	store, err := NewDirectoryImageStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := []byte("plain-image-bytes")
+	id, err := store.save(ctx, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "a.bin", original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, err := os.ReadFile(filepath.Join(dir, id))
+	if err != nil || !bytes.Equal(disk, original) {
+		t.Fatalf("directory did not keep original bytes: %v", err)
+	}
+	reopened, err := NewDirectoryImageStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reopened.ReadPrivate(ctx, id)
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("reopened store lost bytes: %v", err)
+	}
+}
+
+func TestS3ImageStoreRoundTripAndSignature(t *testing.T) {
+	ctx := t.Context()
+	objects := map[string][]byte{}
+	var sawAuth, sawPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawPath = r.URL.Path
+		sawAuth = r.Header.Get("Authorization")
+		switch {
+		case r.Method == http.MethodPut:
+			data, _ := io.ReadAll(r.Body)
+			objects[r.URL.Path] = data
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet:
+			data, ok := objects[r.URL.Path]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write(data)
+		case r.Method == http.MethodDelete:
+			delete(objects, r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(server.Close)
+	store, err := NewS3ImageStore(S3Config{
+		Endpoint:  server.URL,
+		Region:    "us-east-1",
+		Bucket:    "media",
+		Prefix:    "syntrofic-tex/",
+		AccessKey: "test-access",
+		SecretKey: "test-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := store.backend.(*s3Backend)
+	backend.now = func() time.Time { return time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC) }
+	original := []byte{0xff, 0xd8, 0xff, 0, 1, 2, 3}
+	id, err := store.save(ctx, "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff", "photo.jpg", original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(sawAuth, "AWS4-HMAC-SHA256 Credential=test-access/20261204/us-east-1/s3/aws4_request, ") {
+		t.Fatalf("unexpected authorization %q", sawAuth)
+	}
+	if sawPath != "/media/syntrofic-tex/"+id {
+		t.Fatalf("path %s", sawPath)
+	}
+	got, err := store.ReadPrivate(ctx, id)
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("s3 read: %v %#v", err, got)
+	}
+	if err := store.remove(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ReadPrivate(ctx, id); err != ErrImageStoreUnavailable {
+		t.Fatalf("expected missing after delete, got %v", err)
+	}
+}
+
+func TestImageStoreFromEnv(t *testing.T) {
+	t.Setenv("SYNTROFIC_TEX_S3_ENDPOINT", "")
+	t.Setenv("SYNTROFIC_TEX_S3_BUCKET", "")
+	t.Setenv("SYNTROFIC_TEX_S3_ACCESS_KEY_ID", "")
+	t.Setenv("SYNTROFIC_TEX_S3_SECRET_ACCESS_KEY", "")
+	t.Setenv("SYNTROFIC_TEX_S3_ACCESS_KEY_ID_FILE", "")
+	t.Setenv("SYNTROFIC_TEX_S3_SECRET_ACCESS_KEY_FILE", "")
+	t.Setenv("SYNTROFIC_TEX_IMAGE_STORE_DIR", "")
+	t.Setenv("SYNTROFIC_TEX_IMAGE_SERVICE_URL", "")
+	t.Setenv("SYNTROFIC_TEX_IMAGE_SERVICE_NAME", "")
+	t.Setenv("SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD", "")
+
+	store, err := ImageStoreFromEnv()
+	if err != nil || store != nil {
+		t.Fatalf("empty env: %v %#v", err, store)
+	}
+
+	t.Setenv("SYNTROFIC_TEX_S3_ENDPOINT", "http://127.0.0.1:18190")
+	store, err = ImageStoreFromEnv()
+	if err == nil || store != nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("partial s3: %v %#v", err, store)
+	}
+
+	dir := t.TempDir()
+	t.Setenv("SYNTROFIC_TEX_S3_ENDPOINT", "")
+	t.Setenv("SYNTROFIC_TEX_IMAGE_STORE_DIR", dir)
+	store, err = ImageStoreFromEnv()
+	if err != nil || store == nil {
+		t.Fatalf("dir store: %v", err)
+	}
+	id, err := store.save(t.Context(), "cccccccc-dddd-4eee-8fff-000000000000", "a.png", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, id)); err != nil {
+		t.Fatal(err)
+	}
+
+	keyFile := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(keyFile, []byte("file-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SYNTROFIC_TEX_IMAGE_STORE_DIR", "")
+	t.Setenv("SYNTROFIC_TEX_S3_ENDPOINT", "http://127.0.0.1:18190")
+	t.Setenv("SYNTROFIC_TEX_S3_BUCKET", "media")
+	t.Setenv("SYNTROFIC_TEX_S3_ACCESS_KEY_ID", "ak")
+	t.Setenv("SYNTROFIC_TEX_S3_SECRET_ACCESS_KEY_FILE", keyFile)
+	store, err = ImageStoreFromEnv()
+	if err != nil || store == nil {
+		t.Fatalf("s3 from file: %v", err)
+	}
+	backend := store.backend.(*s3Backend)
+	if backend.secretKey != "file-secret" || backend.prefix != "syntrofic-tex/" {
+		t.Fatalf("unexpected config prefix=%q", backend.prefix)
+	}
+}

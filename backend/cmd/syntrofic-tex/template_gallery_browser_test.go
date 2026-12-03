@@ -4,18 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"image"
 	"image/jpeg"
-	"io"
 	"log/slog"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -54,11 +49,7 @@ func TestProductTemplateGalleryInOriginalBrowser(t *testing.T) {
 	}()
 	t.Setenv("SYNTROFIC_TEX_TEMPLATE_MANAGER_IDS", manager.id)
 	t.Setenv("SYNTROFIC_TEX_TEMPLATE_CATEGORIES", "journals")
-	imageServer := httptest.NewServer(templateImageFixture())
-	defer imageServer.Close()
-	t.Setenv("SYNTROFIC_TEX_IMAGE_SERVICE_URL", imageServer.URL)
-	t.Setenv("SYNTROFIC_TEX_IMAGE_SERVICE_NAME", "local")
-	t.Setenv("SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD", "local-test-password")
+	t.Setenv("SYNTROFIC_TEX_IMAGE_STORE_DIR", t.TempDir())
 	projectService, err := newProjects(db)
 	if err != nil {
 		t.Fatal(err)
@@ -116,47 +107,4 @@ func (templateFixtureCompiler) RenderTemplatePreviews(context.Context, []byte) (
 	var thumb bytes.Buffer
 	err := jpeg.Encode(&thumb, image.NewGray(image.Rect(0, 0, 20, 30)), nil)
 	return thumb.Bytes(), thumb.Bytes(), err
-}
-
-func templateImageFixture() http.Handler {
-	stored := map[string][]byte{}
-	next := 0
-	var mutex sync.Mutex
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mutex.Lock()
-		defer mutex.Unlock()
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/tokens":
-			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "local-token", "expires_at": time.Now().Add(time.Hour)})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/objects":
-			file, _, err := r.FormFile("file")
-			if err != nil {
-				http.Error(w, "invalid mock upload", 400)
-				return
-			}
-			defer file.Close()
-			data, err := io.ReadAll(io.LimitReader(file, 1<<20))
-			if err != nil {
-				http.Error(w, "invalid mock preview", 400)
-				return
-			}
-			next++
-			id := fmt.Sprintf("00000000-0000-4000-8000-%012d", next)
-			stored[id] = data
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]any{"object_id": id, "visibility": "private", "bytes": len(data)})
-		case strings.HasPrefix(r.URL.Path, "/v1/objects/"):
-			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/objects/"), "/content")
-			if r.Method == http.MethodDelete {
-				delete(stored, id)
-				w.WriteHeader(http.StatusNoContent)
-			} else if data, ok := stored[id]; ok {
-				_, _ = w.Write(data)
-			} else {
-				http.NotFound(w, r)
-			}
-		default:
-			http.NotFound(w, r)
-		}
-	})
 }

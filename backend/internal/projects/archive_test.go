@@ -8,7 +8,6 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"io"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
@@ -16,9 +15,7 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
@@ -73,68 +70,7 @@ func TestPlanZIPRejectsUnsafeAndConflictingEntries(t *testing.T) {
 	}
 }
 
-type imageFixtureServer struct {
-	mu        sync.Mutex
-	objects   map[string][]byte
-	failsRead bool
-	writes    int
-}
-
 const imageFixtureID = "12345678-1234-4abc-8abc-123456789abc"
-const failedImageFixtureID = "12345678-1234-4abc-8abc-123456789abd"
-
-func (mock *imageFixtureServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	mock.mu.Lock()
-	defer mock.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	switch {
-	case r.Method == "POST" && r.URL.Path == "/v1/tokens":
-		var input map[string]string
-		if json.NewDecoder(r.Body).Decode(&input) != nil || input["name"] != "test-app" || input["password"] != "temporary-test-value" {
-			w.WriteHeader(401)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "temporary-test-token", "expires_at": time.Now().Add(time.Hour)})
-	case r.Header.Get("Authorization") != "Bearer temporary-test-token":
-		w.WriteHeader(401)
-	case r.Method == "POST" && r.URL.Path == "/v1/objects":
-		if err := r.ParseMultipartForm(1 << 20); err != nil {
-			w.WriteHeader(400)
-			return
-		}
-		defer r.MultipartForm.RemoveAll()
-		f, _, err := r.FormFile("file")
-		if err != nil || r.FormValue("options") != `{"visibility":"private"}` || r.Header.Get("Idempotency-Key") == "" {
-			w.WriteHeader(400)
-			return
-		}
-		defer f.Close()
-		content, err := io.ReadAll(f)
-		if err != nil {
-			w.WriteHeader(500)
-			return
-		}
-		objectID := imageFixtureID
-		if mock.failsRead {
-			objectID = failedImageFixtureID
-		}
-		mock.objects[objectID] = content
-		mock.writes++
-		w.WriteHeader(201)
-		_ = json.NewEncoder(w).Encode(map[string]any{"object_id": objectID, "visibility": "private", "public_url": nil, "bytes": len(content)})
-	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/content"):
-		if mock.failsRead {
-			w.WriteHeader(500)
-			return
-		}
-		_, _ = w.Write(mock.objects[imageFixtureID])
-	case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/v1/objects/"):
-		delete(mock.objects, strings.TrimPrefix(r.URL.Path, "/v1/objects/"))
-		w.WriteHeader(204)
-	default:
-		w.WriteHeader(404)
-	}
-}
 
 func TestProjectZIPArchiveImport(t *testing.T) {
 	dsn := os.Getenv("SYNTROFIC_TEX_TEST_PROJECTS_DATABASE_URL")
@@ -172,13 +108,8 @@ func TestProjectZIPArchiveImport(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mock := &imageFixtureServer{objects: map[string][]byte{}}
-	imageServer := httptest.NewServer(http.HandlerFunc(mock.serveHTTP))
-	defer imageServer.Close()
-	images, err := NewImageStore(imageServer.URL, "test-app", "temporary-test-value")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mock := &MemoryImages{Objects: map[string][]byte{}, SaveID: imageFixtureID}
+	images := NewMemoryImageStore(mock)
 	service := NewWithImageStore(db, images)
 	mux := http.NewServeMux()
 	service.Register(mux, func(*http.Request) (string, bool) { return userID, true })
@@ -269,7 +200,7 @@ func TestProjectZIPArchiveImport(t *testing.T) {
 		t.Fatalf("unexpected attachment storage %d %d %v", binaryCount, referenceCount, err)
 	}
 	mock.mu.Lock()
-	imageVerified := mock.writes == 1 && bytes.Equal(mock.objects[imageFixtureID], pngData.Bytes())
+	imageVerified := mock.Writes == 1 && bytes.Equal(mock.Objects[imageFixtureID], pngData.Bytes())
 	mock.mu.Unlock()
 	if !imageVerified {
 		t.Fatal("private object did not preserve uploaded bytes")
@@ -282,14 +213,14 @@ func TestProjectZIPArchiveImport(t *testing.T) {
 
 	// Verify compensation on upload rollback independently of the committed object.
 	mock.mu.Lock()
-	mock.failsRead = true
+	mock.FailRead = true
 	mock.mu.Unlock()
 	failed := doUpload(archive)
 	if failed.Code != 503 {
 		t.Fatalf("failed private verification: %d %s", failed.Code, failed.Body.String())
 	}
 	mock.mu.Lock()
-	imageCleaned := len(mock.objects) == 1 && bytes.Equal(mock.objects[imageFixtureID], pngData.Bytes())
+	imageCleaned := len(mock.Objects) == 1 && bytes.Equal(mock.Objects[imageFixtureID], pngData.Bytes())
 	mock.mu.Unlock()
 	if !imageCleaned {
 		t.Fatal("failed archive left its staged image")

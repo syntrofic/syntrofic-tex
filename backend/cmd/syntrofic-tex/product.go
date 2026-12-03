@@ -323,15 +323,12 @@ func newProjects(db *sql.DB) (*projects.Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("configure TeX Live profiles: %w", err)
 	}
-	url := os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_URL")
-	name := os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_NAME")
-	password := os.Getenv("SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD")
 	service := projects.New(db)
-	if url != "" || name != "" || password != "" {
-		images, err := projects.NewImageStore(url, name, password)
-		if err != nil {
-			return nil, fmt.Errorf("configure the project image service: %w", err)
-		}
+	images, err := projects.ImageStoreFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("configure private project image storage: %w", err)
+	}
+	if images != nil {
 		service = projects.NewWithImageStore(db, images)
 	}
 	service.SetCompileProfiles(catalog)
