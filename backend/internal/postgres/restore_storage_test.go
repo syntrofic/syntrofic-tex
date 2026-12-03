@@ -4,20 +4,16 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"image"
 	"image/color"
 	"image/png"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
@@ -37,55 +33,11 @@ func localPNG(t *testing.T) []byte {
 
 func localPrivateImageStore(t *testing.T, directory string) *projects.ImageStore {
 	t.Helper()
-	const objectID = "9b29dcde-95ea-465c-8708-a8582e2aabcb"
-	object := filepath.Join(directory, objectID)
-	router := http.NewServeMux()
-	router.HandleFunc("POST /v1/tokens", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "local-backup-fixture", "expires_at": time.Now().Add(time.Hour)})
-	})
-	router.HandleFunc("POST /v1/objects", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer local-backup-fixture" || r.Header.Get("Idempotency-Key") == "" {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		if err := r.ParseMultipartForm(1 << 20); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		defer r.MultipartForm.RemoveAll()
-		file, _, err := r.FormFile("file")
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		defer file.Close()
-		data, err := io.ReadAll(file)
-		if err != nil || r.FormValue("options") != `{"visibility":"private"}` || os.WriteFile(object, data, 0600) != nil {
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"object_id": objectID, "visibility": "private", "bytes": len(data)})
-	})
-	router.HandleFunc("GET /v1/objects/"+objectID+"/content", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer local-backup-fixture" {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		data, err := os.ReadFile(object)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write(data)
-	})
-	server := httptest.NewServer(router)
-	t.Cleanup(server.Close)
-	images, err := projects.NewImageStore(server.URL, "backup-fixture", "fixture-password")
+	store, err := projects.NewDirectoryImageStore(directory)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return images
+	return store
 }
 
 func localGitRemote(t *testing.T, projectService *projects.Service, db *sql.DB, directory, projectID, owner string) string {

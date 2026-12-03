@@ -9,17 +9,13 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"io"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
-	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/Deln0r/ygo"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
@@ -55,13 +51,7 @@ func TestEditorUploadPreservesDocumentStateAndFileRevisions(t *testing.T) {
 		return user
 	}
 	owner, reader := seedUser(), seedUser()
-	fixture := &editorPrivateImages{}
-	srv := httptest.NewServer(http.HandlerFunc(fixture.serve))
-	t.Cleanup(srv.Close)
-	images, err := projects.NewImageStore(srv.URL, "local-fixture", "local-fixture")
-	if err != nil {
-		t.Fatal(err)
-	}
+	images := projects.NewMemoryImageStore(&projects.MemoryImages{})
 	service := projects.NewWithImageStore(db, images)
 	store := NewStore(db)
 	service.ConfigureUploadDocumentWriter(store.ReplaceDocumentInTx)
@@ -210,50 +200,5 @@ func TestEditorUploadPreservesDocumentStateAndFileRevisions(t *testing.T) {
 	mux.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), imageData.Bytes()) {
 		t.Fatal("authorized image download lost original bytes")
-	}
-}
-
-type editorPrivateImages struct {
-	mu      sync.Mutex
-	content []byte
-}
-
-func (fixture *editorPrivateImages) serve(w http.ResponseWriter, r *http.Request) {
-	fixture.mu.Lock()
-	defer fixture.mu.Unlock()
-	const imageID = "89751100-1253-47e3-bfb3-bb1947b50f35"
-	w.Header().Set("Content-Type", "application/json")
-	if r.URL.Path == "/v1/tokens" {
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "local-editor-image", "expires_at": time.Now().Add(time.Hour)})
-		return
-	}
-	if r.Header.Get("Authorization") != "Bearer local-editor-image" {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-	switch {
-	case r.Method == "POST" && r.URL.Path == "/v1/objects":
-		if err := r.ParseMultipartForm(1 << 20); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		defer r.MultipartForm.RemoveAll()
-		file, _, err := r.FormFile("file")
-		if err != nil || r.FormValue("options") != `{"visibility":"private"}` || r.Header.Get("Idempotency-Key") == "" {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		defer file.Close()
-		fixture.content, err = io.ReadAll(file)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"object_id": imageID, "visibility": "private", "public_url": nil, "bytes": len(fixture.content)})
-	case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/v1/objects/"+imageID+"/content"):
-		_, _ = w.Write(fixture.content)
-	default:
-		w.WriteHeader(http.StatusNotFound)
 	}
 }

@@ -1,14 +1,12 @@
 package projects
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"sync/atomic"
 	"testing"
@@ -45,26 +43,18 @@ func TestProjectExpiryRetiresOnlyUnreferencedImagesWithRetry(t *testing.T) {
 	}()
 
 	var attempts atomic.Int32
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/tokens":
-			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "local-image-fixture", "expires_at": time.Now().Add(time.Hour)})
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/objects/"+imageID && r.Header.Get("Authorization") == "Bearer local-image-fixture":
-			if attempts.Add(1) == 1 {
-				w.WriteHeader(http.StatusServiceUnavailable)
-			} else {
-				w.WriteHeader(http.StatusNoContent)
+	images := NewMemoryImageStore(&MemoryImages{
+		Remove: func(_ context.Context, id string) error {
+			if id != imageID {
+				t.Errorf("unexpected image delete %s", id)
+				return ErrImageStoreUnavailable
 			}
-		default:
-			t.Errorf("unexpected local image request %s %s", r.Method, r.URL.Path)
-			http.NotFound(w, r)
-		}
-	}))
-	defer api.Close()
-	images, err := NewImageStore(api.URL, "fixture", "local-only")
-	if err != nil {
-		t.Fatal(err)
-	}
+			if attempts.Add(1) == 1 {
+				return ErrImageStoreUnavailable
+			}
+			return nil
+		},
+	})
 	service := NewWithImageStore(db, images)
 	create := func(name string) string {
 		t.Helper()

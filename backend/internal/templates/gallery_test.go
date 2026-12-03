@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"image"
 	"image/jpeg"
 	"io"
@@ -15,9 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -51,13 +48,8 @@ func TestGalleryPublicationAndCopy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	memoryImages := &previewFixture{objects: map[string][]byte{}}
-	imageServer := httptest.NewServer(memoryImages)
-	defer imageServer.Close()
-	store, err := projects.NewImageStore(imageServer.URL, "test-app", "local-test-password")
-	if err != nil {
-		t.Fatal(err)
-	}
+	memoryImages := &projects.MemoryImages{Objects: map[string][]byte{}}
+	store := projects.NewMemoryImageStore(memoryImages)
 	projectService := projects.NewWithImageStore(db, store)
 	project, err := projectService.Create(ctx, manager, "Test source", "example")
 	if err != nil {
@@ -218,57 +210,7 @@ func TestGalleryPublicationAndCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	get(baseURL+"/preview?version=2", http.StatusNotFound)
-	if len(memoryImages.objects) != 0 {
+	if len(memoryImages.Objects) != 0 {
 		t.Fatal("retired gallery images still stored")
-	}
-}
-
-type previewFixture struct {
-	mu      sync.Mutex
-	objects map[string][]byte
-	nextID  int
-}
-
-func (f *previewFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	switch {
-	case r.Method == "POST" && r.URL.Path == "/v1/tokens":
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "local-token", "expires_at": time.Now().Add(time.Hour)})
-	case r.Method == "POST" && r.URL.Path == "/v1/objects":
-		if err := r.ParseMultipartForm(2 << 20); err != nil || r.FormValue("options") != `{"visibility":"private"}` {
-			http.Error(w, "bad test payload", 400)
-			return
-		}
-		file, _, err := r.FormFile("file")
-		if err != nil {
-			http.Error(w, "bad test file", 400)
-			return
-		}
-		defer file.Close()
-		data, err := io.ReadAll(file)
-		if err != nil {
-			http.Error(w, "unreadable test file", 400)
-			return
-		}
-		f.nextID++
-		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", f.nextID)
-		f.objects[id] = data
-		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"object_id": id, "visibility": "private", "bytes": len(data)})
-	case strings.HasPrefix(r.URL.Path, "/v1/objects/"):
-		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/objects/"), "/content")
-		if r.Method == http.MethodDelete {
-			delete(f.objects, id)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		if data, ok := f.objects[id]; ok && r.Method == http.MethodGet {
-			_, _ = w.Write(data)
-			return
-		}
-		fallthrough
-	default:
-		http.NotFound(w, r)
 	}
 }
