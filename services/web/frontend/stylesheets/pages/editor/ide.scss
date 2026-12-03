@@ -62,10 +62,11 @@ $editor-toggler-bg-dark-color: color.adjust(
   .ide-panel-group-resizing {
     background-color: var(--white);
 
-    // Hide panel contents while resizing
+    // Keep the source editor and PDF painted while the divider moves.
+    // Hit-testing is disabled so the preview cannot take the pointer.
     .ide-redesign-editor-content,
     .pdf {
-      display: none !important;
+      pointer-events: none;
     }
   }
 
@@ -154,10 +155,11 @@ $editor-toggler-bg-dark-color: color.adjust(
 .ide-panel-group-resizing {
   background-color: var(--white);
 
-  // Hide panel contents while resizing
+  // Keep the source editor and PDF painted while the divider moves.
+  // Hit-testing is disabled so the preview cannot take the pointer.
   .ide-react-editor-content,
   .pdf {
-    display: none !important;
+    pointer-events: none;
   }
 }
 
