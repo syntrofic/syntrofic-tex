@@ -67,7 +67,7 @@ go run ./cmd/syntrofic-tex-import -source local-ayakaleaf -data /path/to/source/
 
 使用 `go run ./cmd/syntrofic-tex serve` 启动。通过 `/project` 打开原版项目列表及编辑器。Go 提供项目、ZIP、编辑器上传、标签、成员、邀请、聊天、批注和历史接口。CodeMirror 通过 Go/Wasm 与 ygo 提交编辑，服务在 PostgreSQL 提交后确认，重新连接时合并未确认编辑。
 
-图片原字节保存在私有对象存储（生产为 path-style S3 / s3lite），不经过 image-service 的转换接口，以免改变编译所需的原始文件。需要本地或生产启用附图时，向服务与 worker 同时注入 `SYNTROFIC_TEX_S3_ENDPOINT`、`SYNTROFIC_TEX_S3_BUCKET`、`SYNTROFIC_TEX_S3_ACCESS_KEY_ID` 和 `SYNTROFIC_TEX_S3_SECRET_ACCESS_KEY`（或对应的 `*_FILE`）；可选 `SYNTROFIC_TEX_S3_REGION`（默认 `us-east-1`）和 `SYNTROFIC_TEX_S3_PREFIX`（默认 `syntrofic-tex/`）。本地验收也可以设置 `SYNTROFIC_TEX_IMAGE_STORE_DIR` 使用目录夹具。已下线的 `SYNTROFIC_TEX_IMAGE_SERVICE_*` 会被忽略。编译快照只保存图片的不可变引用及校验信息。
+图片原字节保存在私有对象存储（生产为 path-style S3 / s3lite），不经过 image-service 的转换接口，以免改变编译所需的原始文件。需要本地或生产启用附图时，向服务与 worker 同时注入 `SYNTROFIC_TEX_S3_ENDPOINT`、`SYNTROFIC_TEX_S3_BUCKET`、`SYNTROFIC_TEX_S3_ACCESS_KEY_ID` 和 `SYNTROFIC_TEX_S3_SECRET_ACCESS_KEY`（或对应的 `*_FILE`）；可选 `SYNTROFIC_TEX_S3_REGION`（默认 `us-east-1`）和 `SYNTROFIC_TEX_S3_PREFIX`（默认 `syntrofic-tex/`）。本地验收也可以设置 `SYNTROFIC_TEX_IMAGE_STORE_DIR` 使用目录夹具。image-service 的对象接口已下线，生产环境不再需要任何 `SYNTROFIC_TEX_IMAGE_SERVICE_*` 变量；这些变量从不用于配置存储，仅当 S3 与目录夹具都未配置时，代码才检查它们并记录一条“已忽略”的警告。编译快照只保存图片的不可变引用及校验信息。
 
 ## 管理后台
 
