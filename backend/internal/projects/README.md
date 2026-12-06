@@ -26,7 +26,7 @@ The original `/project/new/upload` form sends `name` and `qqfile` as multipart d
 
 Nonimage attachments are private PostgreSQL records. For imported images, use `NewWithImageStore(db, images)` where `images` comes from `ImageStoreFromEnv` (path-style S3 / s3lite in production, or `NewMemoryImageStore` / `NewDirectoryImageStore` in tests). The importer writes original bytes to the private prefix and verifies them with `ReadPrivate` before commit. PostgreSQL retains the object reference. The import returns an error if private image storage is unavailable or rejects a format. It removes staged private objects after a known rollback. Objects are retained on an ambiguous commit outcome to avoid breaking a committed project. Retention and cleanup of objects after successful project edits depend on version history and queued snapshot references. Do not send these originals through the image-service conversion API.
 
-The private protocol is based on internal image-service deployment revision `1525f5f`. Tests use a loopback fixture for it and a separate local PostgreSQL database.
+Image storage tests use the in-memory or directory store, and project tests use a separate local PostgreSQL database.
 
 The starter files are copied from [Ayakaleaf templates](../../../services/web/app/templates/project_files/). The compressed command catalog is generated from the original [package mapping](../../../services/web/app/src/Features/Metadata/packageMapping.mjs). After updating the upstream reference, regenerate it from the repository root.
 
