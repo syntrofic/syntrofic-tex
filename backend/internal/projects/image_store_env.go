@@ -2,27 +2,23 @@ package projects
 
 import (
 	"fmt"
-	"log/slog"
 	"os"
 	"strings"
 )
 
 const (
-	envS3Endpoint      = "SYNTROFIC_TEX_S3_ENDPOINT"
-	envS3Region        = "SYNTROFIC_TEX_S3_REGION"
-	envS3Bucket        = "SYNTROFIC_TEX_S3_BUCKET"
-	envS3Prefix        = "SYNTROFIC_TEX_S3_PREFIX"
-	envS3AccessKey     = "SYNTROFIC_TEX_S3_ACCESS_KEY_ID"
-	envS3SecretKey     = "SYNTROFIC_TEX_S3_SECRET_ACCESS_KEY"
-	envImageStoreDir   = "SYNTROFIC_TEX_IMAGE_STORE_DIR"
-	envLegacyImageURL  = "SYNTROFIC_TEX_IMAGE_SERVICE_URL"
-	envLegacyImageName = "SYNTROFIC_TEX_IMAGE_SERVICE_NAME"
-	envLegacyImagePass = "SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD"
+	envS3Endpoint    = "SYNTROFIC_TEX_S3_ENDPOINT"
+	envS3Region      = "SYNTROFIC_TEX_S3_REGION"
+	envS3Bucket      = "SYNTROFIC_TEX_S3_BUCKET"
+	envS3Prefix      = "SYNTROFIC_TEX_S3_PREFIX"
+	envS3AccessKey   = "SYNTROFIC_TEX_S3_ACCESS_KEY_ID"
+	envS3SecretKey   = "SYNTROFIC_TEX_S3_SECRET_ACCESS_KEY"
+	envImageStoreDir = "SYNTROFIC_TEX_IMAGE_STORE_DIR"
 )
 
 // ImageStoreFromEnv builds the private image store from process environment.
 // Production uses path-style S3 (s3lite). SYNTROFIC_TEX_IMAGE_STORE_DIR is a
-// local fixture for tests. The retired image-service object API is ignored.
+// local fixture for tests.
 func ImageStoreFromEnv() (*ImageStore, error) {
 	cfg, err := s3ConfigFromEnv()
 	if err != nil {
@@ -33,9 +29,6 @@ func ImageStoreFromEnv() (*ImageStore, error) {
 	}
 	if dir := strings.TrimSpace(os.Getenv(envImageStoreDir)); dir != "" {
 		return NewDirectoryImageStore(dir)
-	}
-	if os.Getenv(envLegacyImageURL) != "" || os.Getenv(envLegacyImageName) != "" || os.Getenv(envLegacyImagePass) != "" {
-		slog.Warn("SYNTROFIC_TEX_IMAGE_SERVICE_* is ignored; configure path-style S3 image storage instead")
 	}
 	return nil, nil
 }

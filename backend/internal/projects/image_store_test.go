@@ -138,9 +138,6 @@ func TestImageStoreFromEnv(t *testing.T) {
 	t.Setenv("SYNTROFIC_TEX_S3_ACCESS_KEY_ID_FILE", "")
 	t.Setenv("SYNTROFIC_TEX_S3_SECRET_ACCESS_KEY_FILE", "")
 	t.Setenv("SYNTROFIC_TEX_IMAGE_STORE_DIR", "")
-	t.Setenv("SYNTROFIC_TEX_IMAGE_SERVICE_URL", "")
-	t.Setenv("SYNTROFIC_TEX_IMAGE_SERVICE_NAME", "")
-	t.Setenv("SYNTROFIC_TEX_IMAGE_SERVICE_PASSWORD", "")
 
 	store, err := ImageStoreFromEnv()
 	if err != nil || store != nil {
