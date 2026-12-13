@@ -9,7 +9,6 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
 type userFeatures struct {
@@ -17,7 +16,7 @@ type userFeatures struct {
 }
 
 func (s *Service) userFeatures(ctx context.Context, q accountfeatures.Queryer, id string) (userFeatures, error) {
-	timeout := texprofiles.DefaultTimeoutSeconds
+	timeout := accountfeatures.DefaultCompileTimeout
 	if s.config.Projects != nil {
 		timeout = s.config.Projects.CompileProfiles().CompileTimeoutSeconds()
 	}

@@ -56,7 +56,7 @@ flowchart TD
 
 ---
 
-## 2. 内部 Go 包全量依赖图（Cycle 2：`43` 包）
+## 2. 内部 Go 包全量依赖图（Cycle 3：`43` 包，162 条内部依赖边）
 
 ```mermaid
 flowchart LR
@@ -128,7 +128,7 @@ flowchart LR
     end
 
     %% 表现层依赖
-    webpages --> auth & dropboxsync & learn & openin & preferences & projects & templates
+    webpages --> auth & learn & openin & preferences & projects & templates
     preferences --> auth
     notifications --> auth & httpapp & objectid
     learn --> remotefiles
@@ -144,7 +144,7 @@ flowchart LR
 
     %% 核心项目与历史依赖
     projects --> accfeat & auth & gitbridge & imagestore & objectid & secretbox & texprofiles
-    history --> accfeat & annotations & auth & projects & reviewhist & texprofiles
+    history --> accfeat & annotations & auth & projects & reviewhist
     templates --> auth & httpapp & objectid & postgres & projects
 
     %% 编译执行依赖
@@ -155,14 +155,14 @@ flowchart LR
     projectmcp --> annotations & chat & collab & anchors & compilejobs & gitaccess & history & projects
     workbench --> auth & httpapp & postgres
     errassist --> auth & projects
-    gitaccess --> accfeat & auth & httpapp & objectid & postgres & texprofiles
+    gitaccess --> accfeat & auth & httpapp & objectid & postgres
     gitbridge --> objectid
     dropboxsync --> auth & gitbridge & httpapp & postgres & projects & secretbox
     remotesync --> auth & gitbridge & httpapp & objectid & postgres & secretbox
     references --> auth & compilejobs & httpapp & postgres & projects & remotefiles & secretbox
 
     %% 管理与基础依赖
-    admin --> accfeat & auth & connstats & history & httpapp & objectid & postgres & projects & siteops & templates & texprofiles & workbench
+    admin --> accfeat & auth & connstats & history & httpapp & objectid & postgres & projects & siteops & templates & workbench
     auth --> connstats
     httpapp --> connstats & sourceoffer
     postgres --> objectid
@@ -288,4 +288,5 @@ flowchart LR
 | --- | --- | --- | --- |
 | Baseline | `c2165cd661` | 完成 P0–P3 全量修复并通过本地 PG + Chrome 全量验收（39 包，41,501 非测试行） | `go vet` / `go test -race` 全绿 |
 | Cycle 1 | `0c95af810b` | 抽取 `internal/objectid`（收口 13 处 `^[0-9a-f]{24}$` 与多处 12B ID 生成）、`internal/secretbox`（统一 4 处 AES-256-GCM 密盒）、`httpapp.WriteJSON/ReadJSON/PublicOrigin`（收口 10 处 JSON helper 与 Origin 校验）；42 包，41,428 行 | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
-| Cycle 2 | `pending` | 抽取零内部依赖存储包 `internal/imagestore`（S3 SigV4 / 目录 / 内存实现及环境变量装载，497 行），`internal/projects` 通过兼容别名保持接口无损并拆分 `projects.go`（743→326 行）为 `projects.go` + `tree.go`（289 行）+ `snapshot.go`（143 行）；43 包，7,423 行 | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
+| Cycle 2 | `205f0b1aae` | 抽取零内部依赖存储包 `internal/imagestore`（S3 SigV4 / 目录 / 内存实现及环境变量装载，497 行），`internal/projects` 通过兼容别名保持接口无损并拆分 `projects.go`（743→326 行）为 `projects.go` + `tree.go`（289 行）+ `snapshot.go`（143 行）；43 包，7,423 行 | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
+| Cycle 3 | `pending` | 收口 `webpages.Service` 的 12 个 `Set*` 为单结构体 `Configure(webpages.Options)` 并以 `webpages.DropboxFlash` 移除 `webpages → dropboxsync` 依赖；在 `accountfeatures` 提供默认编译超时常量，裁剪 `admin` / `gitaccess` / `history` / `messages` 的 4 条冗余 `texprofiles` 边（内部边降至 162） | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |

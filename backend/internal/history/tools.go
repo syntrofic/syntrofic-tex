@@ -10,7 +10,6 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
 // VersionAccess identifies a project member and their history entitlement.
@@ -77,7 +76,7 @@ func earliestVisibleVersion(ctx context.Context, tx *sql.Tx, access projectAcces
 	if administrator {
 		return 0, nil
 	}
-	features, err := accountfeatures.ForProject(ctx, tx, access.id, texprofiles.DefaultTimeoutSeconds)
+	features, err := accountfeatures.ForProject(ctx, tx, access.id, accountfeatures.DefaultCompileTimeout)
 	if err != nil || features.Versioning {
 		return 0, err
 	}

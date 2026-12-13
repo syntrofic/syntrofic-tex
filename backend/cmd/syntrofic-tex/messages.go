@@ -9,7 +9,6 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
 // The upstream project list polls this route even on sites without messages.
@@ -29,7 +28,7 @@ func registerMessages(mux *http.ServeMux, db *sql.DB, userID func(*http.Request)
 			http.Error(w, "authentication required", http.StatusUnauthorized)
 			return
 		}
-		account, err := accountfeatures.ForUser(r.Context(), db, user, texprofiles.DefaultTimeoutSeconds)
+		account, err := accountfeatures.ForUser(r.Context(), db, user, accountfeatures.DefaultCompileTimeout)
 		if err != nil {
 			http.Error(w, "user features unavailable", http.StatusServiceUnavailable)
 			return
@@ -49,7 +48,7 @@ func registerMessages(mux *http.ServeMux, db *sql.DB, userID func(*http.Request)
 			http.Error(w, "instance settings unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		account, err := accountfeatures.ForUser(r.Context(), db, user, texprofiles.DefaultTimeoutSeconds)
+		account, err := accountfeatures.ForUser(r.Context(), db, user, accountfeatures.DefaultCompileTimeout)
 		if err != nil {
 			http.Error(w, "instance settings unavailable", http.StatusServiceUnavailable)
 			return

@@ -13,7 +13,6 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
 const (
@@ -102,7 +101,7 @@ func (s *Service) create(ctx context.Context, userID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	features, err := accountfeatures.ForUser(ctx, tx, userID, texprofiles.DefaultTimeoutSeconds)
+	features, err := accountfeatures.ForUser(ctx, tx, userID, accountfeatures.DefaultCompileTimeout)
 	if err != nil {
 		return "", err
 	}
@@ -179,7 +178,7 @@ func (s *Service) check(ctx context.Context, token string) (string, time.Time, e
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	features, err := accountfeatures.ForUser(ctx, s.db, userID, texprofiles.DefaultTimeoutSeconds)
+	features, err := accountfeatures.ForUser(ctx, s.db, userID, accountfeatures.DefaultCompileTimeout)
 	if err != nil {
 		return "", time.Time{}, err
 	}

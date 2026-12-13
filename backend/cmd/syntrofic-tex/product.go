@@ -252,38 +252,45 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		if err != nil {
 			return nil, fmt.Errorf("configure upstream pages: %w", err)
 		}
-		pages.SetPandocConversions(pandocConversionsEnabled())
-		pages.SetPythonEnabled(pythonRunsEnabled())
-		pages.SetGitBridgeEnabled(gitBridgeEnabled)
-		pages.SetPublicURL(os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"))
-		pages.SetReferenceAccounts(referenceService.Linked)
-		pages.SetLinkedFileFeatures(webpages.LinkedFileFeatures{
-			URL:           referenceService.LinkedFileEnabled(references.LinkedURL),
-			ProjectFile:   referenceService.LinkedFileEnabled(references.LinkedProjectFile),
-			ProjectOutput: referenceService.LinkedFileEnabled(references.LinkedProjectOutput),
-		})
-		pages.SetProjectTags(projectService.ListTags)
-		pages.SetNotifications(func(ctx context.Context, user string) (string, error) {
-			items, err := notificationService.List(ctx, user)
-			if err != nil {
-				return "", err
+		opts := webpages.Options{
+			PandocConversions: pandocConversionsEnabled(),
+			PythonEnabled:     pythonRunsEnabled(),
+			GitBridgeEnabled:  gitBridgeEnabled,
+			PublicURL:         os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"),
+			ReferenceAccounts: referenceService.Linked,
+			LinkedFiles: webpages.LinkedFileFeatures{
+				URL:           referenceService.LinkedFileEnabled(references.LinkedURL),
+				ProjectFile:   referenceService.LinkedFileEnabled(references.LinkedProjectFile),
+				ProjectOutput: referenceService.LinkedFileEnabled(references.LinkedProjectOutput),
+			},
+			ProjectTags: projectService.ListTags,
+			Notifications: func(ctx context.Context, user string) (string, error) {
+				items, err := notificationService.List(ctx, user)
+				if err != nil {
+					return "", err
+				}
+				encoded, err := json.Marshal(items)
+				return string(encoded), err
+			},
+			WorkbenchAccess: canUseWorkbench,
+			SymbolPalette: func(ctx context.Context, user string) (bool, error) {
+				eff, err := accountfeatures.ForUser(ctx, db, user, accountfeatures.DefaultCompileTimeout)
+				return eff.SymbolPalette, err
+			},
+			RemoteGitURLs: remoteGitURLs,
+		}
+		if dropbox != nil {
+			opts.DropboxAppName = dropbox.AppName()
+			opts.DropboxFlash = func(ctx context.Context, user string) (webpages.DropboxFlash, error) {
+				flash, err := dropbox.TakeFlash(ctx, user)
+				return webpages.DropboxFlash{Key: flash.Key, Detail: flash.Detail, Success: flash.Success}, err
 			}
-			encoded, err := json.Marshal(items)
-			return string(encoded), err
-		})
+		}
+		pages.Configure(opts)
 		if admins != nil {
 			if err := registerAdminPages(router, pages, admins); err != nil {
 				return nil, fmt.Errorf("configure original admin pages: %w", err)
 			}
-		}
-		pages.SetWorkbenchAccess(canUseWorkbench)
-		pages.SetSymbolPalette(func(ctx context.Context, user string) (bool, error) {
-			eff, err := accountfeatures.ForUser(ctx, db, user, 180)
-			return eff.SymbolPalette, err
-		})
-		pages.SetRemoteGitURLs(remoteGitURLs)
-		if dropbox != nil {
-			pages.SetDropboxSettings(dropbox.AppName(), dropbox.TakeFlash)
 		}
 		if err := pages.RegisterPreferences(router, userPreferences.Load); err != nil {
 			return nil, fmt.Errorf("configure upstream preferences: %w", err)

@@ -6,7 +6,10 @@ import (
 	"errors"
 )
 
-const MaxCompileTimeout = 600
+const (
+	DefaultCompileTimeout = 180
+	MaxCompileTimeout     = 600
+)
 
 type Effective struct {
 	CompileTimeout int  `json:"compileTimeout"`
@@ -85,6 +88,9 @@ func ForProject(ctx context.Context, q Queryer, project string, defaultCompileTi
 }
 
 func effective(row *sql.Row, defaultCompileTimeout int) (Effective, error) {
+	if defaultCompileTimeout <= 0 {
+		defaultCompileTimeout = DefaultCompileTimeout
+	}
 	features := Effective{
 		CompileTimeout: defaultCompileTimeout,
 		Collaborators:  -1,
