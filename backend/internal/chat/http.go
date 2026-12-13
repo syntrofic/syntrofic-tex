@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf16"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
@@ -60,7 +59,7 @@ func (s *Service) handle(route action) http.HandlerFunc {
 				return
 			}
 		}
-		result, err := s.apply(r, access{project, user}, isNewMessage, input, route)
+		result, err := s.apply(r, access{project: project, user: user}, isNewMessage, input, route)
 		if err != nil {
 			writeError(w, r, err)
 			return
@@ -76,21 +75,23 @@ func (s *Service) handle(route action) http.HandlerFunc {
 }
 
 func (s *Service) apply(r *http.Request, a access, send bool, input chatInput, route action) (chatResponse, error) {
-	return s.transaction(r.Context(), a, send, func(tx *sql.Tx) (chatResponse, error) {
-		return route(r, tx, a, input)
+	return s.transaction(r.Context(), a, send, func(tx *sql.Tx, locked access) (chatResponse, error) {
+		return route(r, tx, locked, input)
 	})
 }
 
-func (s *Service) transaction(ctx context.Context, a access, send bool, run func(*sql.Tx) (chatResponse, error)) (chatResponse, error) {
+func (s *Service) transaction(ctx context.Context, a access, send bool, run func(*sql.Tx, access) (chatResponse, error)) (chatResponse, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return chatResponse{}, err
 	}
 	defer tx.Rollback()
-	if err := lockAccess(ctx, tx, a, send); err != nil {
+	role, err := lockAccess(ctx, tx, a, send)
+	if err != nil {
 		return chatResponse{}, err
 	}
-	result, err := run(tx)
+	a.role = role
+	result, err := run(tx, a)
 	if err != nil {
 		return chatResponse{}, err
 	}
@@ -143,8 +144,8 @@ func (s *Service) edit(r *http.Request, tx *sql.Tx, a access, input chatInput) (
 	}
 	_, err := tx.ExecContext(r.Context(), `
 		UPDATE syntrofic_tex.project_chat_messages
-		SET content = $3, edited_at = greatest(sent_at, $4)
-		WHERE project_id = $1 AND id = $2`, a.project, id, input.Content, time.Now().UnixMilli())
+		SET content = $3, edited_at = greatest(sent_at, (extract(epoch FROM clock_timestamp()) * 1000)::bigint)
+		WHERE project_id = $1 AND id = $2`, a.project, id, input.Content)
 	if err != nil {
 		return chatResponse{}, err
 	}
@@ -155,7 +156,7 @@ func (s *Service) edit(r *http.Request, tx *sql.Tx, a access, input chatInput) (
 
 func (s *Service) delete(r *http.Request, tx *sql.Tx, a access, _ chatInput) (chatResponse, error) {
 	id := r.PathValue("messageID")
-	if err := messageAuthor(r.Context(), tx, a, id); err != nil {
+	if err := canDeleteMessage(r.Context(), tx, a, id); err != nil {
 		return chatResponse{}, err
 	}
 	_, err := tx.ExecContext(r.Context(), `

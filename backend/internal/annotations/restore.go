@@ -131,8 +131,8 @@ func duplicateMessages(ctx context.Context, tx *sql.Tx, project, from, to string
 	}
 	for _, id := range ids {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO syntrofic_tex.review_messages (project_id,thread_id,id,author_id,content,created_at)
-			SELECT project_id,$4,$5,author_id,content,created_at FROM syntrofic_tex.review_messages
+			INSERT INTO syntrofic_tex.review_messages (project_id,thread_id,id,author_id,content,created_at,edited_at)
+			SELECT project_id,$4,$5,author_id,content,created_at,edited_at FROM syntrofic_tex.review_messages
 			 WHERE (project_id,thread_id,id) = ($1,$2,$3)`, project, from, id, to, newID()); err != nil {
 			return err
 		}

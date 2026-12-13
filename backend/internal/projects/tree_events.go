@@ -3,15 +3,20 @@ package projects
 import (
 	"context"
 	"database/sql"
-	"hash/fnv"
 	"sync"
 	"time"
 )
 
+type projectEventLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 type treeEvents struct {
 	publish    func(context.Context, string, string, ...any)
 	replaceDoc func(context.Context, *sql.Tx, string, string, string, string) (UploadedDocument, error)
-	locks      [64]sync.Mutex
+	mu         sync.Mutex
+	locks      map[string]*projectEventLock
 }
 
 // ConfigureTreeEvents connects committed project mutations to the editor room.
@@ -32,13 +37,34 @@ func (s *Service) LockProjectEvents(projectID string) func() {
 }
 
 // Lock across commit and publish so one process sends dependent tree mutations
-// (such as creating a parent and moving a file into it) in commit order.
+// (such as creating a parent and moving a file into it) in commit order,
+// isolated per projectID so unrelated projects never contend.
 func (s *Service) lockTree(projectID string) func() {
-	hash := fnv.New32a()
-	_, _ = hash.Write([]byte(projectID))
-	lock := &s.tree.locks[hash.Sum32()%uint32(len(s.tree.locks))]
-	lock.Lock()
-	return lock.Unlock
+	s.tree.mu.Lock()
+	if s.tree.locks == nil {
+		s.tree.locks = make(map[string]*projectEventLock)
+	}
+	entry := s.tree.locks[projectID]
+	if entry == nil {
+		entry = &projectEventLock{}
+		s.tree.locks[projectID] = entry
+	}
+	entry.refs++
+	s.tree.mu.Unlock()
+
+	entry.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			s.tree.mu.Lock()
+			entry.refs--
+			if entry.refs == 0 {
+				delete(s.tree.locks, projectID)
+			}
+			s.tree.mu.Unlock()
+		})
+	}
 }
 
 func (s *Service) publishTree(ctx context.Context, projectID, event string, args ...any) {

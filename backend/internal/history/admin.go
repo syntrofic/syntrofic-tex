@@ -51,7 +51,7 @@ func (s *Service) RestoreDeletedDocument(ctx context.Context, projectID, documen
 	if err != nil {
 		return RestoredDocument{}, normalizeMissing(err)
 	}
-	restore, err := beginRestore(ctx, tx, access, version)
+	restore, err := s.beginRestore(ctx, tx, access, version)
 	if err != nil {
 		return RestoredDocument{}, err
 	}

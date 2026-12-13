@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -146,4 +147,69 @@ func TestRealtimeClusterPostgreSQLTicketsAndNotify(t *testing.T) {
 		t.Fatalf("unexpected PG notification payload: %+v", env)
 	}
 	replicaB.handleClusterPayload(ctx, note.Payload)
+
+	// Verify >3.6 KB document Wasm edits remain compact ("wasm", NOT "reconnect")
+	// and >7.5 KB payloads spill cleanly through syntrofic_tex.realtime_cluster_events ("outbox").
+	largeDocBefore := strings.Repeat("LaTeX paragraph content.\n", 800) // ~20 KB document
+	smallEdit := "Added sentence."
+	replicaA.publishCluster(ctx, "wasm", projectID, "c1", "u1", "", false, clusterWasmPayload{
+		Document:   "doc1",
+		UpdateB64:  "AQID",
+		Operations: textops.Replacement(largeDocBefore, largeDocBefore+smallEdit),
+		Version:    4,
+	})
+	note, err = listenConn.WaitForNotification(waitCtx)
+	if err != nil {
+		t.Fatalf("WaitForNotification compact wasm: %v", err)
+	}
+	if err := json.Unmarshal([]byte(note.Payload), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Kind != "wasm" || env.Seq <= 0 {
+		t.Fatalf("20KB doc edit degraded to %q (seq=%d) instead of compact wasm", env.Kind, env.Seq)
+	}
+	replicaB.handleClusterPayload(ctx, note.Payload)
+
+	// Oversized (>7.5 KB) chat/edit payload spills via Kind=="outbox" and replays without reconnect.
+	hugeInsert := strings.Repeat("大段文本🧪", 1200)
+	replicaA.PublishTrackedChanges(ctx, projectID, "doc1", "u1", collaboration.CommitResult{
+		Version: 5,
+		Changed: true,
+		Before:  "",
+		After:   hugeInsert,
+		Update:  []byte{1, 2, 3, 4},
+	})
+	note, err = listenConn.WaitForNotification(waitCtx)
+	if err != nil {
+		t.Fatalf("WaitForNotification outbox spill: %v", err)
+	}
+	if err := json.Unmarshal([]byte(note.Payload), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Kind != "outbox" || env.Seq <= 0 {
+		t.Fatalf("expected outbox spill envelope, got %+v", env)
+	}
+	replicaB.handleClusterPayload(ctx, note.Payload)
+
+	// Gap replay: if replicaC missed a notification after seeding, syncClusterOutbox catches up.
+	replicaC := New(ctx, nil, nil, nil)
+	replicaC.ConfigureCluster(db, "")
+	replicaC.syncClusterOutbox(ctx) // seeds lastClusterSeq
+	seededSeq := replicaC.lastClusterSeq
+	replicaA.publishCluster(ctx, "project_event", projectID, "", "", "new-chat-message", false, []any{map[string]string{"id": "missed-1"}})
+	_, _ = listenConn.WaitForNotification(waitCtx)
+	replicaC.syncClusterOutbox(ctx)
+	if replicaC.lastClusterSeq <= seededSeq {
+		t.Fatalf("syncClusterOutbox did not advance sequence (%d -> %d)", seededSeq, replicaC.lastClusterSeq)
+	}
+}
+
+func TestTicketMemoryExpiryCheck(t *testing.T) {
+	svc := New(context.Background(), nil, nil, nil)
+	if !svc.storeTicket(context.Background(), "expired-t", "proj-1", "u-1", time.Now().Add(-time.Second)) {
+		t.Fatal("storeTicket failed")
+	}
+	if got := svc.ticketProject(context.Background(), "expired-t"); got != "" {
+		t.Fatalf("expired in-memory ticket returned project %q", got)
+	}
 }

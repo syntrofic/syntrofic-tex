@@ -280,7 +280,7 @@ func (a *productApp) initIntegrations() error {
 }
 
 func (a *productApp) initEditorAndCompile() error {
-	collaboration.Register(a.router, a.documents, a.projectService, a.userID)
+	collaboration.Register(a.router, a.documents, a.projectService, a.userID, a.liveEditor.PublishTrackedChanges)
 	a.review = annotations.New(a.db, a.liveEditor.PublishReviewEvent)
 	a.review.SetTrackedChanges(a.documents, a.projectService.LockProjectEvents, a.liveEditor.PublishTrackedChanges)
 	a.liveEditor.SetReview(a.review)

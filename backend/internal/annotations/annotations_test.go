@@ -26,6 +26,9 @@ import (
 func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 	dsn := os.Getenv("SYNTROFIC_TEX_REVIEW_TEST_DATABASE_URL")
 	if dsn == "" {
+		dsn = os.Getenv("SYNTROFIC_TEX_TEST_DATABASE_URL")
+	}
+	if dsn == "" {
 		t.Skip("set SYNTROFIC_TEX_REVIEW_TEST_DATABASE_URL to a disposable PostgreSQL database")
 	}
 	ctx := t.Context()
@@ -144,6 +147,7 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 	request("POST", path, reviewToken, commentInput{Content: "invalid", Document: document, Anchor: &invalid}, 409)
 	request("POST", path, reviewToken, input, 204)
 	request("POST", path, reviewToken, input, 204)
+	request("POST", path, ownerToken, input, 409)
 	if !slices.Equal(events, []string{"new-comment", "syntrofic-comment-anchor"}) {
 		t.Fatalf("duplicate or missing events, got %v", events)
 	}
@@ -280,6 +284,41 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 	})
 	if untracked.TrackedChanged || len(findChanges().Changes) != 0 {
 		t.Fatalf("effective project setting did not turn tracking off: %+v", untracked)
+	}
+
+	// Deleting the sole message on a thread cleans up the thread row and emits delete-thread.
+	soleThreadID := newID()
+	_, soleState, err := store.ReadState(ctx, name)
+	check(t, err)
+	soleDoc := ygo.NewDoc()
+	check(t, ygo.ApplyUpdate(soleDoc, soleState))
+	soleAnchor, err := anchors.Create(ygo.NewText(soleDoc, "latex"), 0, 4)
+	check(t, err)
+	request("POST", "/thread/"+soleThreadID+"/messages", reviewToken,
+		commentInput{Content: "Temporary note", Document: document, Anchor: &soleAnchor}, 204)
+	var soleThreads struct {
+		Thread *struct {
+			Messages []message `json:"messages"`
+		}
+	}
+	var rawThreads map[string]json.RawMessage
+	check(t, json.Unmarshal(request("GET", "/threads", readToken, nil, 200).Body.Bytes(), &rawThreads))
+	if rawThreads[soleThreadID] == nil {
+		t.Fatal("expected sole thread in /threads")
+	}
+	check(t, json.Unmarshal(rawThreads[soleThreadID], &soleThreads.Thread))
+	if soleThreads.Thread == nil || len(soleThreads.Thread.Messages) != 1 {
+		t.Fatalf("expected sole thread with 1 message: %+v", soleThreads.Thread)
+	}
+	events = nil
+	request("DELETE", "/thread/"+soleThreadID+"/own-messages/"+soleThreads.Thread.Messages[0].ID, reviewToken, nil, 204)
+	if !slices.Equal(events, []string{"delete-message", "delete-thread", "syntrofic-comment-anchor"}) {
+		t.Fatalf("deleting last message emitted %v", events)
+	}
+	rawThreads = nil
+	check(t, json.Unmarshal(request("GET", "/threads", readToken, nil, 200).Body.Bytes(), &rawThreads))
+	if rawThreads[soleThreadID] != nil {
+		t.Fatalf("empty thread remained in /threads: %s", rawThreads[soleThreadID])
 	}
 }
 

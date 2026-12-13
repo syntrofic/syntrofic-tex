@@ -34,6 +34,9 @@ import (
 func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 	dsn := os.Getenv("SYNTROFIC_TEX_HISTORY_TEST_DATABASE_URL")
 	if dsn == "" {
+		dsn = os.Getenv("SYNTROFIC_TEX_TEST_DATABASE_URL")
+	}
+	if dsn == "" {
 		t.Skip("set SYNTROFIC_TEX_HISTORY_TEST_DATABASE_URL to a disposable PostgreSQL database")
 	}
 	ctx := t.Context()
@@ -423,6 +426,18 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 		}
 		if _, err := versions.ReadFileAtVersion(ctx, member, mainPath, 1); err == nil || !strings.Contains(err.Error(), "full project history") {
 			t.Fatalf("history before editor visibility = %v", err)
+		}
+		// HTTP routes must enforce the same 24-hour visibility boundary when versioning=false.
+		request("GET", "/diff?from=1&to=2&pathname=main.tex", reviewerToken, "", 403)
+		request("GET", "/filetree/diff?from=1&to=2", reviewerToken, "", 403)
+		request("GET", "/changes?since=1&paginated=true", reviewerToken, "", 403)
+		request("GET", "/version/1/zip", reviewerToken, "", 403)
+		request("POST", "/labels", reviewerToken, `{"version":1,"comment":"blocked"}`, 403)
+		request("POST", "/revert_file", ownerToken, `{"version":1,"pathname":"main.tex"}`, 403)
+		request("POST", "/revert-project", ownerToken, `{"version":1}`, 403)
+		probed := request("GET", "/updates?before=2&min_count=5", reviewerToken, "", 200)
+		if !bytes.Contains(probed, []byte(`"updates":[]`)) || bytes.Contains(probed, []byte(`"nextBeforeTimestamp"`)) {
+			t.Fatalf("HTTP /updates probe leaked pre-cutoff revisions: %s", probed)
 		}
 		body, err = versions.ReadFileAtVersion(ctx, admin, mainPath, 1)
 		require(t, err)

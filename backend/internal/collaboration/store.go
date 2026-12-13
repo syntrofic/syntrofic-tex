@@ -134,7 +134,7 @@ type EditorUpdateMode struct {
 // CommitEditorUpdate also commits tracked ranges. The authenticated role and
 // project's current settings determine whether to track an incoming edit.
 func (store *Store) CommitEditorUpdate(ctx context.Context, name, userID string, update []byte, mode EditorUpdateMode) (result CommitResult, err error) {
-	if len(update) == 0 {
+	if len(update) == 0 || len(update) > maxMergedStateBytes {
 		return result, errUnusableUpdate
 	}
 	err = store.write(ctx, name, func(tx *sql.Tx, key documentKey) error {
@@ -152,7 +152,7 @@ func (store *Store) CommitEditorUpdate(ctx context.Context, name, userID string,
 			return err
 		}
 		merged, err := persist.MergeUpdates(append(updates, update))
-		if err != nil {
+		if err != nil || len(merged) > maxMergedStateBytes {
 			return errUnusableUpdate
 		}
 		if len(updates) == 1 && bytes.Equal(updates[0], merged) {
@@ -171,20 +171,59 @@ func (store *Store) CommitEditorUpdate(ctx context.Context, name, userID string,
 		}
 		changes := tracked.Resolve(ranges, doc, text)
 		var delta []ygo.DeltaOp
+		var invalidCRDT bool
+		doc.OnAfterTransaction(func(mut *ygo.TransactionMut) {
+			if len(mut.SubdocsAdded()) > 0 || len(mut.SubdocsRemoved()) > 0 || len(mut.SubdocsLoaded()) > 0 {
+				invalidCRDT = true
+				return
+			}
+			for _, br := range mut.ChangedTypes() {
+				if br != text.Branch() || len(mut.ChangedKeys(br)) > 0 {
+					invalidCRDT = true
+					return
+				}
+			}
+		})
 		text.Observe(func(event *ygo.TextEvent) { delta = event.Delta })
-		if err := ygo.ApplyUpdate(doc, update); err != nil || ygo.HasPending(doc) {
+		if err := ygo.ApplyUpdate(doc, update); err != nil || ygo.HasPending(doc) || invalidCRDT || len(doc.Subdocs()) > 0 || text.Branch().HasFormatting {
 			return errUnusableUpdate
 		}
+		for _, op := range delta {
+			if op.Embed != nil || len(op.Attributes) > 0 {
+				return errUnusableUpdate
+			}
+		}
 		result.After = text.String()
+		if uint64(len(utf16.Encode([]rune(result.After)))) != text.Length() {
+			return errUnusableUpdate
+		}
 		operations := textops.FromDelta(utf16.Encode([]rune(before)), delta)
 		if err := updateTracked(ctx, tx, key, userID, role, mode, text, len(ranges), changes, operations, &result); err != nil {
 			return err
 		}
+		if result.After == result.Before && !result.TrackedChanged {
+			if len(result.After) > maxLiveDocBytes || strings.ContainsRune(result.After, 0) {
+				return errUnusableUpdate
+			}
+			if err := deleteUpdates(ctx, tx, key); err != nil {
+				return err
+			}
+			if err := tx.QueryRowContext(ctx, `
+				INSERT INTO syntrofic_tex.document_updates (project_id, document_id, payload)
+				VALUES ($1, $2, $3) RETURNING sequence`, key.project, key.document, merged).Scan(&result.Sequence); err != nil {
+				return err
+			}
+			result.Update = update
+			return nil
+		}
 		result.Sequence, err = saveMaterialized(ctx, tx, key, userID, result.After, merged)
+		if err != nil {
+			return err
+		}
 		result.Version++
 		result.Changed = true
 		result.Update = update
-		return err
+		return nil
 	})
 	return result, err
 }
@@ -278,10 +317,13 @@ func saveMaterialized(ctx context.Context, tx *sql.Tx, key documentKey, userID, 
 	return writeMaterialized(ctx, tx, key, userID, content, merged, true)
 }
 
-const maxLiveDocBytes = 2 << 20
+const (
+	maxLiveDocBytes     = 2 << 20
+	maxMergedStateBytes = 8 << 20
+)
 
 func writeMaterialized(ctx context.Context, tx *sql.Tx, key documentKey, userID, content string, merged []byte, advanceProject bool) (int64, error) {
-	if len(content) > maxLiveDocBytes || strings.ContainsRune(content, 0) {
+	if len(merged) > maxMergedStateBytes || len(content) > maxLiveDocBytes || strings.ContainsRune(content, 0) {
 		return 0, errUnusableUpdate
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -311,6 +353,9 @@ func (store *Store) StoreUpdate(ctx context.Context, name string, update []byte)
 	if len(update) == 0 {
 		return persist.ErrEmptyUpdate
 	}
+	if len(update) > maxMergedStateBytes {
+		return errUnusableUpdate
+	}
 	return store.write(ctx, name, func(tx *sql.Tx, key documentKey) error {
 		return insertUpdate(ctx, tx, key, update)
 	})
@@ -333,6 +378,9 @@ func (store *Store) Flush(ctx context.Context, name string) error {
 		merged, err := persist.MergeUpdates(updates)
 		if err != nil {
 			return err
+		}
+		if len(merged) > maxMergedStateBytes {
+			return errUnusableUpdate
 		}
 		if err := deleteUpdates(ctx, tx, key); err != nil {
 			return err
@@ -374,6 +422,35 @@ func (store *Store) ListDocuments(ctx context.Context) ([]string, error) {
 
 func (store *Store) ClearDocument(ctx context.Context, name string) error {
 	err := store.write(ctx, name, func(tx *sql.Tx, key documentKey) error {
+		var hasReviewRefs bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM syntrofic_tex.review_threads WHERE project_id = $1 AND document_id = $2
+			) OR EXISTS (
+				SELECT 1 FROM syntrofic_tex.review_changes WHERE project_id = $1 AND document_id = $2
+			)`, key.project, key.document).Scan(&hasReviewRefs); err != nil {
+			return err
+		}
+		if hasReviewRefs {
+			updates, err := loadUpdates(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			if len(updates) > 0 {
+				merged, err := persist.MergeUpdates(updates)
+				if err != nil {
+					return err
+				}
+				if err := deleteUpdates(ctx, tx, key); err != nil {
+					return err
+				}
+				return insertUpdate(ctx, tx, key, merged)
+			}
+			if err := deleteUpdates(ctx, tx, key); err != nil {
+				return err
+			}
+			return seedDocument(ctx, tx, key)
+		}
 		return deleteUpdates(ctx, tx, key)
 	})
 	if errors.Is(err, persist.ErrUnknownDocument) {

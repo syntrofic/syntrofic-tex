@@ -11,11 +11,22 @@ import (
 // The uploader holds the project event lock across this broadcast so replicas
 // see the external edit in the same order as ordinary socket edits.
 func (s *Service) publishUploadedDocument(ctx context.Context, projectID string, replacement projects.UploadedDocument) {
-	s.deliverUploadedDocument(ctx, projectID, replacement)
-	s.publishCluster(ctx, "uploaded_doc", projectID, "", replacement.AuthorID, "", false, replacement)
+	operations := textops.Replacement(replacement.Before, replacement.After)
+	s.deliverUploadedDocumentOps(ctx, projectID, replacement, operations)
+	compact := replacement
+	compact.Before = ""
+	compact.After = ""
+	s.publishCluster(ctx, "uploaded_doc", projectID, "", replacement.AuthorID, "", false, clusterUploadedDocPayload{
+		Document:   compact,
+		Operations: operations,
+	})
 }
 
 func (s *Service) deliverUploadedDocument(ctx context.Context, projectID string, replacement projects.UploadedDocument) {
+	s.deliverUploadedDocumentOps(ctx, projectID, replacement, nil)
+}
+
+func (s *Service) deliverUploadedDocumentOps(ctx context.Context, projectID string, replacement projects.UploadedDocument, operations []textops.Operation) {
 	clients := s.roomPeers(projectID)
 	if len(clients) == 0 {
 		return
@@ -26,7 +37,6 @@ func (s *Service) deliverUploadedDocument(ctx context.Context, projectID string,
 	if source == "" {
 		source = "upload"
 	}
-	var operations []textops.Operation
 	for _, client := range clients {
 		if !s.activeSession(ctx, client) {
 			continue

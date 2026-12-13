@@ -1,6 +1,7 @@
 package collaboration
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -12,7 +13,9 @@ import (
 
 const maxRequestUpdate = 8 << 20
 
-func Register(mux *http.ServeMux, store *Store, projectService *projects.Service, userID func(*http.Request) (string, bool)) {
+type UpdatePublisher func(ctx context.Context, projectID, documentID, author string, result CommitResult)
+
+func Register(mux *http.ServeMux, store *Store, projectService *projects.Service, userID func(*http.Request) (string, bool), publish ...UpdatePublisher) {
 	const route = " /api/project/{projectID}/doc/{documentID}/collaboration"
 	mux.HandleFunc("GET"+route, func(w http.ResponseWriter, r *http.Request) {
 		name, _, ok := prepareDocument(w, r, store, projectService, userID, false)
@@ -49,7 +52,10 @@ func Register(mux *http.ServeMux, store *Store, projectService *projects.Service
 			}
 			return
 		}
-		sequence, err := store.Commit(r.Context(), name, user, update)
+		projectID, documentID := r.PathValue("projectID"), r.PathValue("documentID")
+		unlock := projectService.LockProjectEvents(projectID)
+		defer unlock()
+		result, err := store.CommitUpdate(r.Context(), name, user, update)
 		switch {
 		case errors.Is(err, errCannotEdit):
 			http.Error(w, "cannot edit this document", http.StatusForbidden)
@@ -60,8 +66,15 @@ func Register(mux *http.ServeMux, store *Store, projectService *projects.Service
 		case err != nil:
 			http.Error(w, "document update was not saved", http.StatusServiceUnavailable)
 		default:
+			if result.Changed || result.TrackedChanged || len(result.Update) > 0 {
+				for _, fn := range publish {
+					if fn != nil {
+						fn(r.Context(), projectID, documentID, user, result)
+					}
+				}
+			}
 			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("X-Document-Sequence", strconv.FormatInt(sequence, 10))
+			w.Header().Set("X-Document-Sequence", strconv.FormatInt(result.Sequence, 10))
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})

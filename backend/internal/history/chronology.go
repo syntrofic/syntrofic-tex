@@ -132,12 +132,13 @@ type rawChange struct {
 }
 
 type rawChangesResponse struct {
-	Changes []rawChange `json:"changes"`
-	HasMore bool        `json:"hasMore"`
+	Changes  []rawChange `json:"changes"`
+	HasMore  bool        `json:"hasMore"`
+	nextFrom int64
 }
 
 func (s *Service) changesAfter(ctx context.Context, tx *sql.Tx, access projectAccess, from int64, limit int) (rawChangesResponse, error) {
-	response := rawChangesResponse{Changes: []rawChange{}}
+	response := rawChangesResponse{Changes: []rawChange{}, nextFrom: from}
 	first, err := readSnapshot(ctx, tx, access.id, from)
 	if err != nil {
 		return response, err
@@ -170,6 +171,7 @@ func (s *Service) changesAfter(ctx context.Context, tx *sql.Tx, access projectAc
 		response.Changes = append(response.Changes, change)
 		first = next
 		firstReviews = nextReviews
+		response.nextFrom = next.version
 	}
 	return response, nil
 }

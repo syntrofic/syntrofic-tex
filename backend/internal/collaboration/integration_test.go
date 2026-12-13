@@ -21,6 +21,9 @@ import (
 func TestCollaborationWritesPersistUntilProjectSnapshot(t *testing.T) {
 	dsn := os.Getenv("SYNTROFIC_TEX_COLLAB_TEST_DATABASE_URL")
 	if dsn == "" {
+		dsn = os.Getenv("SYNTROFIC_TEX_TEST_DATABASE_URL")
+	}
+	if dsn == "" {
 		t.Skip("set SYNTROFIC_TEX_COLLAB_TEST_DATABASE_URL to a disposable PostgreSQL database")
 	}
 	db, err := postgres.Open(dsn)
@@ -142,5 +145,62 @@ func TestCollaborationWritesPersistUntilProjectSnapshot(t *testing.T) {
 	}
 	if snapshot.Revision != 3 || len(snapshot.Files) != 1 || string(snapshot.Files[0].Content) != content {
 		t.Fatalf("compile snapshot does not reflect exactly two committed edits: revision=%d files=%d", snapshot.Revision, len(snapshot.Files))
+	}
+
+	// Verify Yjs CRDT sanitization rejects non-plain-text mutations (extra root maps, rich-text formatting, embeds).
+	_, latestState, err := NewStore(reopened).ReadState(ctx, Name(project.ID, *view.RootDocID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for label, craft := range map[string]func(*ygo.Doc, *ygo.Text){
+		"extra_root_map": func(d *ygo.Doc, _ *ygo.Text) {
+			m := ygo.NewMap(d, "evil")
+			txn := d.WriteTxn()
+			m.Set(txn, "k", "v")
+			txn.Commit()
+		},
+		"rich_text_format": func(d *ygo.Doc, txt *ygo.Text) {
+			txn := d.WriteTxn()
+			_ = txt.Format(txn, 0, 1, ygo.Attrs{"bold": true})
+			txn.Commit()
+		},
+		"embed": func(d *ygo.Doc, txt *ygo.Text) {
+			txn := d.WriteTxn()
+			_ = txt.InsertEmbed(txn, 0, map[string]any{"img": "x"})
+			txn.Commit()
+		},
+	} {
+		evilDoc := ygo.NewDoc()
+		if err := ygo.ApplyUpdate(evilDoc, latestState); err != nil {
+			t.Fatal(err)
+		}
+		evilText := ygo.NewText(evilDoc, "latex")
+		var delta []byte
+		evilDoc.OnUpdate(func(u []byte, _ any) { delta = append([]byte(nil), u...) })
+		craft(evilDoc, evilText)
+		if resp := send("POST", owner, delta); resp.Code != http.StatusConflict {
+			t.Fatalf("malicious CRDT update %q returned HTTP %d, want 409", label, resp.Code)
+		}
+	}
+
+	// Verify no-op CRDT tombstone update updates sequence without incrementing project revision.
+	tombDoc := ygo.NewDoc()
+	if err := ygo.ApplyUpdate(tombDoc, latestState); err != nil {
+		t.Fatal(err)
+	}
+	tombText := ygo.NewText(tombDoc, "latex")
+	var tombDelta []byte
+	tombDoc.OnUpdate(func(u []byte, _ any) { tombDelta = append([]byte(nil), u...) })
+	txn := tombDoc.WriteTxn()
+	_ = tombText.Insert(txn, 0, "X")
+	_ = tombText.Delete(txn, 0, 1)
+	txn.Commit()
+	expect(send("POST", owner, tombDelta), http.StatusNoContent)
+	afterTomb, err := projectService.Snapshot(ctx, owner, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterTomb.Revision != 3 {
+		t.Fatalf("no-op CRDT tombstone update bumped project revision to %d, want 3", afterTomb.Revision)
 	}
 }

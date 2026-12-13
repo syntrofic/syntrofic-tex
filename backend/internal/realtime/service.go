@@ -50,9 +50,11 @@ type Service struct {
 	instanceID      string
 	notifyFn        func(context.Context, string) error
 
-	mu      sync.Mutex
-	tickets map[string]handshake
-	rooms   map[string]*room
+	mu             sync.Mutex
+	tickets        map[string]handshake
+	rooms          map[string]*room
+	lastClusterSeq int64
+	clusterSeeded  bool
 }
 
 type room struct {
@@ -87,10 +89,20 @@ type peer struct {
 }
 
 func New(ctx context.Context, projects projectReader, documents *collaboration.Store, identity *auth.Service) *Service {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return &Service{
 		projects: projects, documents: documents, identity: identity, lifetime: ctx,
 		instanceID: rand.Text(), tickets: make(map[string]handshake), rooms: make(map[string]*room),
 	}
+}
+
+func (s *Service) baseContext() context.Context {
+	if s.lifetime == nil {
+		return context.Background()
+	}
+	return s.lifetime
 }
 
 func (s *Service) Register(mux *http.ServeMux) {
@@ -281,11 +293,17 @@ func (s *Service) handle(ctx context.Context, client *peer, event wireEvent) []a
 	case "applyWasmUpdate":
 		return s.applyWasm(ctx, client, event.Args)
 	case "clientTracking.getConnectedUsers":
+		if !s.activeSession(ctx, client) {
+			return editorError("editor session expired")
+		}
 		if client.restricted {
 			return []any{nil, []any{}}
 		}
 		return []any{nil, s.users(client.project)}
 	case "clientTracking.updatePosition":
+		if !s.activeSession(ctx, client) {
+			return editorError("editor session expired")
+		}
 		if client.restricted {
 			return nil
 		}
@@ -388,22 +406,16 @@ func (s *Service) leave(client *peer) {
 	})
 }
 
-func (s *Service) audience(client *peer) []*peer {
-	var others []*peer
-	for id, other := range client.room.peers {
-		if id != client.id {
-			others = append(others, other)
-		}
-	}
-	return others
-}
-
 func (s *Service) users(project string) []map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	online := make([]map[string]any, 0, len(s.rooms[project].peers))
-	for _, person := range s.rooms[project].peers {
-		if person.restricted {
+	room := s.rooms[project]
+	if room == nil {
+		return []map[string]any{}
+	}
+	online := make([]map[string]any, 0, len(room.peers))
+	for _, person := range room.peers {
+		if !person.ready || person.restricted {
 			continue
 		}
 		online = append(online, map[string]any{

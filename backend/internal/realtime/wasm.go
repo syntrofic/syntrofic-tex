@@ -119,7 +119,7 @@ func (s *Service) applyWasm(ctx context.Context, client *peer, args []json.RawMe
 	if err != nil {
 		return editorError("document update was not saved")
 	}
-	if result.Changed {
+	if result.Changed || len(result.Update) > 0 {
 		s.publishWasm(ctx, client, document, update, result)
 	}
 	s.sendTrackedChanges(ctx, client, document, result)
@@ -128,12 +128,17 @@ func (s *Service) applyWasm(ctx context.Context, client *peer, args []json.RawMe
 
 func (s *Service) publishWasm(ctx context.Context, client *peer, document string, update []byte, result collaboration.CommitResult) {
 	rawAuthor := client.authorID()
-	s.deliverWasm(ctx, client.project, client.id, rawAuthor, document, update, result, false)
+	var legacy []textops.Operation
+	if result.Changed {
+		legacy = textops.Replacement(result.Before, result.After)
+	}
+	changed := result.Changed
+	s.deliverWasmOps(ctx, client.project, client.id, rawAuthor, document, update, result, legacy, false)
 	s.publishCluster(ctx, "wasm", client.project, client.id, rawAuthor, "", false, clusterWasmPayload{
 		Document:       document,
+		Changed:        &changed,
 		UpdateB64:      base64.StdEncoding.EncodeToString(update),
-		Before:         result.Before,
-		After:          result.After,
+		Operations:     legacy,
 		Version:        result.Version,
 		Tracked:        result.Tracked,
 		TrackedChanged: result.TrackedChanged,
@@ -141,7 +146,13 @@ func (s *Service) publishWasm(ctx context.Context, client *peer, document string
 }
 
 func (s *Service) deliverWasm(ctx context.Context, projectID, sourceID, rawAuthor, document string, update []byte, result collaboration.CommitResult, remote bool) {
-	var legacy []textops.Operation
+	if !result.Changed && len(result.Update) == 0 && result.Before != result.After {
+		result.Changed = true
+	}
+	s.deliverWasmOps(ctx, projectID, sourceID, rawAuthor, document, update, result, nil, remote)
+}
+
+func (s *Service) deliverWasmOps(ctx context.Context, projectID, sourceID, rawAuthor, document string, update []byte, result collaboration.CommitResult, legacy []textops.Operation, remote bool) {
 	for _, other := range s.roomPeers(projectID) {
 		if !remote && other.id == sourceID {
 			continue
@@ -155,7 +166,7 @@ func (s *Service) deliverWasm(ctx context.Context, projectID, sourceID, rawAutho
 		author := other.visibleAuthor(rawAuthor)
 		if s.isWasmPeer(other, document) {
 			s.sendWasmUpdate(ctx, other, document, result.Version, update, author)
-		} else {
+		} else if result.Changed {
 			if legacy == nil {
 				legacy = textops.Replacement(result.Before, result.After)
 			}

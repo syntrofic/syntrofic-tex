@@ -167,7 +167,7 @@ func (s *Service) addMessage(w http.ResponseWriter, r *http.Request, tx *sql.Tx,
 }
 
 func (s *Service) writeMessage(ctx context.Context, tx *sql.Tx, caller access, id string, input commentInput) error {
-	document, _, err := findThread(ctx, tx, caller.project, id)
+	document, creator, err := findThread(ctx, tx, caller.project, id)
 	if errors.Is(err, projects.ErrNotFound) {
 		if input.Anchor == nil {
 			return projects.ErrNotFound
@@ -179,8 +179,17 @@ func (s *Service) writeMessage(ctx context.Context, tx *sql.Tx, caller access, i
 	} else if err != nil {
 		return err
 	} else if input.Anchor != nil {
-		// A retry for one anchored comment must not create a second message.
-		if document != input.Document {
+		// A retry for one anchored comment must not create a second message,
+		// and another user or a zero-message thread must not silently collide.
+		var hasMessages bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM syntrofic_tex.review_messages
+				WHERE project_id = $1 AND thread_id = $2
+			)`, caller.project, id).Scan(&hasMessages); err != nil {
+			return err
+		}
+		if document != input.Document || creator != caller.user || !hasMessages {
 			return projects.ErrConflict
 		}
 		return nil
@@ -279,7 +288,8 @@ func (s *Service) deleteMessage(own bool) handler {
 }
 
 func (s *Service) removeMessage(ctx context.Context, tx *sql.Tx, caller access, thread, id string, own bool) error {
-	if _, _, err := findThread(ctx, tx, caller.project, thread); err != nil {
+	document, _, err := findThread(ctx, tx, caller.project, thread)
+	if err != nil {
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.review_messages
@@ -288,10 +298,31 @@ func (s *Service) removeMessage(ctx context.Context, tx *sql.Tx, caller access, 
 	if err := affected(result, err); err != nil {
 		return err
 	}
+	var remaining bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM syntrofic_tex.review_messages
+			WHERE project_id = $1 AND thread_id = $2
+		)`, caller.project, thread).Scan(&remaining); err != nil {
+		return err
+	}
+	if !remaining {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.review_threads WHERE (project_id,id) = ($1,$2)`,
+			caller.project, thread); err != nil {
+			return err
+		}
+		if err := reviewhistory.RecordRevision(ctx, tx, caller.project, caller.user); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	s.emit(ctx, caller.project, "delete-message", thread, id)
+	if !remaining {
+		s.emit(ctx, caller.project, "delete-thread", thread)
+		s.emit(ctx, caller.project, "syntrofic-comment-anchor", document, thread, nil)
+	}
 	return nil
 }
 

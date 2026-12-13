@@ -28,8 +28,14 @@ func Apply(txn *ygo.TransactionMut, text *ygo.Text, operations []Operation) erro
 			return ErrInvalidChange
 		}
 		if op.Insert != nil {
+			if *op.Insert == "" {
+				return ErrInvalidChange
+			}
 			units = slices.Insert(units, op.Position, utf16.Encode([]rune(*op.Insert))...)
 			continue
+		}
+		if *op.Delete == "" {
+			return ErrInvalidChange
 		}
 		removed := utf16.Encode([]rune(*op.Delete))
 		end := op.Position + len(removed)

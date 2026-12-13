@@ -61,6 +61,9 @@ func (store *Store) CommitTextOperations(ctx context.Context, name, userID strin
 		if err != nil {
 			return err
 		}
+		if len(result.Update) == 0 {
+			return errUnusableUpdate
+		}
 		if err := updateTracked(ctx, tx, key, userID, role, EditorUpdateMode{}, content, len(refs), changes, operations, &result); err != nil {
 			return err
 		}

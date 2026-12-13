@@ -39,36 +39,47 @@ func (s *Service) Register(router *http.ServeMux) {
 	router.HandleFunc("GET /project/{projectID}/labels", s.read(s.labels))
 	router.HandleFunc("POST /project/{projectID}/labels", s.write(s.createLabel))
 	router.HandleFunc("DELETE /project/{projectID}/labels/{labelID}", s.write(s.deleteLabel))
-	router.HandleFunc("POST /project/{projectID}/restore_file", s.write(s.restoreFile))
-	router.HandleFunc("POST /project/{projectID}/revert_file", s.write(s.restoreFile))
-	router.HandleFunc("POST /project/{projectID}/revert-project", s.write(s.restoreProject))
+	router.HandleFunc("POST /project/{projectID}/restore_file", s.writeWithEvents(s.restoreFile))
+	router.HandleFunc("POST /project/{projectID}/revert_file", s.writeWithEvents(s.restoreFile))
+	router.HandleFunc("POST /project/{projectID}/revert-project", s.writeWithEvents(s.restoreProject))
 }
 
 type requestHandler func(http.ResponseWriter, *http.Request, *sql.Tx, projectAccess) error
 
 func (s *Service) read(handler requestHandler) http.HandlerFunc {
-	return s.handle(false, handler)
+	return s.handle(false, false, handler)
 }
 
 func (s *Service) write(handler requestHandler) http.HandlerFunc {
-	return s.handle(true, handler)
+	return s.handle(true, false, handler)
 }
 
-func (s *Service) handle(write bool, handler requestHandler) http.HandlerFunc {
+func (s *Service) writeWithEvents(handler requestHandler) http.HandlerFunc {
+	return s.handle(true, true, handler)
+}
+
+func (s *Service) handle(write, lockEvents bool, handler requestHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var userID string
 		var ok bool
+		projectID := r.PathValue("projectID")
 		if write {
 			userID, ok = auth.UserID(r.Context())
 		} else {
-			userID, ok = auth.ProjectUserID(r.Context(), r.PathValue("projectID"))
+			userID, ok = auth.ProjectUserID(r.Context(), projectID)
 		}
 		if !ok {
 			http.Error(w, "authentication required", http.StatusUnauthorized)
 			return
 		}
+		if lockEvents {
+			if locker, ok := s.attachments.(interface{ LockProjectEvents(string) func() }); ok && projectID != "" {
+				unlock := locker.LockProjectEvents(projectID)
+				defer unlock()
+			}
+		}
 		w.Header().Set("Cache-Control", "private, no-store")
-		tx, access, err := projectTransaction(r.Context(), s.db, r.PathValue("projectID"), userID, write)
+		tx, access, err := projectTransaction(r.Context(), s.db, projectID, userID, write)
 		if err == nil {
 			defer tx.Rollback()
 			err = handler(w, r, tx, access)
@@ -144,9 +155,30 @@ func (s *Service) updates(w http.ResponseWriter, r *http.Request, tx *sql.Tx, ac
 			return projects.ErrInvalid
 		}
 	}
+	visibleEarliest, err := earliestVisibleVersion(r.Context(), tx, access, false)
+	if err != nil {
+		return err
+	}
 	result, err := timeline(r.Context(), tx, access.id, before, int(min(count, 100)))
 	if err != nil {
 		return err
+	}
+	if visibleEarliest > 0 {
+		trimmed := make([]update, 0, len(result.Updates))
+		for _, item := range result.Updates {
+			if item.From >= visibleEarliest {
+				trimmed = append(trimmed, item)
+				continue
+			}
+			if item.To == visibleEarliest {
+				// Include the single boundary teaser entry so the upstream
+				// React history sidebar renders its 24-hour cutoff notice.
+				trimmed = append(trimmed, item)
+			}
+			result.Next = nil
+			break
+		}
+		result.Updates = trimmed
 	}
 	sendJSON(w, result)
 	return nil
@@ -160,6 +192,13 @@ func (s *Service) contentDiff(w http.ResponseWriter, r *http.Request, tx *sql.Tx
 	if input.Document == "" && !validPath(input.Pathname) {
 		return projects.ErrInvalid
 	}
+	visibleEarliest, err := earliestVisibleVersion(r.Context(), tx, access, false)
+	if err != nil {
+		return err
+	}
+	if input.From < visibleEarliest || input.To < visibleEarliest {
+		return projects.ErrForbidden
+	}
 	result, err := docDiff(r.Context(), tx, access.id, input)
 	if err != nil {
 		return err
@@ -172,6 +211,13 @@ func (s *Service) treeDiff(w http.ResponseWriter, r *http.Request, tx *sql.Tx, a
 	input, err := getRange(r)
 	if err != nil {
 		return err
+	}
+	visibleEarliest, err := earliestVisibleVersion(r.Context(), tx, access, false)
+	if err != nil {
+		return err
+	}
+	if input.From < visibleEarliest || input.To < visibleEarliest {
+		return projects.ErrForbidden
 	}
 	from, err := readSnapshot(r.Context(), tx, access.id, input.From)
 	if err != nil {
@@ -225,7 +271,11 @@ func (s *Service) changes(w http.ResponseWriter, r *http.Request, tx *sql.Tx, ac
 		SELECT min(version) FROM syntrofic_tex.history_revisions WHERE project_id = $1`, access.id).Scan(&earliest); err != nil {
 		return err
 	}
-	from := earliest
+	visibleEarliest, err := earliestVisibleVersion(r.Context(), tx, access, false)
+	if err != nil {
+		return err
+	}
+	from := max(earliest, visibleEarliest)
 	if value := r.URL.Query().Get("since"); value != "" {
 		var err error
 		from, err = parseVersion(value)
@@ -234,6 +284,9 @@ func (s *Service) changes(w http.ResponseWriter, r *http.Request, tx *sql.Tx, ac
 		}
 		if from < earliest {
 			return projects.ErrNotFound
+		}
+		if from < visibleEarliest {
+			return projects.ErrForbidden
 		}
 	}
 	result, err := s.changesAfter(r.Context(), tx, access, from, 50)
@@ -244,10 +297,12 @@ func (s *Service) changes(w http.ResponseWriter, r *http.Request, tx *sql.Tx, ac
 		sendJSON(w, result)
 		return nil
 	}
+	const maxUnpaginatedChanges = 500
 	all := result.Changes
-	for result.HasMore {
-		from += int64(len(result.Changes))
-		result, err = s.changesAfter(r.Context(), tx, access, from, 50)
+	for result.HasMore && len(all) < maxUnpaginatedChanges {
+		from = result.nextFrom
+		batchLimit := min(50, maxUnpaginatedChanges-len(all))
+		result, err = s.changesAfter(r.Context(), tx, access, from, batchLimit)
 		if err != nil {
 			return err
 		}
@@ -290,7 +345,11 @@ func (s *Service) blob(w http.ResponseWriter, r *http.Request, tx *sql.Tx, acces
 	if !hashPattern.MatchString(hash) {
 		return projects.ErrNotFound
 	}
-	item, err := findBlob(r.Context(), tx, access.id, hash)
+	visibleEarliest, err := earliestVisibleVersion(r.Context(), tx, access, false)
+	if err != nil {
+		return err
+	}
+	item, err := findBlob(r.Context(), tx, access.id, hash, visibleEarliest)
 	if err != nil {
 		return err
 	}
@@ -304,13 +363,14 @@ func (s *Service) blob(w http.ResponseWriter, r *http.Request, tx *sql.Tx, acces
 	return nil
 }
 
-func findBlob(ctx context.Context, tx *sql.Tx, project, hash string) (entry, error) {
+func findBlob(ctx context.Context, tx *sql.Tx, project, hash string, visibleEarliest int64) (entry, error) {
 	var item entry
 	err := tx.QueryRowContext(ctx, `
 		SELECT entry_id, name, kind, asset, git_hash, coalesce(image_object_id, ''), content, since_version, created_at
 		  FROM syntrofic_tex.history_entries
 		 WHERE project_id = $1 AND git_hash = $2
-		 ORDER BY since_version DESC LIMIT 1`, project, hash).
+		   AND (until_version IS NULL OR until_version > $3)
+		 ORDER BY since_version DESC LIMIT 1`, project, hash, visibleEarliest).
 		Scan(&item.id, &item.name, &item.kind, &item.asset, &item.hash, &item.imageObject, &item.data, &item.since, &item.created)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return item, err
@@ -321,7 +381,9 @@ func findBlob(ctx context.Context, tx *sql.Tx, project, hash string) (entry, err
 	}
 	err = tx.QueryRowContext(ctx, `
 		SELECT name, kind, asset, created_at FROM syntrofic_tex.history_entries
-		 WHERE project_id = $1 AND asset = 'example-project-sp/frog.jpg' LIMIT 1`, project).
+		 WHERE project_id = $1 AND asset = 'example-project-sp/frog.jpg'
+		   AND (until_version IS NULL OR until_version > $2)
+		 LIMIT 1`, project, visibleEarliest).
 		Scan(&item.name, &item.kind, &item.asset, &item.created)
 	return item, normalizeMissing(err)
 }
@@ -330,6 +392,13 @@ func (s *Service) download(w http.ResponseWriter, r *http.Request, tx *sql.Tx, a
 	version, err := parseVersion(r.PathValue("version"))
 	if err != nil {
 		return err
+	}
+	visibleEarliest, err := earliestVisibleVersion(r.Context(), tx, access, false)
+	if err != nil {
+		return err
+	}
+	if version < visibleEarliest {
+		return projects.ErrForbidden
 	}
 	snapshot, err := readSnapshot(r.Context(), tx, access.id, version)
 	if err != nil {
@@ -400,6 +469,13 @@ func (s *Service) createLabel(w http.ResponseWriter, r *http.Request, tx *sql.Tx
 	}
 	if input.Version == nil {
 		return projects.ErrInvalid
+	}
+	visibleEarliest, err := earliestVisibleVersion(r.Context(), tx, access, false)
+	if err != nil {
+		return err
+	}
+	if *input.Version < visibleEarliest {
+		return projects.ErrForbidden
 	}
 	item, err := insertLabel(r.Context(), tx, access, *input.Version, input.Comment)
 	if err != nil {

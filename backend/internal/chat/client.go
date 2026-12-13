@@ -26,7 +26,7 @@ func (s *Service) Messages(ctx context.Context, userID, projectID string, before
 	if before != nil && *before < 0 {
 		return MessagePage{}, projects.ErrInvalid
 	}
-	result, err := s.transaction(ctx, access{projectID, userID}, false, func(tx *sql.Tx) (chatResponse, error) {
+	result, err := s.transaction(ctx, access{project: projectID, user: userID}, false, func(tx *sql.Tx, _ access) (chatResponse, error) {
 		messages, err := readMessages(ctx, tx, projectID, pageSize, before)
 		return chatResponse{messages: messages}, err
 	})
@@ -55,9 +55,9 @@ func (s *Service) Send(ctx context.Context, userID, projectID, content string) e
 	if !validContent(content) {
 		return projects.ErrInvalid
 	}
-	a := access{projectID, userID}
-	result, err := s.transaction(ctx, a, true, func(tx *sql.Tx) (chatResponse, error) {
-		return sendMessage(ctx, tx, a, chatInput{Content: content})
+	a := access{project: projectID, user: userID}
+	result, err := s.transaction(ctx, a, true, func(tx *sql.Tx, locked access) (chatResponse, error) {
+		return sendMessage(ctx, tx, locked, chatInput{Content: content})
 	})
 	if err == nil {
 		s.publishMessage(ctx, projectID, result)

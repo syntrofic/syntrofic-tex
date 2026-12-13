@@ -21,10 +21,21 @@ func main() {
 }
 
 func mergeUpdates(_ js.Value, args []js.Value) any {
-	updates := make([][]byte, args[0].Length())
+	if len(args) < 1 || args[0].Type() != js.TypeObject {
+		return "invalid updates array"
+	}
+	lengthVal := args[0].Get("length")
+	if lengthVal.Type() != js.TypeNumber || lengthVal.Int() < 0 {
+		return "invalid updates array"
+	}
+	updates := make([][]byte, lengthVal.Int())
 	for i := range updates {
+		item := args[0].Index(i)
+		if item.Type() != js.TypeString {
+			return "invalid update element"
+		}
 		var err error
-		updates[i], err = base64.StdEncoding.DecodeString(args[0].Index(i).String())
+		updates[i], err = base64.StdEncoding.DecodeString(item.String())
 		if err != nil {
 			return err.Error()
 		}
@@ -37,6 +48,9 @@ func mergeUpdates(_ js.Value, args []js.Value) any {
 }
 
 func newDocument(_ js.Value, args []js.Value) any {
+	if len(args) < 1 || args[0].Type() != js.TypeString {
+		return "invalid initial document state"
+	}
 	doc := ygo.NewDoc()
 	value := ygo.NewText(doc, "latex")
 	if err := applyUpdate(doc, args[0].String()); err != nil {
@@ -53,7 +67,13 @@ func newDocument(_ js.Value, args []js.Value) any {
 
 	text := js.FuncOf(func(_ js.Value, _ []js.Value) any { return value.String() })
 	edit := js.FuncOf(func(_ js.Value, args []js.Value) any {
-		operations := readOperations(args[0])
+		if len(args) < 1 {
+			return "invalid operations"
+		}
+		operations, ok := readOperations(args[0])
+		if !ok {
+			return "invalid operations"
+		}
 		update = nil
 		txn := doc.WriteTxn()
 		txn.Origin = localEdit
@@ -65,6 +85,9 @@ func newDocument(_ js.Value, args []js.Value) any {
 		return map[string]any{"update": base64.StdEncoding.EncodeToString(update)}
 	})
 	merge := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if len(args) < 1 || args[0].Type() != js.TypeString {
+			return "invalid document update"
+		}
 		before := utf16.Encode([]rune(value.String()))
 		delta = nil
 		if err := applyUpdate(doc, args[0].String()); err != nil {
@@ -82,6 +105,9 @@ func newDocument(_ js.Value, args []js.Value) any {
 		return operations
 	})
 	makeAnchor := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if len(args) < 2 || args[0].Type() != js.TypeNumber || args[1].Type() != js.TypeNumber {
+			return anchors.ErrRange.Error()
+		}
 		anchor, err := anchors.Create(value, args[0].Int(), args[1].Int())
 		if err != nil {
 			return err.Error()
@@ -89,6 +115,9 @@ func newDocument(_ js.Value, args []js.Value) any {
 		return map[string]any{"start": anchor.Start, "end": anchor.End}
 	})
 	resolveAnchor := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if len(args) < 2 || args[0].Type() != js.TypeString || args[1].Type() != js.TypeString {
+			return nil
+		}
 		anchor := anchors.Range{Start: args[0].String(), End: args[1].String()}
 		position, text, err := anchor.Resolve(doc, value)
 		if err != nil {
@@ -118,11 +147,25 @@ func applyUpdate(doc *ygo.Doc, encoded string) error {
 	return ygo.ApplyUpdate(doc, data)
 }
 
-func readOperations(values js.Value) []textops.Operation {
-	operations := make([]textops.Operation, values.Length())
+func readOperations(values js.Value) ([]textops.Operation, bool) {
+	if values.Type() != js.TypeObject {
+		return nil, false
+	}
+	lengthVal := values.Get("length")
+	if lengthVal.Type() != js.TypeNumber || lengthVal.Int() < 0 {
+		return nil, false
+	}
+	operations := make([]textops.Operation, lengthVal.Int())
 	for i := range operations {
 		value := values.Index(i)
-		operations[i].Position = value.Get("p").Int()
+		if value.Type() != js.TypeObject {
+			return nil, false
+		}
+		pos := value.Get("p")
+		if pos.Type() != js.TypeNumber {
+			return nil, false
+		}
+		operations[i].Position = pos.Int()
 		if insert := value.Get("i"); insert.Type() == js.TypeString {
 			text := insert.String()
 			operations[i].Insert = &text
@@ -132,5 +175,5 @@ func readOperations(values js.Value) []textops.Operation {
 			operations[i].Delete = &text
 		}
 	}
-	return operations
+	return operations, true
 }

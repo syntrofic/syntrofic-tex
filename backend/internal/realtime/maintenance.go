@@ -103,6 +103,9 @@ func (s *Service) earliestConnectedGeneration() (int64, bool) {
 
 func (s *Service) deliverDisconnect(command siteops.Disconnect) {
 	deadline := command.IssuedAt.Add(command.Delay)
+	if command.Remaining > 0 || command.Delay == 0 {
+		deadline = time.Now().Add(command.Remaining)
+	}
 	s.mu.Lock()
 	var peers []*peer
 	for _, room := range s.rooms {

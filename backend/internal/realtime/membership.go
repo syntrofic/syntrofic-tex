@@ -17,11 +17,7 @@ func (s *Service) PublishMembership(projectID string, change projects.Membership
 	s.deliverMembership(projectID, change)
 	if s.clusterEnabled() {
 		go func() {
-			base := s.lifetime
-			if base == nil {
-				base = context.Background()
-			}
-			ctx, cancel := context.WithTimeout(base, 5*time.Second)
+			ctx, cancel := context.WithTimeout(s.baseContext(), 5*time.Second)
 			defer cancel()
 			s.publishCluster(ctx, "membership", projectID, "", "", "", false, toClusterMembershipPayload(change))
 		}()
@@ -34,7 +30,7 @@ func (s *Service) deliverMembership(projectID string, change projects.Membership
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(s.lifetime, 5*time.Second)
+		ctx, cancel := context.WithTimeout(s.baseContext(), 5*time.Second)
 		defer cancel()
 		for _, client := range connected {
 			if change.Deleted {
@@ -60,6 +56,10 @@ func (s *Service) deliverMembership(projectID string, change projects.Membership
 			}
 			if slices.Contains(change.ReconnectUsers, client.user.ID) {
 				_ = sendEvent(ctx, client.socket, "reconnectGracefully")
+				target := client
+				time.AfterFunc(3*time.Second, func() {
+					_ = target.socket.Close(websocket.StatusNormalClosure, "permissions updated")
+				})
 				continue
 			}
 			if change.PublicAccess != "" {

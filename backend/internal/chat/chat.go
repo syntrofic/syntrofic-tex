@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -51,12 +50,13 @@ type message struct {
 type access struct {
 	project string
 	user    string
+	role    string
 }
 
 // The project and membership are locked in the same order as project
 // mutations. A concurrent removal or token-access change therefore cannot
 // race the authorization check and a chat write.
-func lockAccess(ctx context.Context, tx *sql.Tx, a access, send bool) error {
+func lockAccess(ctx context.Context, tx *sql.Tx, a access, send bool) (string, error) {
 	lock := " FOR SHARE"
 	if send {
 		lock = " FOR UPDATE"
@@ -64,24 +64,25 @@ func lockAccess(ctx context.Context, tx *sql.Tx, a access, send bool) error {
 	var id string
 	err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id = $1 AND deleted_at IS NULL`+lock, a.project).Scan(&id)
 	if err != nil {
-		return notFound(err)
+		return "", notFound(err)
 	}
+	var role string
 	var restricted bool
 	err = tx.QueryRowContext(ctx, `
-		SELECT EXISTS (
+		SELECT m.role, EXISTS (
 		    SELECT 1 FROM syntrofic_tex.project_legacy_members l
 		    WHERE l.project_id = m.project_id AND l.user_id = m.user_id
 		)
 		FROM syntrofic_tex.project_members m
 		WHERE m.project_id = $1 AND m.user_id = $2
-		AND syntrofic_tex.project_membership_active(m.project_id,m.user_id) FOR SHARE`, a.project, a.user).Scan(&restricted)
+		AND syntrofic_tex.project_membership_active(m.project_id,m.user_id) FOR SHARE`, a.project, a.user).Scan(&role, &restricted)
 	if err != nil {
-		return notFound(err)
+		return "", notFound(err)
 	}
 	if restricted {
-		return projects.ErrForbidden
+		return "", projects.ErrForbidden
 	}
-	return nil
+	return role, nil
 }
 
 func readMessages(ctx context.Context, tx *sql.Tx, project string, limit int, before *int64) ([]message, error) {
@@ -142,17 +143,20 @@ func createMessage(ctx context.Context, tx *sql.Tx, a access, content string) (m
 	// The upstream browser paginates by millisecond timestamp alone. Allocate
 	// distinct timestamps even when two collaborators send in the same tick.
 	err := tx.QueryRowContext(ctx, `
-		WITH created AS (
+		WITH now_ms AS (
+		    SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS ts
+		), created AS (
 		    INSERT INTO syntrofic_tex.project_chat_messages (project_id, id, user_id, content, sent_at)
-		    VALUES ($1, $2, $3, $4, greatest($5, coalesce((
+		    SELECT $1, $2, $3, $4, greatest(now_ms.ts, coalesce((
 		        SELECT sent_at+1 FROM syntrofic_tex.project_chat_messages
 		        WHERE project_id = $1 ORDER BY sent_at DESC LIMIT 1
-		    ), $5)))
+		    ), now_ms.ts))
+		    FROM now_ms
 		    RETURNING sent_at, user_id
 		)
 		SELECT created.sent_at, u.id, u.email, u.first_name, u.last_name
 		FROM created JOIN syntrofic_tex.users u ON u.id = created.user_id`,
-		a.project, m.ID, a.user, content, time.Now().UnixMilli()).Scan(
+		a.project, m.ID, a.user, content).Scan(
 		&m.Timestamp, &m.User.ID, &m.User.Email, &m.User.FirstName, &m.User.LastName)
 	return m, err
 }
@@ -169,6 +173,20 @@ func messageAuthor(ctx context.Context, tx *sql.Tx, a access, id string) error {
 		return projects.ErrForbidden
 	}
 	return nil
+}
+
+func canDeleteMessage(ctx context.Context, tx *sql.Tx, a access, id string) error {
+	var user sql.NullString
+	err := tx.QueryRowContext(ctx, `
+		SELECT user_id FROM syntrofic_tex.project_chat_messages
+		WHERE project_id = $1 AND id = $2 FOR UPDATE`, a.project, id).Scan(&user)
+	if err != nil {
+		return notFound(err)
+	}
+	if a.role == "owner" || (user.Valid && user.String == a.user) {
+		return nil
+	}
+	return projects.ErrForbidden
 }
 
 func notFound(err error) error {

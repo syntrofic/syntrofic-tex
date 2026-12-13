@@ -28,9 +28,9 @@ func Advance(changes []Change, edits []textops.Operation, author string, at time
 	metadata := Metadata{Author: author, At: at.UTC()}
 	for _, edit := range edits {
 		switch {
-		case edit.Insert != nil:
+		case edit.Insert != nil && *edit.Insert != "":
 			changes = advanceInsert(changes, edit.Position, *edit.Insert, metadata, track, undo)
-		case edit.Delete != nil:
+		case edit.Delete != nil && *edit.Delete != "":
 			changes = advanceDelete(changes, edit.Position, *edit.Delete, metadata, track)
 		}
 	}

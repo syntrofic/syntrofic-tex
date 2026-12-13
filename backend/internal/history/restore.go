@@ -42,6 +42,7 @@ type projectEvent struct {
 }
 
 type restoration struct {
+	service *Service
 	access  projectAccess
 	current snapshot
 	target  snapshot
@@ -51,7 +52,7 @@ type restoration struct {
 	review  map[string]reviewhistory.Ranges
 }
 
-func beginRestore(ctx context.Context, tx *sql.Tx, access projectAccess, version int64) (*restoration, error) {
+func (s *Service) beginRestore(ctx context.Context, tx *sql.Tx, access projectAccess, version int64) (*restoration, error) {
 	current, err := readSnapshot(ctx, tx, access.id, access.version)
 	if err != nil {
 		return nil, err
@@ -63,7 +64,7 @@ func beginRestore(ctx context.Context, tx *sql.Tx, access projectAccess, version
 			return nil, err
 		}
 	}
-	return &restoration{access: access, current: current, target: target, result: maps.Clone(current.byPath),
+	return &restoration{service: s, access: access, current: current, target: target, result: maps.Clone(current.byPath),
 		origin: restoreOrigin{Version: version, Timestamp: timestamp(target.changed)}}, nil
 }
 
@@ -78,6 +79,13 @@ func (s *Service) restoreFile(w http.ResponseWriter, r *http.Request, tx *sql.Tx
 	if input.Version == nil || *input.Version < 0 || !validPath(input.Path) {
 		return projects.ErrInvalid
 	}
+	visibleEarliest, err := earliestVisibleVersion(r.Context(), tx, access, false)
+	if err != nil {
+		return err
+	}
+	if *input.Version < visibleEarliest {
+		return projects.ErrForbidden
+	}
 
 	result, err := s.restoreFileVersion(r.Context(), tx, access, *input.Version, input.Path, strings.HasSuffix(r.URL.Path, "/restore_file"))
 	if err != nil {
@@ -88,7 +96,7 @@ func (s *Service) restoreFile(w http.ResponseWriter, r *http.Request, tx *sql.Tx
 }
 
 func (s *Service) restoreFileVersion(ctx context.Context, tx *sql.Tx, access projectAccess, version int64, pathname string, deletedFile bool) (restoredEntry, error) {
-	restore, err := beginRestore(ctx, tx, access, version)
+	restore, err := s.beginRestore(ctx, tx, access, version)
 	if err != nil {
 		return restoredEntry{}, err
 	}
@@ -172,6 +180,13 @@ func (s *Service) restoreProject(w http.ResponseWriter, r *http.Request, tx *sql
 	if input.Version == nil || *input.Version < 0 {
 		return projects.ErrInvalid
 	}
+	visibleEarliest, err := earliestVisibleVersion(r.Context(), tx, access, false)
+	if err != nil {
+		return err
+	}
+	if *input.Version < visibleEarliest {
+		return projects.ErrForbidden
+	}
 
 	result, err := s.restoreProjectVersion(r.Context(), tx, access, *input.Version)
 	if err != nil {
@@ -182,7 +197,7 @@ func (s *Service) restoreProject(w http.ResponseWriter, r *http.Request, tx *sql
 }
 
 func (s *Service) restoreProjectVersion(ctx context.Context, tx *sql.Tx, access projectAccess, version int64) ([]restoredEntry, error) {
-	restore, err := beginRestore(ctx, tx, access, version)
+	restore, err := s.beginRestore(ctx, tx, access, version)
 	if err != nil {
 		return nil, err
 	}
@@ -192,6 +207,15 @@ func (s *Service) restoreProjectVersion(ctx context.Context, tx *sql.Tx, access 
 		return nil, err
 	}
 	if err := restore.removeObstructions(ctx, tx); err != nil {
+		return nil, err
+	}
+	var extras []string
+	for pathname := range restore.result {
+		if pathname != "" && restore.target.byPath[pathname].id == "" {
+			extras = append(extras, pathname)
+		}
+	}
+	if err := restore.removePaths(ctx, tx, extras); err != nil {
 		return nil, err
 	}
 
@@ -228,15 +252,6 @@ func (s *Service) restoreProjectVersion(ctx context.Context, tx *sql.Tx, access 
 		if prior.id == restore.target.bibliography {
 			bibliography = current.id
 		}
-	}
-	var extras []string
-	for pathname := range restore.result {
-		if pathname != "" && restore.target.byPath[pathname].id == "" {
-			extras = append(extras, pathname)
-		}
-	}
-	if err := restore.removePaths(ctx, tx, extras); err != nil {
-		return nil, err
 	}
 	if err := restore.commit(ctx, tx, root, bibliography); err != nil {
 		return nil, err
@@ -378,11 +393,17 @@ func (r *restoration) add(ctx context.Context, tx *sql.Tx, prior entry, parentID
 		return entry{}, err
 	}
 	if prior.kind == "file" && prior.hash != "" {
+		byteSize := prior.byteLength
+		if !byteSize.Valid && prior.imageObject != "" && r.service != nil && r.service.attachments != nil {
+			if data, err := r.service.fileBytes(ctx, tx, r.access.id, prior); err == nil {
+				byteSize = sql.NullInt64{Int64: int64(len(data)), Valid: true}
+			}
+		}
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO syntrofic_tex.project_attachments (project_id, entry_id, git_hash, content_type, content, image_object_id)
-			SELECT project_id, $2, git_hash, content_type, content, image_object_id
+			INSERT INTO syntrofic_tex.project_attachments (project_id, entry_id, git_hash, content_type, content, image_object_id, byte_size)
+			SELECT project_id, $2, git_hash, content_type, content, image_object_id, coalesce($5::bigint, octet_length(content))
 			  FROM syntrofic_tex.history_entries WHERE (project_id, entry_id, since_version) = ($1, $3, $4)`,
-			r.access.id, created.id, prior.id, prior.since)
+			r.access.id, created.id, prior.id, prior.since, byteSize)
 		if err != nil {
 			return entry{}, err
 		}
