@@ -28,7 +28,7 @@ flowchart TD
     subgraph Domain["业务领域模块"]
         Web["表现层: webpages (Options 配置), preferences, notifications, learn, openin"]
         RT["实时与协作: realtime, collaboration, textops, tracked, anchors, annotations, chat, reviewhistory"]
-        Core["核心项目域: projects (7423行), imagestore (S3/目录/内存), templates, history, accountfeatures"]
+        Core["核心项目域: projects (7736行), imagestore (S3/目录/内存), templates, history, accountfeatures"]
         Compile["编译沙箱: compilejobs, texexec, texprofiles"]
         AdminOps["管理与运维: admin, siteops, sourceoffer, connstats"]
         SharedLeaf["基础原语叶包: objectid, secretbox, httpapp, remotefiles, buildinfo"]
@@ -36,7 +36,7 @@ flowchart TD
     end
 
     subgraph Infra["持久化与外部依赖"]
-        PG["PostgreSQL 17 (48 Migrations + River Queue + LISTEN/NOTIFY)"]
+        PG["PostgreSQL 17 (49 Migrations + River Queue + LISTEN/NOTIFY + Outbox)"]
         S3["S3 / s3lite (私有项目原图与模板图片)"]
         OIDC["Casdoor OIDC IdP"]
         Sandbox["gVisor Docker (TeX Live / Pandoc / Python)"]
@@ -57,7 +57,7 @@ flowchart TD
 
 ---
 
-## 2. 内部 Go 包全量依赖图（最终态：`43` 包，162 条内部依赖边，12 个零内部依赖叶包）
+## 2. 内部 Go 包全量依赖图（最终态：`43` 包，171 条内部依赖边，11 个零内部依赖叶包）
 
 ```mermaid
 flowchart LR
@@ -86,7 +86,7 @@ flowchart LR
     end
 
     subgraph ProjectCore["核心项目与历史域"]
-        projects["internal/projects (36 files, 7423 lines)"]
+        projects["internal/projects (36 files, 7736 lines)"]
         history["internal/history"]
         templates["internal/templates"]
         accfeat["internal/accountfeatures"]
@@ -130,10 +130,10 @@ flowchart LR
 
     %% 表现层依赖
     webpages --> auth & learn & openin & preferences & projects & templates
-    preferences --> auth
+    preferences --> auth & httpapp
     notifications --> auth & httpapp & objectid
     learn --> remotefiles
-    openin --> auth & projects
+    openin --> auth & httpapp & projects
 
     %% 实时与协作依赖
     realtime --> annotations & auth & collab & textops & tracked & projects & siteops
@@ -149,22 +149,23 @@ flowchart LR
     templates --> auth & httpapp & objectid & postgres & projects
 
     %% 编译执行依赖
-    compilejobs --> auth & httpapp & objectid & projects & texprofiles
+    compilejobs --> accfeat & auth & httpapp & objectid & projects & texprofiles
     texexec --> compilejobs & projects & texprofiles
 
     %% 集成与网关依赖
     projectmcp --> annotations & chat & collab & anchors & compilejobs & gitaccess & history & projects
-    workbench --> auth & httpapp & postgres
+    workbench --> auth & httpapp & postgres & remotefiles
     errassist --> auth & projects
     gitaccess --> accfeat & auth & httpapp & objectid & postgres
     gitbridge --> objectid
-    dropboxsync --> auth & gitbridge & httpapp & postgres & projects & secretbox
-    remotesync --> auth & gitbridge & httpapp & objectid & postgres & secretbox
-    references --> auth & compilejobs & httpapp & postgres & projects & remotefiles & secretbox
+    dropboxsync --> accfeat & auth & gitbridge & httpapp & postgres & projects & secretbox
+    remotesync --> accfeat & auth & gitbridge & httpapp & objectid & postgres & secretbox
+    references --> accfeat & auth & compilejobs & httpapp & postgres & projects & remotefiles & secretbox
 
     %% 管理与基础依赖
     admin --> accfeat & auth & connstats & history & httpapp & objectid & postgres & projects & siteops & templates & workbench
-    auth --> connstats
+    auth --> connstats & httpapp
+    siteops --> httpapp
     httpapp --> connstats & sourceoffer
     postgres --> objectid
 
@@ -199,9 +200,9 @@ sequenceDiagram
     Collab->>PG: 持久化 ygo CRDT 状态与版本递增
     RT1-->>C1: 5::: otUpdateApplied (确认)
     RT1->>RT1: 本地同房间其余 Peer 广播 (ot/wasmUpdateApplied)
-    RT1->>PG: SELECT pg_notify('syntrofic_tex_realtime', clusterEnvelope)
-    Note right of PG: 载荷 > 7500B 自动降级为 reconnectGracefully 信令
-    PG-->>RT2: LISTEN WaitForNotification(payload)
+    RT1->>PG: INSERT realtime_cluster_events & pg_notify('syntrofic_tex_realtime', envelope)
+    Note right of PG: 载荷 > 7500B 自动走 Outbox 序号引用，断线重连按序号无损补放
+    PG-->>RT2: LISTEN WaitForNotification(payload) / syncClusterOutbox
     RT2->>RT2: 检查 env.Origin != instanceID 后本地房间广播
     RT2-->>C2: 5::: otUpdateApplied / wasmUpdateApplied
 ```
@@ -264,18 +265,18 @@ flowchart LR
 
 | 指标项 | 重构前基线（`c2165cd661`） | 最终平衡态（Cycle 4） | 改善效果 |
 | --- | --- | --- | --- |
-| 内部与入口 Go 包总数 | 39 包 | **43 包** | 新增 `objectid`、`secretbox`、`imagestore` 三个零内部依赖叶包（叶包达 **12 个**） |
+| 内部与入口 Go 包总数 | 39 包 | **43 包** | 新增 `objectid`、`secretbox`、`imagestore` 三个零内部依赖叶包（叶包达 **11 个**） |
 | `^[0-9a-f]{24}$` ObjectID 校验重复 | 13 处（分布于 12 个包） | **0 处业务重复**（收口于 `objectid`） | 无正则编译开销、校验与生成唯一真源 |
 | AES-256-GCM 加密样板代码 | 4 处独立实现 | **1 处统一实现**（`secretbox.Box`） | 字节流格式 100% 兼容且测试覆盖密文一致性 |
 | HTTP JSON 编解码 / Origin 校验重复 | 10 处 JSON helper + 多处 Origin | **统一收口至 `internal/httpapp`** | 请求大小限制、错误返回、HTTPS 校验策略完全一致 |
-| `internal/projects` 职责与最大文件 | 37 文件 / 7,856 行（`projects.go` 743 行） | **36 文件 / 7,423 行**（`projects.go` 326 + `tree.go` 289 + `snapshot.go` 143） | S3 SigV4 / 目录 / 内存存储彻底剥离至 `internal/imagestore`（497 行） |
+| `internal/projects` 职责与最大文件 | 37 文件 / 7,856 行（`projects.go` 743 行） | **36 文件 / 7,736 行**（`projects.go` 326 + `tree.go` 289 + `snapshot.go` 143） | S3 SigV4 / 目录 / 内存存储彻底剥离至 `internal/imagestore`，并补齐协作者配额、GitBridge 特性门禁与细粒度项目事件锁 |
 | 表现层依赖耦合 `internal/webpages` | 13 个 `Set*` 注入方法，依赖 `dropboxsync` | **单结构体 `Configure(webpages.Options)`**，解耦 `dropboxsync` | 以值对象 `DropboxFlash` 解耦集成包，配置显式化、无顺序隐忧 |
 | 冗余编译配置边 `-> texprofiles` | 4 处非编译包仅读默认超时常量 | **全部裁剪**（统一读取 `accountfeatures.DefaultCompileTimeout`） | 消除 `admin`、`gitaccess`、`history`、`messages` 对编译镜像目录的无意义耦合 |
 | 组合根复杂度 `cmd/syntrofic-tex/product.go` | 367 行单体函数 `newProductWithClients` | **结构化 `productApp`**（7 个清晰装配阶段方法） | 依赖边界与初始化生命周期一目了然，中间件包装链零改动 |
 
 ### 架构均衡点说明（为什么在此收敛停止）
 
-1. **高内聚低耦合的分层已成型**：43 个包形成严格的有向无环图（DAG），底部由 12 个零内部依赖叶包（`objectid`、`secretbox`、`imagestore`、`accountfeatures`、`texprofiles`、`connstats`、`siteops`、`sourceoffer`、`remotefiles`、`buildinfo`、`textops`、`anchors`）稳固支撑，上层由 `productApp` 分阶段统一装配。
+1. **高内聚低耦合的分层已成型**：43 个包形成严格的有向无环图（DAG），底部由 11 个零内部依赖叶包（`objectid`、`secretbox`、`imagestore`、`accountfeatures`、`texprofiles`、`connstats`、`sourceoffer`、`remotefiles`、`buildinfo`、`textops`、`anchors`）稳固支撑，上层由 `productApp` 分阶段统一装配与优雅停机（`productHandler.Close()`）。
 2. **避免过度抽象（Over-engineering）的边界**：第 4 节所示的多包共享 PostgreSQL 表（`users`、`projects`、`project_members`、`project_entries`）在 Go 单体进程内各自服务于隔离良好的领域事务（ACID、行级锁、`REPEATABLE READ` 快照）。若强行在其上再包一层全局 ORM 或跨模块 Repository，反而会引入额外的跨边界 DTO 转换与事务透传复杂度；当前“领域包自治 SQL + 基础设施叶包共用”正是可读性、性能与可维护性的最佳平衡点。
 
 ---
@@ -288,4 +289,5 @@ flowchart LR
 | Cycle 1 | `0c95af810b` | 抽取 `internal/objectid`（收口 13 处 `^[0-9a-f]{24}$` 与多处 12B ID 生成）、`internal/secretbox`（统一 4 处 AES-256-GCM 密盒）、`httpapp.WriteJSON/ReadJSON/PublicOrigin`（收口 10 处 JSON helper 与 Origin 校验）；42 包，41,428 行 | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
 | Cycle 2 | `205f0b1aae` | 抽取零内部依赖存储包 `internal/imagestore`（S3 SigV4 / 目录 / 内存实现及环境变量装载，497 行），`internal/projects` 通过兼容别名保持接口无损并拆分 `projects.go`（743→326 行）为 `projects.go` + `tree.go`（289 行）+ `snapshot.go`（143 行）；43 包，7,423 行 | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
 | Cycle 3 | `932b3c1343` | 收口 `webpages.Service` 的 12 个 `Set*` 为单结构体 `Configure(webpages.Options)` 并以 `webpages.DropboxFlash` 移除 `webpages → dropboxsync` 依赖；在 `accountfeatures` 提供默认编译超时常量，裁剪 `admin` / `gitaccess` / `history` / `messages` 的 4 条冗余 `texprofiles` 边（内部边降至 162） | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
-| Cycle 4 | `pending` | 将 `cmd/syntrofic-tex/product.go` 367 行单体函数重构为 `productApp` 分阶段装配结构（`initCore` / `initIntegrations` / `initEditorAndCompile` / `initAdminAndTemplates` / `initWebPages` / `startBackgroundWorkers` / `buildHandler`），完成全量单元测试、竞态检测及 PostgreSQL 17.2 + Chrome 集成验收 | `go vet` / `go build` / `go test -race` + 15 个 PG17/Chrome 集成包全绿 |
+| Cycle 4 | `5367c12159` | 将 `cmd/syntrofic-tex/product.go` 367 行单体函数重构为 `productApp` 分阶段装配结构（`initCore` / `initIntegrations` / `initEditorAndCompile` / `initAdminAndTemplates` / `initWebPages` / `startBackgroundWorkers` / `buildHandler`），完成全量单元测试、竞态检测及 PostgreSQL 17.2 + Chrome 集成验收 | `go vet` / `go build` / `go test -race` + 15 个 PG17/Chrome 集成包全绿 |
+| Cycle 5 | `4ecd011480`+ | 全量代码与测试深度审查修复（5 批次）：新增 `00049` 迁移（封禁用户鉴权拦截、附件 `byte_size`、集群 `realtime_cluster_events` Outbox 补放）、Yjs CRDT 结构清洗与因果时钟同步、24h 历史记录后端强约束、gVisor 容器同步清理、Git/Dropbox/RemoteSync/References/Workbench 配额与特性门禁闭环、进程后台协程优雅收尾及备份脚本加固 | 本地 43 包 `-race -cover` + PG17.2 + Chrome 全绿；Contabo gVisor `texexec.test` + 10 项在线 E2E 全绿 |
