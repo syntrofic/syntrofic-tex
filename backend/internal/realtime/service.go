@@ -45,6 +45,7 @@ type Service struct {
 	lifetime        context.Context
 	maintenance     *siteops.Service
 	maintenanceWake chan struct{}
+	peerWake        chan struct{}
 	db              *sql.DB
 	databaseURL     string
 	instanceID      string
@@ -95,6 +96,7 @@ func New(ctx context.Context, projects projectReader, documents *collaboration.S
 	}
 	return &Service{
 		projects: projects, documents: documents, identity: identity, lifetime: ctx,
+		maintenanceWake: make(chan struct{}, 1), peerWake: make(chan struct{}, 1),
 		instanceID: rand.Text(), tickets: make(map[string]handshake), rooms: make(map[string]*room),
 	}
 }
@@ -233,6 +235,7 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	client.ready = true
 	s.mu.Unlock()
+	s.signalPeerReady()
 	unlock()
 
 	ctx, cancel := context.WithCancel(r.Context())

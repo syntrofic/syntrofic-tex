@@ -1,7 +1,6 @@
 package webpages
 
 import (
-	"html/template"
 	"net/http"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/openin"
@@ -21,7 +20,7 @@ func (s *Service) RegisterOpenInOverleaf(mux *http.ServeMux, prefill *openin.Ser
 		return err
 	}
 	type publicSurface struct {
-		member, guest *template.Template
+		member, guest *lazyTemplate
 	}
 	load := func(name string) (publicSurface, error) {
 		member, err := loadTemplate(s.artifacts, name+".gohtml", openInPage{})

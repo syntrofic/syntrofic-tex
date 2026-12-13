@@ -235,7 +235,7 @@ func (s *Service) OpenProject(ctx context.Context, userID, projectID string) (Pr
 	if err != nil {
 		return ProjectView{}, err
 	}
-	rootID, children, err := readEntries(ctx, tx, projectID, false)
+	rootID, children, err := readEntries(ctx, tx, projectID, readEntriesMeta)
 	if err != nil {
 		return ProjectView{}, err
 	}

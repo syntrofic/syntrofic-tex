@@ -151,15 +151,6 @@ func (store *Store) CommitEditorUpdate(ctx context.Context, name, userID string,
 		if err != nil {
 			return err
 		}
-		merged, err := persist.MergeUpdates(append(updates, update))
-		if err != nil || len(merged) > maxMergedStateBytes {
-			return errUnusableUpdate
-		}
-		if len(updates) == 1 && bytes.Equal(updates[0], merged) {
-			return tx.QueryRowContext(ctx, `
-				SELECT sequence FROM syntrofic_tex.document_updates
-				WHERE project_id = $1 AND document_id = $2`, key.project, key.document).Scan(&result.Sequence)
-		}
 		doc, text, err := loadDocumentState(updates)
 		if err != nil {
 			return errUnusableUpdate
@@ -196,6 +187,15 @@ func (store *Store) CommitEditorUpdate(ctx context.Context, name, userID string,
 		result.After = text.String()
 		if uint64(len(utf16.Encode([]rune(result.After)))) != text.Length() {
 			return errUnusableUpdate
+		}
+		merged := ygo.EncodeStateAsUpdate(doc)
+		if len(merged) > maxMergedStateBytes {
+			return errUnusableUpdate
+		}
+		if len(delta) == 0 && len(updates) == 1 && bytes.Equal(updates[0], merged) {
+			return tx.QueryRowContext(ctx, `
+				SELECT sequence FROM syntrofic_tex.document_updates
+				WHERE project_id = $1 AND document_id = $2`, key.project, key.document).Scan(&result.Sequence)
 		}
 		operations := textops.FromDelta(utf16.Encode([]rune(before)), delta)
 		if err := updateTracked(ctx, tx, key, userID, role, mode, text, len(ranges), changes, operations, &result); err != nil {

@@ -205,8 +205,8 @@ func (s *Service) copyTemplateAttachment(ctx context.Context, tx *sql.Tx, projec
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO syntrofic_tex.project_attachments (project_id,entry_id,git_hash,content_type,content,image_object_id,byte_size)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)`, projectID, entryID, GitBlobHash(data), contentType, raw, stringPointer(objectID), len(data))
+		INSERT INTO syntrofic_tex.project_attachments (project_id,entry_id,git_hash,content_type,content,image_object_id,byte_size,content_sha256)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, projectID, entryID, GitBlobHash(data), contentType, raw, stringPointer(objectID), len(data), sha256Hex(data))
 	return err
 }
 

@@ -65,7 +65,7 @@ func (b *GitProjectBackend) Snapshot(ctx context.Context, projectID, userID stri
 		return gitbridge.Snapshot{}, err
 	}
 	out.AuthorName = strings.TrimSpace(first + " " + last)
-	rootID, children, err := readEntries(ctx, tx, projectID, true)
+	rootID, children, err := readEntries(ctx, tx, projectID, readEntriesFull)
 	if err != nil {
 		return gitbridge.Snapshot{}, err
 	}

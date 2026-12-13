@@ -107,12 +107,18 @@ func (s *Service) pythonEventsHTTP(w http.ResponseWriter, r *http.Request, user 
 	_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
 	_ = controller.Flush()
 	encoder := json.NewEncoder(w)
-	ticker := time.NewTicker(125 * time.Millisecond)
-	defer ticker.Stop()
+	wake, unsub := s.subscribe("python:" + run)
+	defer unsub()
+	const minPoll = 125 * time.Millisecond
+	const maxPoll = 500 * time.Millisecond
+	interval := minPoll
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
 
 	for {
 		if len(batch.lines) != 0 {
 			_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
+			interval = minPoll
 		}
 		for _, entry := range batch.lines {
 			if err := encoder.Encode(entry); err != nil {
@@ -130,10 +136,13 @@ func (s *Service) pythonEventsHTTP(w http.ResponseWriter, r *http.Request, user 
 				return
 			}
 		}
+		timer.Reset(interval)
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-wake:
+		case <-timer.C:
+			interval = nextPollInterval(interval, maxPoll)
 		}
 		batch, err = s.pythonEvents(ctx, user, project, run, after)
 		if err != nil {
@@ -204,6 +213,7 @@ func (s *Service) cancelPythonHTTP(w http.ResponseWriter, r *http.Request, user 
 	}
 	if err == nil {
 		s.cancelTool(r.Context(), job)
+		s.notify("python:" + r.PathValue("runID"))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

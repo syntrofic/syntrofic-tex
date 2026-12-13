@@ -21,6 +21,11 @@ func NewWithImageStore(db *sql.DB, images *ImageStore) *Service {
 	return &Service{db: db, images: images}
 }
 
+func sha256Hex(data []byte) string {
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
+}
+
 func GitBlobHash(data []byte) string {
 	// The upstream file tree exposes Git's blob identity. Authorization and
 	// transport security do not rely on this compatibility hash.
@@ -69,8 +74,8 @@ func (s *Service) insertImportedAttachment(ctx context.Context, tx *sql.Tx, proj
 		return objectID, err
 	}
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO syntrofic_tex.project_attachments (project_id,entry_id,git_hash,content_type,content,image_object_id,byte_size)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)`, projectID, entryID, GitBlobHash(data), contentType, raw, stringPointer(objectID), len(data))
+		INSERT INTO syntrofic_tex.project_attachments (project_id,entry_id,git_hash,content_type,content,image_object_id,byte_size,content_sha256)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, projectID, entryID, GitBlobHash(data), contentType, raw, stringPointer(objectID), len(data), sha256Hex(data))
 	return objectID, err
 }
 

@@ -25,12 +25,14 @@ type projectRecord struct {
 }
 
 type entry struct {
-	id, parentID, kind, name, body, asset string
-	version                               int64
-	created                               time.Time
-	hash, contentType, imageObjectID      string
-	data                                  []byte
-	linked                                *LinkedReference
+	id, parentID, kind, name, body, asset       string
+	version                                     int64
+	created                                     time.Time
+	hash, contentType, imageObjectID            string
+	byteSize                                    sql.NullInt64
+	contentSHA256                               string
+	data                                        []byte
+	linked                                      *LinkedReference
 }
 
 type Document struct {
@@ -149,14 +151,31 @@ func readRecord(ctx context.Context, tx interface {
 	return p, nil
 }
 
-func readEntries(ctx context.Context, tx *sql.Tx, projectID string, includeBody bool) (string, map[string][]entry, error) {
+type entryReadMode int
+
+const (
+	readEntriesMeta entryReadMode = iota
+	readEntriesText
+	readEntriesCompile
+	readEntriesFull
+)
+
+func readEntries(ctx context.Context, tx *sql.Tx, projectID string, mode entryReadMode) (string, map[string][]entry, error) {
 	body, content := "''", "NULL::bytea"
-	if includeBody {
-		body, content = "coalesce(e.body, '')", "a.content"
+	switch mode {
+	case readEntriesText:
+		body = "coalesce(e.body, '')"
+	case readEntriesCompile:
+		body = "coalesce(e.body, '')"
+		content = "CASE WHEN a.image_object_id IS NULL THEN a.content ELSE NULL::bytea END"
+	case readEntriesFull:
+		body = "coalesce(e.body, '')"
+		content = "a.content"
 	}
 	query := `
 		SELECT e.id, coalesce(e.parent_id, ''), e.kind, e.name, ` + body + `, coalesce(e.asset, ''), e.version,
-		       e.created_at, coalesce(a.git_hash, ''), coalesce(a.content_type, ''), coalesce(a.image_object_id, ''), ` + content + `, e.linked_reference
+		       e.created_at, coalesce(a.git_hash, ''), coalesce(a.content_type, ''), coalesce(a.image_object_id, ''), ` + content + `,
+		       a.byte_size, coalesce(a.content_sha256, ''), e.linked_reference
 		  FROM syntrofic_tex.project_entries e
 		  LEFT JOIN syntrofic_tex.project_attachments a ON a.project_id = e.project_id AND a.entry_id = e.id
 		 WHERE e.project_id = $1
@@ -171,7 +190,7 @@ func readEntries(ctx context.Context, tx *sql.Tx, projectID string, includeBody 
 	for rows.Next() {
 		var item entry
 		var linked []byte
-		if err := rows.Scan(&item.id, &item.parentID, &item.kind, &item.name, &item.body, &item.asset, &item.version, &item.created, &item.hash, &item.contentType, &item.imageObjectID, &item.data, &linked); err != nil {
+		if err := rows.Scan(&item.id, &item.parentID, &item.kind, &item.name, &item.body, &item.asset, &item.version, &item.created, &item.hash, &item.contentType, &item.imageObjectID, &item.data, &item.byteSize, &item.contentSHA256, &linked); err != nil {
 			return "", nil, err
 		}
 		if len(linked) != 0 {
@@ -276,7 +295,7 @@ func (s *Service) entities(ctx context.Context, userID, projectID string) ([]Ent
 	if _, err := readRecord(ctx, tx, userID, projectID); err != nil {
 		return nil, err
 	}
-	rootID, children, err := readEntries(ctx, tx, projectID, false)
+	rootID, children, err := readEntries(ctx, tx, projectID, readEntriesMeta)
 	if err != nil {
 		return nil, err
 	}

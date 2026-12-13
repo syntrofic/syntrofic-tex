@@ -2,10 +2,9 @@ package projects
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
+	"sync"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 )
@@ -87,7 +86,14 @@ func (s *Service) snapshot(ctx context.Context, userID, projectID string, mode s
 	if err != nil {
 		return Snapshot{}, err
 	}
-	rootID, children, err := readEntries(ctx, tx, projectID, true)
+	entryMode := readEntriesFull
+	switch mode {
+	case snapshotText:
+		entryMode = readEntriesText
+	case snapshotReferences:
+		entryMode = readEntriesCompile
+	}
+	rootID, children, err := readEntries(ctx, tx, projectID, entryMode)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -105,33 +111,98 @@ func (s *Service) snapshot(ctx context.Context, userID, projectID string, mode s
 	if mode != snapshotText {
 		out.Folders = snapshotFolders(rootID, children)
 	}
+	type shaBackfill struct {
+		entryID string
+		size    int
+		sha256  string
+	}
+	var backfills []shaBackfill
 	for _, file := range walkEntries(rootID, children) {
 		if mode == snapshotText && file.kind != "doc" {
 			continue
 		}
-		content := []byte(file.body)
-		if file.kind == "file" {
-			content, err = s.attachmentBytes(ctx, file.entry)
-			if err != nil {
-				return Snapshot{}, err
-			}
-		}
 		if file.id == p.rootDocID {
 			out.RootDocumentPath = file.path
 		}
-		item := SnapshotFile{ID: file.id, Path: file.path, Kind: file.kind, Version: file.version, Content: content}
-		bundledImage := file.kind == "file" && file.asset != uploadedAsset
-		if mode == snapshotReferences && (file.imageObjectID != "" || bundledImage) {
-			digest := sha256.Sum256(content)
-			item.Image = &SnapshotImage{ObjectID: file.imageObjectID, SHA256: hex.EncodeToString(digest[:]), Size: len(content)}
-			if bundledImage {
-				item.Image.Builtin = file.asset
+		item := SnapshotFile{ID: file.id, Path: file.path, Kind: file.kind, Version: file.version}
+		if file.kind == "doc" {
+			item.Content = []byte(file.body)
+			out.Files = append(out.Files, item)
+			continue
+		}
+		if file.kind == "file" {
+			bundledImage := file.asset != uploadedAsset
+			if mode == snapshotReferences && bundledImage {
+				meta, err := frogImageMeta(file.asset)
+				if err != nil {
+					return Snapshot{}, err
+				}
+				item.Image = &meta
+				out.Files = append(out.Files, item)
+				continue
 			}
-			item.Content = nil
+			if mode == snapshotReferences && file.imageObjectID != "" {
+				if file.hash != "" && file.byteSize.Valid && file.byteSize.Int64 >= 0 && file.byteSize.Int64 <= maxImageBytes && len(file.contentSHA256) == 64 {
+					item.Image = &SnapshotImage{
+						ObjectID: file.imageObjectID,
+						SHA256:   file.contentSHA256,
+						Size:     int(file.byteSize.Int64),
+					}
+					out.Files = append(out.Files, item)
+					continue
+				}
+				content, err := s.attachmentBytes(ctx, file.entry)
+				if err != nil {
+					return Snapshot{}, err
+				}
+				digest := sha256Hex(content)
+				item.Image = &SnapshotImage{
+					ObjectID: file.imageObjectID,
+					SHA256:   digest,
+					Size:     len(content),
+				}
+				backfills = append(backfills, shaBackfill{entryID: file.id, size: len(content), sha256: digest})
+				out.Files = append(out.Files, item)
+				continue
+			}
+			content, err := s.attachmentBytes(ctx, file.entry)
+			if err != nil {
+				return Snapshot{}, err
+			}
+			item.Content = content
 		}
 		out.Files = append(out.Files, item)
 	}
-	return out, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return Snapshot{}, err
+	}
+	for _, b := range backfills {
+		_, _ = s.db.ExecContext(ctx, `
+			UPDATE syntrofic_tex.project_attachments
+			   SET byte_size = coalesce(byte_size, $3), content_sha256 = $4
+			 WHERE project_id = $1 AND entry_id = $2 AND content_sha256 IS NULL`,
+			projectID, b.entryID, b.size, b.sha256)
+	}
+	return out, nil
+}
+
+var frogBuiltinMeta = sync.OnceValues(func() (SnapshotImage, error) {
+	data, _, err := builtinFile("example-project-sp/frog.jpg")
+	if err != nil {
+		return SnapshotImage{}, err
+	}
+	return SnapshotImage{
+		Builtin: "example-project-sp/frog.jpg",
+		SHA256:  sha256Hex(data),
+		Size:    len(data),
+	}, nil
+})
+
+func frogImageMeta(asset string) (SnapshotImage, error) {
+	if asset != "example-project-sp/frog.jpg" {
+		return SnapshotImage{}, errors.New("unknown bundled project asset")
+	}
+	return frogBuiltinMeta()
 }
 
 func builtinFile(asset string) ([]byte, string, error) {

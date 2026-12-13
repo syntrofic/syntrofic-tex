@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -69,6 +71,9 @@ type Service struct {
 	queue       *river.Client[*sql.Tx]
 	conversions bool
 	python      bool
+
+	notifyMu sync.Mutex
+	watchers map[string]map[chan struct{}]struct{}
 }
 
 func (s *Service) EnableDocumentConversions() {
@@ -210,13 +215,37 @@ func (s *Service) RunWorker(ctx context.Context, executor Executor, concurrency 
 	if err != nil {
 		return err
 	}
+	events, cancelEvents := worker.Subscribe(river.EventKindJobCompleted, river.EventKindJobCancelled, river.EventKindJobFailed)
+	defer cancelEvents()
+	eventCtx, stopEventReader := context.WithCancel(context.Background())
+	eventDone := make(chan struct{})
+	go func() {
+		defer close(eventDone)
+		for {
+			select {
+			case <-eventCtx.Done():
+				return
+			case ev, ok := <-events:
+				if !ok {
+					return
+				}
+				if ev != nil && ev.Job != nil {
+					s.notify("job:" + strconv.FormatInt(ev.Job.ID, 10))
+				}
+			}
+		}
+	}()
 	if err := worker.Start(ctx); err != nil {
+		stopEventReader()
+		<-eventDone
 		return err
 	}
 	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	stopErr := worker.StopAndCancel(shutdownCtx)
+	stopEventReader()
+	<-eventDone
 	if closer, ok := executor.(interface{ Close(context.Context) error }); ok {
 		_ = closer.Close(shutdownCtx)
 	}

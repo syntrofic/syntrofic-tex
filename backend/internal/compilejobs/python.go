@@ -185,22 +185,28 @@ func (s *Service) claimPython(ctx context.Context, id string) ([]byte, error) {
 }
 
 func (s *Service) watchPython(ctx context.Context, id string, stop context.CancelFunc) {
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
+	wake, unsub := s.subscribe("python:" + id)
+	defer unsub()
+	interval := 250 * time.Millisecond
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
 	for {
+		timer.Reset(interval)
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			var active bool
-			err := s.db.QueryRowContext(ctx, `
-				SELECT EXISTS (SELECT 1 FROM syntrofic_tex.python_runs p
-				WHERE p.id = $1 AND p.status = 'running' AND p.expires_at > CURRENT_TIMESTAMP
-				  AND `+activePythonMember+`)`, id).Scan(&active)
-			if err == nil && !active {
-				stop()
-				return
-			}
+		case <-wake:
+		case <-timer.C:
+			interval = nextPollInterval(interval, 750*time.Millisecond)
+		}
+		var active bool
+		err := s.db.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT 1 FROM syntrofic_tex.python_runs p
+			WHERE p.id = $1 AND p.status = 'running' AND p.expires_at > CURRENT_TIMESTAMP
+			  AND `+activePythonMember+`)`, id).Scan(&active)
+		if err == nil && !active {
+			stop()
+			return
 		}
 	}
 }
@@ -234,6 +240,9 @@ func (p *pythonLog) write(ctx context.Context, line PythonLine) error {
 		INSERT INTO syntrofic_tex.python_run_output (run_id, stream, content)
 		SELECT id, $2, $3 FROM syntrofic_tex.python_runs WHERE id = $1 AND status = 'running'`,
 		p.id, line.Stream, line.Line)
+	if err == nil {
+		p.service.notify("python:" + p.id)
+	}
 	return err
 }
 
@@ -320,7 +329,11 @@ func (s *Service) finishPython(ctx context.Context, id string, result PythonResu
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.notify("python:" + id)
+	return nil
 }
 
 type pythonCleanupArgs struct{}

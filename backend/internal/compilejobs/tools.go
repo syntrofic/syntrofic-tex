@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/riverqueue/river"
@@ -19,8 +20,11 @@ func (s *Service) runTool(ctx context.Context, queue string, args river.JobArgs,
 }
 
 func (s *Service) waitTool(ctx context.Context, id int64, output any) error {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
+	wake, unsub := s.subscribe("job:" + strconv.FormatInt(id, 10))
+	defer unsub()
+	interval := 75 * time.Millisecond
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
 	for {
 		job, err := s.queue.JobGet(ctx, id)
 		if err != nil {
@@ -42,11 +46,14 @@ func (s *Service) waitTool(ctx context.Context, id int64, output any) error {
 			}
 			return json.Unmarshal(meta.Output, output)
 		}
+		timer.Reset(interval)
 		select {
 		case <-ctx.Done():
 			s.cancelTool(ctx, id)
 			return ctx.Err()
-		case <-ticker.C:
+		case <-wake:
+		case <-timer.C:
+			interval = nextPollInterval(interval, 600*time.Millisecond)
 		}
 	}
 }

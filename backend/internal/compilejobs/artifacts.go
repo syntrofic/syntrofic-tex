@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -105,9 +106,12 @@ func (s *Service) serveArtifact(w http.ResponseWriter, r *http.Request, userID, 
 		s.serveArchive(w, r, userID, projectID, buildID)
 		return
 	}
-	var artifact []byte
 	var hash string
-	err = s.db.QueryRowContext(r.Context(), `SELECT a.content, a.sha256`+readableArtifacts+` AND a.name = $4`, buildID, projectID, userID, filename).Scan(&artifact, &hash)
+	var size int64
+	var magic []byte
+	err = s.db.QueryRowContext(r.Context(), `
+		SELECT a.sha256, octet_length(a.content), CASE WHEN right(a.name, 4) = '.pdf' THEN substring(a.content FROM 1 FOR 5) ELSE NULL END`+
+		readableArtifacts+` AND a.name = $4`, buildID, projectID, userID, filename).Scan(&hash, &size, &magic)
 	if err != nil {
 		writeHTTPError(w, err)
 		return
@@ -115,7 +119,7 @@ func (s *Service) serveArtifact(w http.ResponseWriter, r *http.Request, userID, 
 	contentType := "application/octet-stream"
 	switch path.Ext(filename) {
 	case ".pdf":
-		if bytes.HasPrefix(artifact, []byte("%PDF-")) {
+		if bytes.Equal(magic, []byte("%PDF-")) {
 			contentType = "application/pdf"
 		}
 	case ".log", ".blg", ".bbl", ".aux", ".toc", ".idx", ".ind", ".ilg", ".gls", ".glo", ".glg", ".bcf", ".xml", ".acn", ".acr", ".alg", ".fls", ".lof", ".lot", ".out":
@@ -123,9 +127,60 @@ func (s *Service) serveArtifact(w http.ResponseWriter, r *http.Request, userID, 
 	case ".gz":
 		contentType = "application/gzip"
 	}
+	etag := `"` + hash + `"`
 	setDownloadHeaders(w, filename, contentType, attachment || contentType == "application/octet-stream")
-	w.Header().Set("ETag", `"`+hash+`"`)
+	w.Header().Set("ETag", etag)
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+		w.Header().Del("Content-Type")
+		w.Header().Del("Content-Length")
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if r.Method == http.MethodHead && r.Header.Get("Range") == "" {
+		if !current.FinishedAt.Time.IsZero() {
+			w.Header().Set("Last-Modified", current.FinishedAt.Time.UTC().Format(http.TimeFormat))
+		}
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	var artifact []byte
+	err = s.db.QueryRowContext(r.Context(), `SELECT a.content`+readableArtifacts+` AND a.name = $4`, buildID, projectID, userID, filename).Scan(&artifact)
+	if err != nil {
+		writeHTTPError(w, err)
+		return
+	}
 	http.ServeContent(w, r, filename, current.FinishedAt.Time, bytes.NewReader(artifact))
+}
+
+func ifNoneMatchMatches(header, targetETag string) bool {
+	if header == "" {
+		return false
+	}
+	for {
+		header = strings.TrimLeft(header, " \t,")
+		if header == "" {
+			return false
+		}
+		if header[0] == '*' {
+			return true
+		}
+		if strings.HasPrefix(header, "W/") {
+			header = header[2:]
+		}
+		if len(header) == 0 || header[0] != '"' {
+			return false
+		}
+		end := strings.IndexByte(header[1:], '"')
+		if end < 0 {
+			return false
+		}
+		if header[:end+2] == targetETag {
+			return true
+		}
+		header = header[end+2:]
+	}
 }
 
 func (s *Service) serveArchive(w http.ResponseWriter, r *http.Request, userID, projectID, buildID string) {

@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -42,7 +43,7 @@ type LinkedFileFeatures struct {
 }
 
 type Service struct {
-	projectList       *template.Template
+	projectList       *lazyTemplate
 	artifacts         fs.FS
 	public            fs.FS
 	user              func(*http.Request) (User, bool)
@@ -124,40 +125,83 @@ func New(artifactDir string, user func(*http.Request) (User, bool), csrf func(*h
 	return &Service{projectList: projectList, artifacts: artifacts, public: public, user: user, csrf: csrf}, nil
 }
 
-func loadTemplate(artifacts fs.FS, name string, data any) (*template.Template, error) {
-	page, err := template.New(path.Base(name)).Funcs(template.FuncMap{
+type lazyTemplate struct {
+	artifacts fs.FS
+	name      string
+	sample    any
+	base      *template.Template
+
+	mu      sync.RWMutex
+	locales map[string]*template.Template
+}
+
+func pageTemplateFuncs() template.FuncMap {
+	return template.FuncMap{
 		"json": func(value any) (string, error) {
 			data, err := json.Marshal(value)
 			return string(data), err
 		},
-	}).ParseFS(artifacts, name)
+	}
+}
+
+func loadTemplate(artifacts fs.FS, name string, data any) (*lazyTemplate, error) {
+	base, err := template.New(path.Base(name)).Funcs(pageTemplateFuncs()).ParseFS(artifacts, name)
 	if err != nil {
 		return nil, fmt.Errorf("load %s: %w", name, err)
 	}
-	localized, err := fs.Glob(artifacts, path.Join("locales", "*", name))
-	if err != nil {
-		return nil, err
-	}
-	for _, filename := range localized {
-		locale := path.Base(path.Dir(filename))
-		if !preferences.SupportedLocale(locale) {
-			continue
-		}
-		source, err := fs.ReadFile(artifacts, filename)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := page.New(locale).Parse(string(source)); err != nil {
-			return nil, fmt.Errorf("load %s: %w", filename, err)
-		}
-	}
 	// html/template checks markup contexts the first time it renders.
-	for _, translated := range page.Templates() {
-		if err := page.ExecuteTemplate(&bytes.Buffer{}, translated.Name(), data); err != nil {
-			return nil, fmt.Errorf("validate %s (%s): %w", name, translated.Name(), err)
-		}
+	if err := base.Execute(&bytes.Buffer{}, data); err != nil {
+		return nil, fmt.Errorf("validate %s: %w", name, err)
 	}
-	return page, nil
+	return &lazyTemplate{
+		artifacts: artifacts,
+		name:      name,
+		sample:    data,
+		base:      base,
+		locales:   make(map[string]*template.Template),
+	}, nil
+}
+
+func (t *lazyTemplate) forLocale(locale string) (*template.Template, error) {
+	if locale == "" || !preferences.SupportedLocale(locale) || t.artifacts == nil {
+		return t.base, nil
+	}
+	t.mu.RLock()
+	cached, seen := t.locales[locale]
+	t.mu.RUnlock()
+	if seen {
+		if cached == nil {
+			return t.base, nil
+		}
+		return cached, nil
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if cached, seen := t.locales[locale]; seen {
+		if cached == nil {
+			return t.base, nil
+		}
+		return cached, nil
+	}
+	filename := path.Join("locales", locale, t.name)
+	source, err := fs.ReadFile(t.artifacts, filename)
+	if errors.Is(err, fs.ErrNotExist) {
+		t.locales[locale] = nil
+		return t.base, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load %s: %w", filename, err)
+	}
+	parsed, err := template.New(locale).Funcs(pageTemplateFuncs()).Parse(string(source))
+	if err != nil {
+		return nil, fmt.Errorf("load %s: %w", filename, err)
+	}
+	if err := parsed.Execute(&bytes.Buffer{}, t.sample); err != nil {
+		return nil, fmt.Errorf("validate %s (%s): %w", t.name, locale, err)
+	}
+	t.locales[locale] = parsed
+	return parsed, nil
 }
 
 func (s *Service) Register(mux *http.ServeMux) {
@@ -317,16 +361,18 @@ func (s *Service) sessionPage(w http.ResponseWriter, r *http.Request) (pageData,
 	return page, true
 }
 
-func renderPage(w http.ResponseWriter, tmpl *template.Template, page pageData, data any, editor bool) {
+func renderPage(w http.ResponseWriter, tmpl *lazyTemplate, page pageData, data any, editor bool) {
 	renderPageResponse(w, tmpl, page, data, editor, http.StatusOK)
 }
 
-func renderPageResponse(w http.ResponseWriter, tmpl *template.Template, page pageData, data any, editor bool, status int) {
-	if translated := tmpl.Lookup(page.Preferences.Locale); translated != nil {
-		tmpl = translated
+func renderPageResponse(w http.ResponseWriter, tmpl *lazyTemplate, page pageData, data any, editor bool, status int) {
+	selected, err := tmpl.forLocale(page.Preferences.Locale)
+	if err != nil {
+		http.Error(w, "Project page is unavailable", http.StatusInternalServerError)
+		return
 	}
 	var body bytes.Buffer
-	if err := tmpl.Execute(&body, data); err != nil {
+	if err := selected.Execute(&body, data); err != nil {
 		http.Error(w, "Project page is unavailable", http.StatusInternalServerError)
 		return
 	}

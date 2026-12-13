@@ -31,7 +31,12 @@ func (s *Service) ActiveConnections() int {
 // Go web processes. Existing connections keep working when admission closes.
 func (s *Service) ConfigureMaintenance(site *siteops.Service) {
 	s.maintenance = site
-	s.maintenanceWake = make(chan struct{}, 1)
+	if s.maintenanceWake == nil {
+		s.maintenanceWake = make(chan struct{}, 1)
+	}
+	if s.peerWake == nil {
+		s.peerWake = make(chan struct{}, 1)
+	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -42,8 +47,21 @@ func (s *Service) ConfigureMaintenance(site *siteops.Service) {
 // SignalEditorMaintenance wakes local peers promptly after an admin commit.
 // Reading the same ordered store on every process also handles remote commits.
 func (s *Service) SignalEditorMaintenance() {
+	if s.maintenanceWake == nil {
+		return
+	}
 	select {
 	case s.maintenanceWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) signalPeerReady() {
+	if s.peerWake == nil {
+		return
+	}
+	select {
+	case s.peerWake <- struct{}{}:
 	default:
 	}
 }
@@ -62,18 +80,32 @@ func (s *Service) admitEditor(w http.ResponseWriter, r *http.Request) (siteops.E
 }
 
 func (s *Service) watchEditorMaintenance() {
-	ticker := time.NewTicker(disconnectPoll)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-s.lifetime.Done():
-			return
-		case <-ticker.C:
-		case <-s.maintenanceWake:
+	var ticker *time.Ticker
+	var ticks <-chan time.Time
+	stopTicker := func() {
+		if ticker != nil {
+			ticker.Stop()
+			ticker = nil
+			ticks = nil
 		}
+	}
+	defer stopTicker()
+
+	for {
 		generation, connected := s.earliestConnectedGeneration()
 		if !connected {
+			stopTicker()
+			select {
+			case <-s.lifetime.Done():
+				return
+			case <-s.peerWake:
+			case <-s.maintenanceWake:
+			}
 			continue
+		}
+		if ticker == nil {
+			ticker = time.NewTicker(disconnectPoll)
+			ticks = ticker.C
 		}
 		ctx, cancel := context.WithTimeout(s.lifetime, 2*time.Second)
 		commands, err := s.maintenance.DisconnectsAfter(ctx, generation)
@@ -82,10 +114,17 @@ func (s *Service) watchEditorMaintenance() {
 			if s.lifetime.Err() == nil {
 				slog.WarnContext(s.lifetime, "editor maintenance commands unavailable", "error", err)
 			}
-			continue
+		} else {
+			for _, command := range commands {
+				s.deliverDisconnect(command)
+			}
 		}
-		for _, command := range commands {
-			s.deliverDisconnect(command)
+		select {
+		case <-s.lifetime.Done():
+			return
+		case <-ticks:
+		case <-s.peerWake:
+		case <-s.maintenanceWake:
 		}
 	}
 }

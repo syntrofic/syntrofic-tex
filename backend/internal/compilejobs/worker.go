@@ -101,23 +101,29 @@ func resolveSnapshotImages(ctx context.Context, projectService *projects.Service
 }
 
 func (s *Service) watchBuild(ctx context.Context, buildID string, attempt int, stop context.CancelFunc) {
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
+	wake, unsub := s.subscribe("build:" + buildID)
+	defer unsub()
+	interval := 250 * time.Millisecond
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
 	for {
+		timer.Reset(interval)
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			var active bool
-			err := s.db.QueryRowContext(ctx, `
-				SELECT EXISTS (SELECT 1 FROM syntrofic_tex.compile_builds b
-				    JOIN syntrofic_tex.project_members m ON m.project_id = b.project_id AND m.user_id = b.user_id
-				        AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
-				    WHERE b.id = $1 AND b.status = 'running' AND b.attempt = $2)`, buildID, attempt).Scan(&active)
-			if err == nil && !active {
-				stop()
-				return
-			}
+		case <-wake:
+		case <-timer.C:
+			interval = nextPollInterval(interval, 750*time.Millisecond)
+		}
+		var active bool
+		err := s.db.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT 1 FROM syntrofic_tex.compile_builds b
+			    JOIN syntrofic_tex.project_members m ON m.project_id = b.project_id AND m.user_id = b.user_id
+			        AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
+			    WHERE b.id = $1 AND b.status = 'running' AND b.attempt = $2)`, buildID, attempt).Scan(&active)
+		if err == nil && !active {
+			stop()
+			return
 		}
 	}
 }

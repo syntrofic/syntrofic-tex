@@ -2,7 +2,6 @@ package webpages
 
 import (
 	"errors"
-	"html/template"
 	"net/http"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -28,8 +27,8 @@ func (s *Service) addTemplateGallery(page *pageData) {
 func (s *Service) RegisterTemplates(mux *http.ServeMux, gallery *templates.Service) error {
 	s.templateGallery = gallery
 	type surfaces struct {
-		member *template.Template
-		guest  *template.Template
+		member *lazyTemplate
+		guest  *lazyTemplate
 	}
 	load := func(name string) (surfaces, error) {
 		member, err := loadTemplate(s.artifacts, name+".gohtml", templatePageData{})
@@ -52,7 +51,7 @@ func (s *Service) RegisterTemplates(mux *http.ServeMux, gallery *templates.Servi
 		return err
 	}
 
-	publicPage := func(w http.ResponseWriter, r *http.Request, surface surfaces) (pageData, *template.Template) {
+	publicPage := func(w http.ResponseWriter, r *http.Request, surface surfaces) (pageData, *lazyTemplate) {
 		if user, ok := s.user(r); ok && user.ID != "" {
 			page, ok := s.sessionPage(w, r)
 			if !ok {

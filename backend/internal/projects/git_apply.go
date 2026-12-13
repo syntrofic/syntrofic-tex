@@ -135,7 +135,7 @@ func (b *GitProjectBackend) Apply(ctx context.Context, projectID, userID string,
 }
 
 func (b *GitProjectBackend) applyTree(ctx context.Context, tx *sql.Tx, projectID, userID string, tree gitTreeMutation, images *[]string, events *[]gitTreeEvent) error {
-	rootID, children, err := readEntries(ctx, tx, projectID, true)
+	rootID, children, err := readEntries(ctx, tx, projectID, readEntriesFull)
 	if err != nil {
 		return err
 	}

@@ -12,13 +12,23 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"os"
 	"regexp"
+	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
+)
+
+const (
+	defaultMaxOpenConns    = 16
+	defaultMaxIdleConns    = 4
+	defaultConnMaxIdleTime = 2 * time.Minute
+	defaultConnMaxLifetime = 30 * time.Minute
 )
 
 var snapshotImageUUID = regexp.MustCompile(`^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
@@ -31,7 +41,30 @@ func Open(databaseURL string) (*sql.DB, error) {
 	if err != nil {
 		return nil, errors.New("invalid SYNTROFIC_TEX_DATABASE_URL")
 	}
-	return stdlib.OpenDB(*config), nil
+	db := stdlib.OpenDB(*config)
+	configurePool(db)
+	return db, nil
+}
+
+func configurePool(db *sql.DB) {
+	maxOpen := envPositiveInt("SYNTROFIC_TEX_DB_MAX_OPEN_CONNS", defaultMaxOpenConns)
+	maxIdle := min(envPositiveInt("SYNTROFIC_TEX_DB_MAX_IDLE_CONNS", defaultMaxIdleConns), maxOpen)
+	db.SetMaxOpenConns(maxOpen)
+	db.SetMaxIdleConns(maxIdle)
+	db.SetConnMaxIdleTime(defaultConnMaxIdleTime)
+	db.SetConnMaxLifetime(defaultConnMaxLifetime)
+}
+
+func envPositiveInt(name string, fallback int) int {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return fallback
+	}
+	return value
 }
 
 func Migrate(ctx context.Context, db *sql.DB, logger *slog.Logger) error {

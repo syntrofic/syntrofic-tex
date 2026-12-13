@@ -228,13 +228,8 @@ func (w *projectWriter) write(ctx context.Context, source string, fingerprint []
 			continue
 		}
 		attachment := w.assets[assetKey(e)]
-		var byteSize *int
-		if len(attachment.Content) > 0 {
-			size := len(attachment.Content)
-			byteSize = &size
-		}
-		if _, err := w.tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_attachments(project_id,entry_id,git_hash,content_type,content,image_object_id,byte_size)
-		VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),$7)`, p.ID, e.ID, e.Hash, attachment.ContentType, attachment.Content, attachment.ImageObject, byteSize); err != nil {
+		if _, err := w.tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_attachments(project_id,entry_id,git_hash,content_type,content,image_object_id,byte_size,content_sha256)
+		VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),$7,NULLIF($8,''))`, p.ID, e.ID, e.Hash, attachment.ContentType, attachment.Content, attachment.ImageObject, attachment.ByteSize, attachment.ContentSHA256); err != nil {
 			return err
 		}
 	}
@@ -315,14 +310,18 @@ func (w *projectWriter) writeHistory(ctx context.Context) error {
 			}
 			body, asset := entryValues(e)
 			a := w.assets[assetKey(e)]
+			var histSize any
+			if e.Kind == "file" {
+				histSize = a.ByteSize
+			}
 			metadata, err := encodeLinked(e)
 			if err != nil {
 				return err
 			}
 			if _, err := w.tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.history_entries
-			(project_id,entry_id,since_version,parent_id,kind,name,body,asset,doc_version,created_at,git_hash,content_type,content,image_object_id,linked_reference)
-			VALUES ($1,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9,$10,NULLIF($11,''),NULLIF($12,''),$13,NULLIF($14,''),$15::jsonb)`,
-				p.ID, e.ID, v.Number, e.Parent, e.Kind, e.Name, body, asset, e.Version, e.Created, e.Hash, a.ContentType, a.Content, a.ImageObject, metadata); err != nil {
+			(project_id,entry_id,since_version,parent_id,kind,name,body,asset,doc_version,created_at,git_hash,content_type,content,image_object_id,byte_size,content_sha256,linked_reference)
+			VALUES ($1,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9,$10,NULLIF($11,''),NULLIF($12,''),$13,NULLIF($14,''),$15,NULLIF($16,''),$17::jsonb)`,
+				p.ID, e.ID, v.Number, e.Parent, e.Kind, e.Name, body, asset, e.Version, e.Created, e.Hash, a.ContentType, a.Content, a.ImageObject, histSize, a.ContentSHA256, metadata); err != nil {
 				return err
 			}
 		}

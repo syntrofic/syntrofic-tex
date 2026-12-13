@@ -2,7 +2,9 @@ package history
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -394,16 +396,21 @@ func (r *restoration) add(ctx context.Context, tx *sql.Tx, prior entry, parentID
 	}
 	if prior.kind == "file" && prior.hash != "" {
 		byteSize := prior.byteLength
-		if !byteSize.Valid && prior.imageObject != "" && r.service != nil && r.service.attachments != nil {
+		contentSHA256 := prior.contentSHA256
+		if (!byteSize.Valid || contentSHA256 == "") && prior.imageObject != "" && r.service != nil && r.service.attachments != nil {
 			if data, err := r.service.fileBytes(ctx, tx, r.access.id, prior); err == nil {
 				byteSize = sql.NullInt64{Int64: int64(len(data)), Valid: true}
+				sum := sha256.Sum256(data)
+				contentSHA256 = hex.EncodeToString(sum[:])
 			}
 		}
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO syntrofic_tex.project_attachments (project_id, entry_id, git_hash, content_type, content, image_object_id, byte_size)
-			SELECT project_id, $2, git_hash, content_type, content, image_object_id, coalesce($5::bigint, octet_length(content))
+			INSERT INTO syntrofic_tex.project_attachments (project_id, entry_id, git_hash, content_type, content, image_object_id, byte_size, content_sha256)
+			SELECT project_id, $2, git_hash, content_type, content, image_object_id,
+			       coalesce($5::bigint, byte_size, octet_length(content)),
+			       coalesce(nullif($6::text, ''), content_sha256, CASE WHEN content IS NOT NULL THEN encode(sha256(content), 'hex') END)
 			  FROM syntrofic_tex.history_entries WHERE (project_id, entry_id, since_version) = ($1, $3, $4)`,
-			r.access.id, created.id, prior.id, prior.since, byteSize)
+			r.access.id, created.id, prior.id, prior.since, byteSize, contentSHA256)
 		if err != nil {
 			return entry{}, err
 		}

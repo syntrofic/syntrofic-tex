@@ -200,17 +200,23 @@ func (s *Service) latestSuccessful(ctx context.Context, userID, projectID string
 }
 
 func (s *Service) wait(ctx context.Context, userID, projectID, buildID string) (build, error) {
-	ticker := time.NewTicker(200 * time.Millisecond)
-	defer ticker.Stop()
+	wake, unsub := s.subscribe("build:" + buildID)
+	defer unsub()
+	interval := 100 * time.Millisecond
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
 	for {
 		current, err := s.get(ctx, userID, projectID, buildID)
 		if err != nil || !current.active() {
 			return current, err
 		}
+		timer.Reset(interval)
 		select {
 		case <-ctx.Done():
 			return build{}, ctx.Err()
-		case <-ticker.C:
+		case <-wake:
+		case <-timer.C:
+			interval = nextPollInterval(interval, 750*time.Millisecond)
 		}
 	}
 }
@@ -224,11 +230,12 @@ func (s *Service) cancel(ctx context.Context, userID, projectID string) error {
 	if err := lockMembership(ctx, tx, userID, projectID); err != nil {
 		return err
 	}
+	var buildID string
 	var jobID int64
 	err = tx.QueryRowContext(ctx, `
 		UPDATE syntrofic_tex.compile_builds SET status = 'terminated', finished_at = CURRENT_TIMESTAMP
 		WHERE project_id = $1 AND user_id = $2 AND status IN ('queued', 'running')
-		RETURNING river_job_id`, projectID, userID).Scan(&jobID)
+		RETURNING id, river_job_id`, projectID, userID).Scan(&buildID, &jobID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -238,7 +245,11 @@ func (s *Service) cancel(ctx context.Context, userID, projectID string) error {
 	if _, err := s.queue.JobCancelTx(ctx, tx, jobID); err != nil && !errors.Is(err, river.ErrNotFound) {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.notify("build:" + buildID)
+	return nil
 }
 
 func (s *Service) claim(ctx context.Context, buildID string, attempt int) (Input, error) {
@@ -304,7 +315,32 @@ func (s *Service) finish(ctx context.Context, buildID string, attempt int, resul
 			return err
 		}
 	}
-	return tx.Commit()
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM syntrofic_tex.compile_builds
+		 WHERE project_id = $1 AND user_id = $2
+		   AND status NOT IN ('queued', 'running')
+		   AND id NOT IN (
+		       SELECT id FROM (
+		           (SELECT id FROM syntrofic_tex.compile_builds
+		             WHERE project_id = $1 AND user_id = $2
+		               AND status NOT IN ('queued', 'running')
+		             ORDER BY finished_at DESC NULLS LAST, created_at DESC, id DESC
+		             LIMIT 3)
+		           UNION
+		           (SELECT id FROM syntrofic_tex.compile_builds
+		             WHERE project_id = $1 AND user_id = $2
+		               AND status = 'success'
+		             ORDER BY finished_at DESC NULLS LAST, created_at DESC, id DESC
+		             LIMIT 1)
+		       ) retained
+		   )`, projectID, userID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.notify("build:" + buildID)
+	return nil
 }
 
 func updateAuxiliaries(ctx context.Context, tx *sql.Tx, projectID, userID, key string, files map[string][]byte) error {

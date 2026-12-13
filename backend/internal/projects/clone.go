@@ -79,7 +79,7 @@ func (s *Service) cloneProject(ctx context.Context, userID, sourceID, name strin
 	if err != nil {
 		return clonedProject{}, err
 	}
-	sourceRoot, children, err := readEntries(ctx, tx, source.id, false)
+	sourceRoot, children, err := readEntries(ctx, tx, source.id, readEntriesMeta)
 	if err != nil {
 		return clonedProject{}, err
 	}
@@ -174,8 +174,8 @@ func (m projectCloneEntries) insert(ctx context.Context, tx *sql.Tx, source, tar
 	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO syntrofic_tex.project_attachments
-		    (project_id, entry_id, git_hash, content_type, content, image_object_id, byte_size)
-		SELECT $2, new_id, a.git_hash, a.content_type, a.content, a.image_object_id, a.byte_size
+		    (project_id, entry_id, git_hash, content_type, content, image_object_id, byte_size, content_sha256)
+		SELECT $2, new_id, a.git_hash, a.content_type, a.content, a.image_object_id, a.byte_size, a.content_sha256
 		  FROM unnest($3::text[], $4::text[]) map(old_id, new_id)
 		  JOIN syntrofic_tex.project_attachments a ON a.project_id = $1 AND a.entry_id = old_id`,
 		source, target, m.from, m.to)
