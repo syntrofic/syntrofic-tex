@@ -30,9 +30,10 @@ type Service struct {
 	db           *sql.DB
 	oauth        oauth2.Config
 	verifier     *oidc.IDTokenVerifier
-	client       *http.Client
-	callbackPath string
-	secure       bool
+	client        *http.Client
+	callbackPath  string
+	endSessionURL string
+	secure        bool
 }
 
 var callbackPathPattern = regexp.MustCompile(`^(/[A-Za-z0-9_-]+)+$`)
@@ -63,7 +64,8 @@ func New(ctx context.Context, db *sql.DB, cfg Config) (*Service, error) {
 		return nil, errors.New("OIDC discovery failed")
 	}
 	var discovery struct {
-		JWKSURI string `json:"jwks_uri"`
+		JWKSURI            string `json:"jwks_uri"`
+		EndSessionEndpoint string `json:"end_session_endpoint"`
 	}
 	if err := provider.Claims(&discovery); err != nil {
 		return nil, errors.New("invalid OIDC discovery response")
@@ -74,6 +76,12 @@ func New(ctx context.Context, db *sql.DB, cfg Config) (*Service, error) {
 			return nil, errors.New("invalid endpoint in OIDC discovery response")
 		}
 	}
+	var endSessionURL string
+	if discovery.EndSessionEndpoint != "" {
+		if _, ok := parseProviderURL(discovery.EndSessionEndpoint, issuer.Scheme == "http"); ok {
+			endSessionURL = discovery.EndSessionEndpoint
+		}
+	}
 	return &Service{
 		db: db,
 		oauth: oauth2.Config{
@@ -81,10 +89,11 @@ func New(ctx context.Context, db *sql.DB, cfg Config) (*Service, error) {
 			Endpoint: endpoint, RedirectURL: cfg.RedirectURL,
 			Scopes: []string{oidc.ScopeOpenID, "profile", "email"},
 		},
-		verifier:     provider.Verifier(&oidc.Config{ClientID: cfg.ClientID}),
-		client:       client,
-		callbackPath: redirect.Path,
-		secure:       redirect.Scheme == "https",
+		verifier:      provider.Verifier(&oidc.Config{ClientID: cfg.ClientID}),
+		client:        client,
+		callbackPath:  redirect.Path,
+		endSessionURL: endSessionURL,
+		secure:        redirect.Scheme == "https",
 	}, nil
 }
 

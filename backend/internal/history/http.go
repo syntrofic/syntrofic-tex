@@ -56,7 +56,13 @@ func (s *Service) write(handler requestHandler) http.HandlerFunc {
 
 func (s *Service) handle(write bool, handler requestHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		userID, ok := auth.UserID(r.Context())
+		var userID string
+		var ok bool
+		if write {
+			userID, ok = auth.UserID(r.Context())
+		} else {
+			userID, ok = auth.ProjectUserID(r.Context(), r.PathValue("projectID"))
+		}
 		if !ok {
 			http.Error(w, "authentication required", http.StatusUnauthorized)
 			return

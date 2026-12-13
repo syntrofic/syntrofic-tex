@@ -141,6 +141,11 @@ func compileTimeout(catalog texprofiles.Catalog, captured int) time.Duration {
 	return time.Duration(captured) * time.Second
 }
 
+func rescueStuckJobsAfter(catalog texprofiles.Catalog) time.Duration {
+	compileLimit := compileTimeout(catalog, 0) + time.Minute
+	return max(compileLimit+2*time.Minute, workerTimeout+2*time.Minute, 5*time.Minute)
+}
+
 func (s *Service) RunWorker(ctx context.Context, executor Executor, concurrency int) error {
 	if executor == nil || concurrency < 1 {
 		return errors.New("compile worker requires an executor and positive concurrency")
@@ -198,7 +203,7 @@ func (s *Service) RunWorker(ctx context.Context, executor Executor, concurrency 
 		Queues:               queues,
 		PeriodicJobs:         periodic,
 		JobTimeout:           workerTimeout,
-		RescueStuckJobsAfter: 3 * time.Minute,
+		RescueStuckJobsAfter: rescueStuckJobsAfter(s.projects.CompileProfiles()),
 	})
 	if err != nil {
 		return err

@@ -278,8 +278,10 @@ func saveMaterialized(ctx context.Context, tx *sql.Tx, key documentKey, userID, 
 	return writeMaterialized(ctx, tx, key, userID, content, merged, true)
 }
 
+const maxLiveDocBytes = 2 << 20
+
 func writeMaterialized(ctx context.Context, tx *sql.Tx, key documentKey, userID, content string, merged []byte, advanceProject bool) (int64, error) {
-	if strings.ContainsRune(content, 0) {
+	if len(content) > maxLiveDocBytes || strings.ContainsRune(content, 0) {
 		return 0, errUnusableUpdate
 	}
 	if _, err := tx.ExecContext(ctx, `

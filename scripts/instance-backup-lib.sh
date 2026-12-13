@@ -1,7 +1,7 @@
 # Shared by backup-instance.sh and restore-instance.sh.
 # A backup directory contains:
 #   database.dump    custom-format output of pg_dump
-#   image-objects/   contents of the image object directory
+#   image-objects/   optional copy of the S3/s3lite or SYNTROFIC_TEX_IMAGE_STORE_DIR directory
 #   git-bridge/      contents of the Git Bridge directory
 #   source-identity  host, port, and database name of the dump
 set -euo pipefail

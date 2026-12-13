@@ -2,10 +2,16 @@ package projectmcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 func TestCompileDownloadTokenScopeAndLifetime(t *testing.T) {
@@ -44,5 +50,46 @@ func TestCompileDownloadTokenScopeAndLifetime(t *testing.T) {
 		if _, ok := compileDownloadClaims(candidate.key, candidate.token, candidate.project, candidate.time); ok {
 			t.Fatal("accepted a disabled, tampered, cross-project or expired link")
 		}
+	}
+}
+
+func TestMaintenanceBlocksMCPAndDownload(t *testing.T) {
+	service := New(nil, nil, Config{
+		EditorOpen: func(context.Context) (bool, error) { return false, nil },
+	})
+	mux := http.NewServeMux()
+	service.Register(mux)
+
+	mcpRes := httptest.NewRecorder()
+	mux.ServeHTTP(mcpRes, httptest.NewRequest(http.MethodPost, "/project/0123456789abcdef01234567/mcp", strings.NewReader("{}")))
+	if mcpRes.Code != http.StatusServiceUnavailable || !strings.Contains(mcpRes.Body.String(), "maintenance") {
+		t.Fatalf("MCP during maintenance: code=%d body=%s", mcpRes.Code, mcpRes.Body.String())
+	}
+
+	dlRes := httptest.NewRecorder()
+	mux.ServeHTTP(dlRes, httptest.NewRequest(http.MethodGet, "/project/0123456789abcdef01234567/mcp/download/tok", nil))
+	if dlRes.Code != http.StatusServiceUnavailable {
+		t.Fatalf("MCP download during maintenance: code=%d", dlRes.Code)
+	}
+
+	if points, secs := toolLimit("download_output_file"); points != 1000 || secs != 3600 {
+		t.Fatalf("unexpected download_output_file limit: %d/%ds", points, secs)
+	}
+}
+
+func TestUpdateProjectSettingsChecksRoleAndSpellCheck(t *testing.T) {
+	s := &Service{}
+	if _, err := s.updateProjectSettings(t.Context(), actor{Role: "readOnly"}, settingsInput{}); !errors.Is(err, projects.ErrForbidden) {
+		t.Fatalf("readOnly empty update_settings got %v, want ErrForbidden", err)
+	}
+	if _, err := s.updateProjectSettings(t.Context(), actor{Role: "review"}, settingsInput{}); !errors.Is(err, projects.ErrForbidden) {
+		t.Fatalf("review empty update_settings got %v, want ErrForbidden", err)
+	}
+	bad := "not-a-locale!"
+	if _, err := s.updateProjectSettings(t.Context(), actor{Role: "owner"}, settingsInput{SpellCheckLanguage: &bad}); !errors.Is(err, projects.ErrInvalid) {
+		t.Fatalf("invalid spellCheckLanguage got %v, want ErrInvalid", err)
+	}
+	if _, err := s.updateProjectSettings(t.Context(), actor{Role: "owner"}, settingsInput{}); err != nil {
+		t.Fatalf("owner empty update_settings got %v", err)
 	}
 }

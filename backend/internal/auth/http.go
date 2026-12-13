@@ -8,8 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"html"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -31,10 +35,43 @@ type sessionData struct {
 }
 
 type sessionContextKey struct{}
+type clientIPContextKey struct{}
 
 func CurrentUser(ctx context.Context) (User, bool) {
 	data, ok := ctx.Value(sessionContextKey{}).(sessionData)
 	return data.user, ok
+}
+
+func ClientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if os.Getenv("SYNTROFIC_TEX_TRUST_PROXY") == "true" {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			first, _, _ := strings.Cut(xff, ",")
+			if addr, err := netip.ParseAddr(strings.TrimSpace(first)); err == nil {
+				return addr.String()
+			}
+		}
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+			if addr, err := netip.ParseAddr(realIP); err == nil {
+				return addr.String()
+			}
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if len(host) > 64 {
+		return host[:64]
+	}
+	return host
+}
+
+func ClientIPFromContext(ctx context.Context) string {
+	ip, _ := ctx.Value(clientIPContextKey{}).(string)
+	return ip
 }
 
 func UserID(ctx context.Context) (string, bool) {
@@ -64,6 +101,7 @@ func csrfToken(session string) string {
 func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /login", s.login)
 	mux.HandleFunc("GET "+s.callbackPath, s.callback)
+	mux.HandleFunc("GET /logout", s.logoutPage)
 	mux.HandleFunc("POST /logout", s.logout)
 }
 
@@ -82,6 +120,7 @@ func (s *Service) SessionActive(ctx context.Context, r *http.Request, userID str
 
 func (s *Service) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(context.WithValue(r.Context(), clientIPContextKey{}, ClientIP(r)))
 		token := s.readCookie(r, sessionCookie)
 		if token == "" {
 			next.ServeHTTP(w, r)
@@ -149,7 +188,11 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Login could not be verified", http.StatusUnauthorized)
 		return
 	}
-	token, err := s.createSession(r.Context(), account, s.readCookie(r, sessionCookie))
+	token, err := s.createSession(r.Context(), account, s.readCookie(r, sessionCookie), ClientIP(r))
+	if errors.Is(err, ErrSuspended) {
+		http.Error(w, "Account suspended", http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		unavailable(w)
 		return
@@ -190,13 +233,47 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.writeCookie(w, sessionCookie, "", -1)
-	target = safeRedirect(target, "/login")
+	target = s.logoutRedirectURL(target)
 	if strings.Contains(r.Header.Get("Accept"), "application/json") {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"redir": target})
 		return
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+func (s *Service) logoutRedirectURL(explicit string) string {
+	if explicit != "" {
+		return safeRedirect(explicit, "/logout")
+	}
+	if s.endSessionURL != "" {
+		u, err := url.Parse(s.endSessionURL)
+		if err == nil {
+			q := u.Query()
+			if s.oauth.ClientID != "" {
+				q.Set("client_id", s.oauth.ClientID)
+			}
+			if redir, err := url.Parse(s.oauth.RedirectURL); err == nil && redir.Scheme != "" && redir.Host != "" {
+				q.Set("post_logout_redirect_uri", redir.Scheme+"://"+redir.Host+"/logout")
+			}
+			u.RawQuery = q.Encode()
+			return u.String()
+		}
+	}
+	return "/logout"
+}
+
+func (s *Service) logoutPage(w http.ResponseWriter, r *http.Request) {
+	setAuthHeaders(w)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	if _, loggedIn := UserID(r.Context()); loggedIn {
+		csrf := html.EscapeString(CSRFToken(r.Context()))
+		_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><title>Sign out</title></head><body><h1>Sign out</h1><form method="post" action="/logout"><input type="hidden" name="_csrf" value="` + csrf + `"><button type="submit">Sign out</button></form></body></html>`))
+		return
+	}
+	_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><title>Signed out</title></head><body><h1>Signed out</h1><p><a href="/login">Sign in</a></p></body></html>`))
 }
 
 func setAuthHeaders(w http.ResponseWriter) {

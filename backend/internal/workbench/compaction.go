@@ -46,17 +46,50 @@ func condenseOutputs(messages []uiMessage) []uiMessage {
 				continue
 			}
 			budget = 0
-			text := clipRunes(string(part.Output), toolOutputLimit)
-			switch part.tool() {
-			case "get_file", "get_lines", "find_in_file":
-				text = "The file was read in an earlier turn and may have changed. Read it again if needed."
-			case "web_fetch":
-				text = "The page was read in an earlier turn. Open it again if needed."
-			}
-			part.Output, _ = json.Marshal(text)
+			part.Output, _ = json.Marshal(condensedToolOutput(part.tool(), part.Input, part.Output))
 		}
 	}
 	return copyMessages
+}
+
+func condensedToolOutput(name string, rawInput, rawOutput json.RawMessage) string {
+	var in map[string]any
+	_ = json.Unmarshal(rawInput, &in)
+	str := func(k string) string {
+		v, _ := in[k].(string)
+		return v
+	}
+	switch name {
+	case "get_file", "get_lines", "find_in_file":
+		if p := str("path"); p != "" {
+			return "The file " + p + " was read in an earlier turn and may have changed. Read it again if needed."
+		}
+		return "The file was read in an earlier turn and may have changed. Read it again if needed."
+	case "web_fetch":
+		if u := str("url"); u != "" {
+			return "The page " + u + " was read in an earlier turn. Open it again if needed."
+		}
+		return "The page was read in an earlier turn. Open it again if needed."
+	case "run_compile", "get_problems":
+		var out map[string]any
+		if json.Unmarshal(rawOutput, &out) == nil && out != nil {
+			for _, key := range []string{"errors", "warnings", "problems"} {
+				items, ok := out[key].([]any)
+				if !ok {
+					continue
+				}
+				for _, item := range items {
+					if m, ok := item.(map[string]any); ok {
+						delete(m, "raw")
+					}
+				}
+			}
+			if cleaned, err := json.Marshal(out); err == nil {
+				return clipRunes(string(cleaned), toolOutputLimit)
+			}
+		}
+	}
+	return clipRunes(string(rawOutput), toolOutputLimit)
 }
 
 func (s *Service) compactHistory(ctx context.Context, user string, messages []uiMessage, earlier string) *compaction {

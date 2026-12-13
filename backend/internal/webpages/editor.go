@@ -14,7 +14,8 @@ import (
 
 type editorPageData struct {
 	pageData
-	Project projects.ProjectView
+	Project    projects.ProjectView
+	DetachRole string
 }
 
 // RegisterEditor serves the original editor shell for an authorized project.
@@ -44,59 +45,73 @@ func (s *Service) RegisterEditor(
 		return errors.New("frontend socket client must be a file")
 	}
 	mux.Handle("GET /"+socketAsset, s.assetHandler())
-	mux.HandleFunc("GET /project/{projectID}", func(w http.ResponseWriter, r *http.Request) {
-		projectID := r.PathValue("projectID")
-		guest, anonymous := auth.ProjectGuestFor(r.Context(), projectID)
-		var page pageData
-		var principal string
-		templates := editor
-		if anonymous {
-			page = s.publicPage(r)
-			principal = guest.UserID
-			templates = guestEditor
-		} else {
-			var ok bool
-			page, ok = s.sessionPage(w, r)
-			if !ok {
+	serve := func(detachRole string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			projectID := r.PathValue("projectID")
+			guest, anonymous := auth.ProjectGuestFor(r.Context(), projectID)
+			var page pageData
+			var principal string
+			templates := editor
+			if anonymous {
+				page = s.publicPage(r)
+				principal = guest.UserID
+				templates = guestEditor
+			} else {
+				var ok bool
+				page, ok = s.sessionPage(w, r)
+				if !ok {
+					return
+				}
+				principal = page.User.ID
+			}
+			project, err := open(r.Context(), principal, projectID)
+			switch {
+			case errors.Is(err, projects.ErrNotFound), errors.Is(err, projects.ErrInvalid):
+				http.NotFound(w, r)
+				return
+			case errors.Is(err, projects.ErrForbidden):
+				http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+				return
+			case err != nil:
+				http.Error(w, "Project page is unavailable", http.StatusInternalServerError)
 				return
 			}
-			principal = page.User.ID
-		}
-		project, err := open(r.Context(), principal, projectID)
-		switch {
-		case errors.Is(err, projects.ErrNotFound), errors.Is(err, projects.ErrInvalid):
-			http.NotFound(w, r)
-			return
-		case errors.Is(err, projects.ErrForbidden):
-			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
-			return
-		case err != nil:
-			http.Error(w, "Project page is unavailable", http.StatusInternalServerError)
-			return
-		}
-		if !anonymous && s.projectTags != nil {
-			tags, err := s.projectTags(r.Context(), principal)
-			if err != nil {
-				http.Error(w, "Project tags are unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			for _, tag := range tags {
-				if slices.Contains(tag.ProjectIDs, projectID) {
-					page.ProjectTags = append(page.ProjectTags, tag)
+			if !anonymous && s.projectTags != nil {
+				tags, err := s.projectTags(r.Context(), principal)
+				if err != nil {
+					http.Error(w, "Project tags are unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				for _, tag := range tags {
+					if slices.Contains(tag.ProjectIDs, projectID) {
+						page.ProjectTags = append(page.ProjectTags, tag)
+					}
 				}
 			}
-		}
-		if !anonymous && s.workbenchAccess != nil {
-			page.AIAvailable, err = s.workbenchAccess(r.Context(), principal)
-			if err != nil {
-				http.Error(w, "AI settings are unavailable", http.StatusServiceUnavailable)
-				return
+			if !anonymous && s.workbenchAccess != nil {
+				page.AIAvailable, err = s.workbenchAccess(r.Context(), principal)
+				if err != nil {
+					http.Error(w, "AI settings are unavailable", http.StatusServiceUnavailable)
+					return
+				}
 			}
+			if !anonymous && s.symbolPalette != nil {
+				page.SymbolPaletteAvailable, err = s.symbolPalette(r.Context(), principal)
+				if err != nil {
+					http.Error(w, "Symbol palette settings are unavailable", http.StatusServiceUnavailable)
+					return
+				}
+			}
+			if !anonymous && recordActivity != nil {
+				_ = recordActivity(r.Context())
+			}
+			renderPage(w, templates, page, editorPageData{pageData: page, Project: project, DetachRole: detachRole}, true)
 		}
-		if !anonymous && recordActivity != nil {
-			_ = recordActivity(r.Context())
-		}
-		renderPage(w, templates, page, editorPageData{pageData: page, Project: project}, true)
-	})
+	}
+	for _, prefix := range []string{"/project", "/Project"} {
+		mux.HandleFunc("GET "+prefix+"/{projectID}", serve(""))
+		mux.HandleFunc("GET "+prefix+"/{projectID}/detacher", serve("detacher"))
+		mux.HandleFunc("GET "+prefix+"/{projectID}/detached", serve("detached"))
+	}
 	return nil
 }

@@ -8,11 +8,11 @@ import (
 	"regexp"
 )
 
-const maxImageBytes = 20_000_000
+const maxImageBytes = 50 << 20
 
 var (
 	ErrImageStoreUnavailable = errors.New("private image storage is unavailable")
-	errImageRejected         = errors.New("image service cannot accept this image format or size")
+	errImageRejected         = errors.New("private image store cannot accept this image format or size")
 	imageObjectID            = regexp.MustCompile(`^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 )
 

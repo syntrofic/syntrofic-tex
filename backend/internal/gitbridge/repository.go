@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -125,6 +126,50 @@ func (s *Service) mirror(ctx context.Context, objects *filesystem.Storage, diskP
 		}
 	}
 	durable := &durableObjects{EncodedObjectStorer: objects, root: diskPath, hashes: map[plumbing.Hash]bool{}}
+	if parent == nil && len(snapshot.History) > 0 {
+		history := slices.Clone(snapshot.History)
+		slices.SortFunc(history, func(a, b HistoryCommit) int {
+			if a.Revision < b.Revision {
+				return -1
+			}
+			if a.Revision > b.Revision {
+				return 1
+			}
+			return 0
+		})
+		for _, entry := range history {
+			if entry.Revision <= 0 || entry.Revision >= snapshot.Revision {
+				continue
+			}
+			entryTree, err := writeTree(durable, entry.Files, modes)
+			if err != nil {
+				return State{}, err
+			}
+			if parent != nil && parent.TreeHash == entryTree {
+				continue
+			}
+			author := commitSignature(entry.AuthorName, entry.AuthorEmail, entry.Updated)
+			commit := &object.Commit{
+				Author: author, Committer: author,
+				Message:  labelCommitMessage(entry.Label, parent == nil),
+				TreeHash: entryTree,
+			}
+			if parent != nil {
+				commit.ParentHashes = []plumbing.Hash{parent.Hash}
+			}
+			encoded := objects.NewEncodedObject()
+			if err := commit.Encode(encoded); err != nil {
+				return State{}, err
+			}
+			head, err := durable.SetEncodedObject(encoded)
+			if err != nil {
+				return State{}, err
+			}
+			commit.Hash = head
+			parent = commit
+			next.Head = head.String()
+		}
+	}
 	tree, err := writeTree(durable, snapshot.Files, modes)
 	if err != nil {
 		return State{}, err
@@ -158,6 +203,26 @@ func (s *Service) mirror(ctx context.Context, objects *filesystem.Storage, diskP
 }
 
 func snapshotSignature(snapshot Snapshot) object.Signature {
+	return commitSignature(snapshot.AuthorName, snapshot.AuthorEmail, snapshot.Updated)
+}
+
+func labelCommitMessage(label string, initial bool) string {
+	clean := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if strings.ContainsRune("\x00\r\n", r) {
+			return ' '
+		}
+		return r
+	}, label))
+	if clean != "" {
+		return "Label: " + clean + "\n"
+	}
+	if initial {
+		return "Initial commit\n"
+	}
+	return "Update from Syntrofic TeX\n"
+}
+
+func commitSignature(authorName, authorEmail string, updated time.Time) object.Signature {
 	clean := func(raw string) string {
 		return strings.TrimSpace(strings.Map(func(r rune) rune {
 			if strings.ContainsRune("\x00\r\n<>", r) {
@@ -166,7 +231,7 @@ func snapshotSignature(snapshot Snapshot) object.Signature {
 			return r
 		}, raw))
 	}
-	name, email, at := clean(snapshot.AuthorName), clean(snapshot.AuthorEmail), snapshot.Updated.UTC()
+	name, email, at := clean(authorName), clean(authorEmail), updated.UTC()
 	if name == "" {
 		name = "Syntrofic TeX"
 	}

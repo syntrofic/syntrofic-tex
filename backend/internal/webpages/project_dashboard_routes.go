@@ -6,6 +6,7 @@ import (
 )
 
 func (s *Service) registerProjectDashboards(mux *http.ServeMux) {
+	mux.HandleFunc("GET /{$}", s.showRoot)
 	for _, route := range []string{
 		"/project", "/project/owned", "/project/shared", "/project/archived",
 		"/project/trashed", "/project/untagged",

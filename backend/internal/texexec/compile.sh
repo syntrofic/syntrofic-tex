@@ -29,6 +29,8 @@ if [ "$draft" = true ]; then
   cat /work/draft-root > "./$root_file"
 fi
 
+# Untrusted project files must not execute arbitrary Perl via latexmkrc, so
+# -norc and -no-shell-escape remain strictly enforced inside the sandbox.
 status=success
 if latexmk -norc -no-shell-escape -interaction=nonstopmode -synctex=1 \
     -outdir=/work/result -jobname=output "$@" "./$root_file" > /work/console.log 2>&1; then
@@ -43,12 +45,14 @@ cd /work/result
 if [ ! -f output.log ]; then cp /work/console.log output.log; fi
 printf '%s\n' "$status" > status
 set -- status
-for output in output.pdf output.log output.synctex.gz output.blg output.bbl output.aux output.xdv output.fdb_latexmk; do
+for output in output.pdf output.log output.synctex.gz output.blg output.bbl output.aux output.xdv output.fdb_latexmk \
+    output.idx output.ind output.ilg output.gls output.glo output.glg output.bcf output.run.xml output.acn output.acr output.alg output.fls \
+    output.toc output.lof output.lot output.out; do
   if [ -f "$output" ] && [ ! -L "$output" ]; then set -- "$@" "$output"; fi
 done
 if [ "$status" = success ]; then
   remaining=4194304
-  for output in output.toc output.out output.lof output.lot output.nav output.snm; do
+  for output in output.nav output.snm; do
     if [ -f "$output" ] && [ ! -L "$output" ]; then
       size=$(wc -c < "$output")
       if [ "$size" -le "$remaining" ]; then

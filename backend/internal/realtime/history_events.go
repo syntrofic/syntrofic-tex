@@ -24,17 +24,12 @@ func (s *Service) PublishProjectEvent(ctx context.Context, project, event string
 }
 
 func (s *Service) publishProjectEvent(ctx context.Context, project, event string, allowRestricted bool, args ...any) {
-	s.mu.Lock()
-	room := s.rooms[project]
-	var peers []*peer
-	if room != nil {
-		peers = make([]*peer, 0, len(room.peers))
-		for _, client := range room.peers {
-			peers = append(peers, client)
-		}
-	}
-	s.mu.Unlock()
+	s.deliverProjectEvent(ctx, project, event, allowRestricted, args...)
+	s.publishCluster(ctx, "project_event", project, "", "", event, allowRestricted, args)
+}
 
+func (s *Service) deliverProjectEvent(ctx context.Context, project, event string, allowRestricted bool, args ...any) {
+	peers := s.roomPeers(project)
 	for _, client := range peers {
 		s.publishToPeer(ctx, client, event, allowRestricted, args...)
 	}

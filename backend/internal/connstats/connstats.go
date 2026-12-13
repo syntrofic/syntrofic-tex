@@ -23,6 +23,8 @@ const (
 	Casdoor ClientGroup = iota
 	References
 	Dropbox
+	AI
+	RemoteGit
 	clientGroupCount
 )
 
@@ -30,6 +32,8 @@ var clientLabels = [clientGroupCount]string{
 	Casdoor:    "Outbound Casdoor HTTP sockets",
 	References: "Outbound reference provider HTTP sockets",
 	Dropbox:    "Outbound Dropbox HTTP sockets",
+	AI:         "Outbound AI gateway HTTP sockets",
+	RemoteGit:  "Outbound remote Git HTTP sockets",
 }
 
 type Tracker struct {

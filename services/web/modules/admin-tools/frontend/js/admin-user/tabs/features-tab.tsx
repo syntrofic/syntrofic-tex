@@ -74,9 +74,7 @@ function FeaturesTab({
   const [aiUsage, setAiUsage] = useState<AiUsage | null>(null)
   const aiReset = useAsync<AiUsage>()
   const otherAccount = user.id !== sessionUserId
-  const canEditFeature = (key: string) =>
-    otherAccount && (!casdoorManaged || key === 'compileTimeout' ||
-      key === 'versioning' || key === 'trackChanges')
+  const canEditFeature = (_key: string) => otherAccount
 
   useEffect(() => {
     // the existing endpoint

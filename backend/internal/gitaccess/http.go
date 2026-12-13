@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 func (s *Service) Register(mux *http.ServeMux) {
@@ -44,14 +45,19 @@ func (s *Service) createHTTP(w http.ResponseWriter, r *http.Request, userID stri
 		respondError(w, err)
 		return
 	}
+	actor, _ := auth.CurrentUser(r.Context())
+	_ = postgres.RecordAudit(r.Context(), s.db, "user", userID, "create-git-token", userID, actor.Email, auth.ClientIP(r), nil)
 	respond(w, http.StatusOK, map[string]string{"accessToken": secret})
 }
 
 func (s *Service) revokeHTTP(w http.ResponseWriter, r *http.Request, userID string) {
-	if err := s.revoke(r.Context(), userID, r.PathValue("tokenID")); err != nil {
+	id := r.PathValue("tokenID")
+	if err := s.revoke(r.Context(), userID, id); err != nil {
 		respondError(w, err)
 		return
 	}
+	actor, _ := auth.CurrentUser(r.Context())
+	_ = postgres.RecordAudit(r.Context(), s.db, "user", userID, "delete-git-token", userID, actor.Email, auth.ClientIP(r), map[string]string{"tokenId": id})
 	respond(w, http.StatusOK, map[string]string{"message": "Token deleted"})
 }
 

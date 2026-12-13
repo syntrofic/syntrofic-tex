@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 type AuditQuery struct {
@@ -21,6 +22,7 @@ type AuditEntry struct {
 	Timestamp      time.Time       `json:"timestamp"`
 	InitiatorID    string          `json:"initiatorId"`
 	InitiatorEmail string          `json:"initiatorEmail"`
+	IPAddress      string          `json:"ipAddress,omitempty"`
 	Info           json.RawMessage `json:"info,omitempty"`
 }
 
@@ -43,18 +45,7 @@ type AuditResult struct {
 }
 
 func auditAction(ctx context.Context, tx *sql.Tx, actor auth.User, targetType, targetID, operation string, info any) error {
-	var details []byte
-	if info != nil {
-		value, err := json.Marshal(info)
-		if err != nil {
-			return err
-		}
-		details = value
-	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.admin_audit_entries
-		(target_type,target_id,operation,initiator_id,initiator_email,info) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`,
-		targetType, targetID, operation, actor.ID, actor.Email, details)
-	return err
+	return postgres.RecordAudit(ctx, tx, targetType, targetID, operation, actor.ID, actor.Email, auth.ClientIPFromContext(ctx), info)
 }
 
 func (s *Service) auditList(ctx context.Context, values url.Values, targetType, targetID string) (AuditResult, error) {
@@ -74,7 +65,7 @@ func (s *Service) auditList(ctx context.Context, values url.Values, targetType, 
 	defer tx.Rollback()
 
 	const matches = ` FROM syntrofic_tex.admin_audit_entries
-		WHERE target_type=$1 AND target_id=$2 AND ($3='' OR strpos(lower(operation),lower($3))>0)`
+		WHERE target_type=$1 AND target_id=$2 AND ($3='' OR strpos(lower(operation),lower($3))>0 OR strpos(lower(ip_address),lower($3))>0)`
 	args := []any{targetType, targetID, strings.Join(strings.Fields(query.Search), "-")}
 	rows, err := tx.QueryContext(ctx, `SELECT operation,count(*)`+matches+` GROUP BY operation ORDER BY operation`, args...)
 	if err != nil {
@@ -98,7 +89,7 @@ func (s *Service) auditList(ctx context.Context, values url.Values, targetType, 
 	var offset int
 	result.Page, offset = pageOffset(query.Paging, result.Total)
 	result.Query.Page = result.Page
-	rows, err = tx.QueryContext(ctx, `SELECT operation,timestamp,initiator_id,initiator_email,info`+matches+`
+	rows, err = tx.QueryContext(ctx, `SELECT operation,timestamp,initiator_id,initiator_email,ip_address,info`+matches+`
 		AND ($4='all' OR operation=$4) ORDER BY timestamp DESC,id DESC LIMIT $5 OFFSET $6`,
 		append(args, query.Operation, query.PageSize, offset)...)
 	if err != nil {
@@ -108,7 +99,7 @@ func (s *Service) auditList(ctx context.Context, values url.Values, targetType, 
 	for rows.Next() {
 		var entry AuditEntry
 		var info []byte
-		if err := rows.Scan(&entry.Operation, &entry.Timestamp, &entry.InitiatorID, &entry.InitiatorEmail, &info); err != nil {
+		if err := rows.Scan(&entry.Operation, &entry.Timestamp, &entry.InitiatorID, &entry.InitiatorEmail, &entry.IPAddress, &info); err != nil {
 			return result, err
 		}
 		entry.Info = info

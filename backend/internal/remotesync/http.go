@@ -2,6 +2,7 @@ package remotesync
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 type route func(http.ResponseWriter, *http.Request, string)
@@ -30,14 +32,33 @@ func authRoute(fn route) http.HandlerFunc {
 }
 
 func (s *Service) Register(mux *http.ServeMux) {
+	registerUnlinkRoutes(mux, s.db, s.projects)
 	for _, name := range []string{GitHub, GitLab, Gitea} {
 		account := "/user/" + name + "-sync/"
 		project := "/project/{projectID}/" + name + "-sync"
+		if p := s.providers[name]; p != nil {
+			s.registerActive(mux, p, account, project)
+		}
+	}
+}
+
+// RegisterUnlinkOnly mounts account and project unlink endpoints when all remote Git providers are disabled.
+func RegisterUnlinkOnly(mux *http.ServeMux, db *sql.DB, projects ProjectBackend) {
+	registerUnlinkRoutes(mux, db, projects)
+}
+
+func registerUnlinkRoutes(mux *http.ServeMux, db *sql.DB, projects ProjectBackend) {
+	for _, name := range []string{GitHub, GitLab, Gitea} {
+		providerName := name
+		account := "/user/" + providerName + "-sync/"
+		project := "/project/{projectID}/" + providerName + "-sync"
 		mux.HandleFunc("POST "+account+"unlink", authRoute(func(w http.ResponseWriter, r *http.Request, user string) {
-			if _, err := s.db.ExecContext(r.Context(), `DELETE FROM syntrofic_tex.remote_git_credentials WHERE provider=$1 AND user_id=$2`, name, user); err != nil {
+			if _, err := db.ExecContext(r.Context(), `DELETE FROM syntrofic_tex.remote_git_credentials WHERE provider=$1 AND user_id=$2`, providerName, user); err != nil {
 				respondError(w, err, "")
 				return
 			}
+			actor, _ := auth.CurrentUser(r.Context())
+			_ = postgres.RecordAudit(r.Context(), db, "user", user, "unlink-"+providerName, user, actor.Email, auth.ClientIP(r), nil)
 			w.WriteHeader(http.StatusOK)
 		}))
 		mux.HandleFunc("DELETE "+project, authRoute(func(w http.ResponseWriter, r *http.Request, user string) {
@@ -46,7 +67,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 				respondError(w, gitbridge.ErrNotFound, "")
 				return
 			}
-			owner, email, err := s.projects.RemoteSyncOwner(r.Context(), id, user)
+			owner, email, err := projects.RemoteSyncOwner(r.Context(), id, user)
 			if err != nil {
 				respondError(w, err, "")
 				return
@@ -55,23 +76,21 @@ func (s *Service) Register(mux *http.ServeMux) {
 				respond(w, http.StatusForbidden, map[string]string{"ownerEmail": email})
 				return
 			}
-			unlock, err := s.lock(r.Context(), name, id)
+			unlock, err := lockProject(r.Context(), db, providerName, id)
 			if err != nil {
 				respondError(w, err, "")
 				return
 			}
 			defer unlock()
-			_, err = s.db.ExecContext(r.Context(), `DELETE FROM syntrofic_tex.remote_git_projects WHERE provider=$1 AND project_id=$2`, name, id)
+			_, err = db.ExecContext(r.Context(), `DELETE FROM syntrofic_tex.remote_git_projects WHERE provider=$1 AND project_id=$2`, providerName, id)
 			if err != nil {
 				respondError(w, err, "")
 				return
 			}
+			actor, _ := auth.CurrentUser(r.Context())
+			_ = postgres.RecordAudit(r.Context(), db, "project", id, "integration-repo-unlinked", user, actor.Email, auth.ClientIP(r), map[string]string{"provider": providerName})
 			w.WriteHeader(http.StatusOK)
 		}))
-		p := s.providers[name]
-		if p != nil {
-			s.registerActive(mux, p, account, project)
-		}
 	}
 }
 
@@ -91,6 +110,8 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 			respondError(w, err, "")
 			return
 		}
+		actor, _ := auth.CurrentUser(r.Context())
+		_ = postgres.RecordAudit(r.Context(), s.db, "user", user, "link-"+p.name, user, actor.Email, auth.ClientIP(r), nil)
 		http.Redirect(w, r, "/user/settings?oauth-complete="+p.name+"#project-sync", http.StatusFound)
 	}))
 	mux.HandleFunc("GET "+account+"status", authRoute(func(w http.ResponseWriter, r *http.Request, user string) {
@@ -166,6 +187,8 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 			respondError(w, err, "github_validation_check")
 			return
 		}
+		actor, _ := auth.CurrentUser(r.Context())
+		_ = postgres.RecordAudit(r.Context(), s.db, "project", id, "integration-repo-linked", user, actor.Email, auth.ClientIP(r), map[string]string{"provider": p.name})
 		w.WriteHeader(http.StatusOK)
 	})))
 }

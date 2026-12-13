@@ -64,7 +64,7 @@ func (s *Service) completeOAuth(ctx context.Context, p *provider, user, session,
 	if err != nil {
 		return err
 	}
-	token, err := p.oauth.Exchange(context.WithValue(ctx, oauth2.HTTPClient, s.http), code, oauth2.VerifierOption(verifier))
+	token, err := p.oauth.Exchange(context.WithValue(ctx, oauth2.HTTPClient, s.client(p)), code, oauth2.VerifierOption(verifier))
 	if err != nil || !token.Valid() {
 		return errUnauthenticated
 	}
@@ -142,7 +142,7 @@ func (s *Service) credentials(ctx context.Context, p *provider, user string) (cr
 	if err != nil || current.Token.Valid() {
 		return current, err
 	}
-	token, err := p.oauth.TokenSource(context.WithValue(ctx, oauth2.HTTPClient, s.http), &current.Token).Token()
+	token, err := p.oauth.TokenSource(context.WithValue(ctx, oauth2.HTTPClient, s.client(p)), &current.Token).Token()
 	if err != nil || !token.Valid() {
 		return credential{}, errUnauthenticated
 	}
@@ -205,7 +205,11 @@ func saveLink(ctx context.Context, db execSQL, provider, project string, state l
 }
 
 func (s *Service) lock(ctx context.Context, provider, id string) (func(), error) {
-	lease, err := s.db.Conn(ctx)
+	return lockProject(ctx, s.db, provider, id)
+}
+
+func lockProject(ctx context.Context, db *sql.DB, provider, id string) (func(), error) {
+	lease, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}

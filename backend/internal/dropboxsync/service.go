@@ -25,6 +25,7 @@ const callbackPath = "/user/dropbox/oauth/callback"
 
 var (
 	errUnlinked      = errors.New("Dropbox account is not linked")
+	errAuthRevoked   = errors.New("Dropbox authorization was revoked")
 	errConflict      = errors.New("Dropbox account is already linked")
 	errFilesConflict = errors.New("Dropbox and project files changed independently")
 	errState         = errors.New("invalid Dropbox authorization state")
@@ -48,6 +49,11 @@ type Service struct {
 	cipher   cipher.AEAD
 	provider *provider
 	appName  string
+	notify   func(context.Context, string, string, string, map[string]any) error
+}
+
+func (s *Service) SetNotifier(fn func(context.Context, string, string, string, map[string]any) error) {
+	s.notify = fn
 }
 
 func New(db *sql.DB, projectService *projects.Service, backend *projects.GitProjectBackend, config Config) (*Service, error) {

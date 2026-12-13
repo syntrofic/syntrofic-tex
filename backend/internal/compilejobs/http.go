@@ -52,6 +52,7 @@ func (s *Service) register(mux *http.ServeMux, userID func(*http.Request) (strin
 	handle("POST /project/{projectID}/compile", s.compileHTTP)
 	handle("POST /project/{projectID}/compile/stop", s.cancelHTTP)
 	handle("GET /project/{projectID}/compile/{buildID}", s.statusHTTP)
+	handle("GET /project/{projectID}/output/cached/output.overleaf.json", s.cachedOutputHTTP)
 	handle("GET /project/{projectID}/sync/code", s.syncHTTP(true))
 	handle("GET /project/{projectID}/sync/pdf", s.syncHTTP(false))
 	handle("GET /project/{projectID}/wordcount", s.wordCountHTTP)
@@ -202,6 +203,16 @@ func (s *Service) clearPreviewHTTP(w http.ResponseWriter, r *http.Request, userI
 func (s *Service) statusHTTP(w http.ResponseWriter, r *http.Request, userID string) {
 	projectID := r.PathValue("projectID")
 	current, err := s.get(r.Context(), userID, projectID, r.PathValue("buildID"))
+	if err != nil {
+		writeHTTPError(w, err)
+		return
+	}
+	s.writeResult(w, r, userID, projectID, current)
+}
+
+func (s *Service) cachedOutputHTTP(w http.ResponseWriter, r *http.Request, userID string) {
+	projectID := r.PathValue("projectID")
+	current, err := s.latestSuccessful(r.Context(), userID, projectID)
 	if err != nil {
 		writeHTTPError(w, err)
 		return

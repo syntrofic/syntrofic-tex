@@ -268,7 +268,8 @@ func TestAdminUsesCasdoorSessionAndAuditsActions(t *testing.T) {
 	call(target, http.MethodPost, userPath+"/update", "valid", `{"features":{"versioning":false}}`, 403, nil)
 	call(actor, http.MethodPost, actorPath+"/update", "valid", `{"features":{"trackChanges":false}}`, 400, nil)
 	call(actor, http.MethodPost, userPath+"/update", "valid", `{"features":{"compileTimeout":601},"aiFeatures":{"enabled":false}}`, 400, nil)
-	call(actor, http.MethodPost, userPath+"/update", "valid", `{"features":{"gitBridge":false}}`, 400, nil)
+	call(actor, http.MethodPost, userPath+"/update", "valid", `{"features":{"unknownFeature":false}}`, 400, nil)
+	call(actor, http.MethodPost, userPath+"/update", "valid", `{"features":{"collaborators":0}}`, 400, nil)
 	unchanged, err := gateway.Access(ctx, targetID)
 	if err != nil || !unchanged.Allowed {
 		t.Fatal("invalid feature input also modified AI access")

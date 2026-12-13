@@ -34,14 +34,17 @@ var (
 )
 
 type Config struct {
-	PublicURL string
-	CacheDir  string
-	TokenKey  []byte
-	Providers []ProviderConfig
+	PublicURL  string
+	CacheDir   string
+	TokenKey   []byte
+	Providers  []ProviderConfig
+	HTTPClient *http.Client
 }
 
 type ProviderConfig struct {
 	Name, WebURL, APIURL, ClientID, ClientSecret string
+	AllowInsecureHTTP                            bool
+	ProxyURL                                     string
 }
 
 type ProjectBackend interface {
@@ -83,7 +86,16 @@ func New(db *sql.DB, projects ProjectBackend, cfg Config) (*Service, error) {
 	if err := os.MkdirAll(cache, 0700); err != nil {
 		return nil, err
 	}
-	s := &Service{db: db, cache: cache, projects: projects, cipher: seal, providers: map[string]*provider{}, http: &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	client := &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if cfg.HTTPClient != nil {
+		copied := *cfg.HTTPClient
+		if copied.Timeout == 0 {
+			copied.Timeout = 45 * time.Second
+		}
+		copied.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &copied
+	}
+	s := &Service{db: db, cache: cache, projects: projects, cipher: seal, providers: map[string]*provider{}, http: client}
 	for _, config := range cfg.Providers {
 		if s.providers[config.Name] != nil {
 			return nil, errors.New("duplicate remote Git provider")
@@ -105,12 +117,23 @@ func (s *Service) URL(name string) string {
 	return ""
 }
 
+func (s *Service) client(p *provider) *http.Client {
+	if p != nil && p.httpClient != nil {
+		return p.httpClient
+	}
+	return s.http
+}
+
 func configuredURL(raw string) (*url.URL, error) {
+	return configuredProviderURL(raw, false)
+}
+
+func configuredProviderURL(raw string, allowInsecureHTTP bool) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.User != nil || u.Host == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
 		return nil, errors.New("invalid Git service URL")
 	}
-	if u.Scheme != "https" && (u.Scheme != "http" || !loopbackHost(u.Hostname())) {
+	if u.Scheme != "https" && (u.Scheme != "http" || (!allowInsecureHTTP && !loopbackHost(u.Hostname()))) {
 		return nil, errors.New("Git service URLs require HTTPS or a local loopback URL")
 	}
 	return u, nil

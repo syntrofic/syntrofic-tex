@@ -186,6 +186,19 @@ func (s *Service) get(ctx context.Context, userID, projectID, buildID string) (b
 	return current, err
 }
 
+func (s *Service) latestSuccessful(ctx context.Context, userID, projectID string) (build, error) {
+	var current build
+	err := s.db.QueryRowContext(ctx, `
+		SELECT b.id, b.user_id, b.status, b.revision, b.started_at, b.finished_at
+		FROM syntrofic_tex.compile_builds b
+		JOIN syntrofic_tex.project_members m ON m.project_id = b.project_id AND m.user_id = $2
+		    AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
+		WHERE b.project_id = $1 AND b.status = 'success'
+		ORDER BY b.finished_at DESC NULLS LAST, b.id DESC LIMIT 1`, projectID, userID).Scan(
+		&current.ID, &current.UserID, &current.Status, &current.Revision, &current.StartedAt, &current.FinishedAt)
+	return current, err
+}
+
 func (s *Service) wait(ctx context.Context, userID, projectID, buildID string) (build, error) {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -26,6 +27,7 @@ type S3Config struct {
 
 type s3Backend struct {
 	endpoint  string
+	basePath  string
 	host      string
 	region    string
 	bucket    string
@@ -65,7 +67,8 @@ func newS3Backend(cfg S3Config) (*s3Backend, error) {
 		prefix += "/"
 	}
 	return &s3Backend{
-		endpoint:  strings.TrimRight(base.String(), "/"),
+		endpoint:  base.Scheme + "://" + base.Host,
+		basePath:  strings.TrimRight(base.EscapedPath(), "/"),
 		host:      base.Host,
 		region:    region,
 		bucket:    bucket,
@@ -81,16 +84,28 @@ func newS3Backend(cfg S3Config) (*s3Backend, error) {
 }
 
 func (s *s3Backend) objectPath(id string) string {
-	return "/" + s.bucket + "/" + s3PathEscape(s.prefix+id)
+	return s.basePath + "/" + s.bucket + "/" + s3PathEscape(s.prefix+id)
+}
+
+func (s *s3Backend) logFailure(ctx context.Context, method string, res *http.Response, err error) {
+	if err != nil {
+		slog.WarnContext(ctx, "s3 image store request failed", "method", method, "error", err)
+		return
+	}
+	snippet, _ := io.ReadAll(io.LimitReader(res.Body, 256))
+	slog.WarnContext(ctx, "s3 image store unexpected status",
+		"method", method, "status", res.StatusCode, "body", strings.TrimSpace(string(snippet)))
 }
 
 func (s *s3Backend) put(ctx context.Context, id string, data []byte) error {
 	res, err := s.do(ctx, http.MethodPut, s.objectPath(id), data)
 	if err != nil {
+		s.logFailure(ctx, http.MethodPut, nil, err)
 		return ErrImageStoreUnavailable
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusNoContent && res.StatusCode != http.StatusCreated {
+		s.logFailure(ctx, http.MethodPut, res, nil)
 		return ErrImageStoreUnavailable
 	}
 	return nil
@@ -99,14 +114,17 @@ func (s *s3Backend) put(ctx context.Context, id string, data []byte) error {
 func (s *s3Backend) get(ctx context.Context, id string) ([]byte, error) {
 	res, err := s.do(ctx, http.MethodGet, s.objectPath(id), nil)
 	if err != nil {
+		s.logFailure(ctx, http.MethodGet, nil, err)
 		return nil, ErrImageStoreUnavailable
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
+		s.logFailure(ctx, http.MethodGet, res, nil)
 		return nil, ErrImageStoreUnavailable
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxImageBytes+1))
 	if err != nil || len(data) > maxImageBytes {
+		slog.WarnContext(ctx, "s3 image store read failed", "error", err, "size_exceeded", len(data) > maxImageBytes)
 		return nil, ErrImageStoreUnavailable
 	}
 	return data, nil
@@ -115,10 +133,12 @@ func (s *s3Backend) get(ctx context.Context, id string) ([]byte, error) {
 func (s *s3Backend) delete(ctx context.Context, id string) error {
 	res, err := s.do(ctx, http.MethodDelete, s.objectPath(id), nil)
 	if err != nil {
+		s.logFailure(ctx, http.MethodDelete, nil, err)
 		return ErrImageStoreUnavailable
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusNoContent && res.StatusCode != http.StatusOK && res.StatusCode != http.StatusNotFound {
+		s.logFailure(ctx, http.MethodDelete, res, nil)
 		return ErrImageStoreUnavailable
 	}
 	return nil

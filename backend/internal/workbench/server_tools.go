@@ -186,17 +186,22 @@ func (s *Service) docsSearch(ctx context.Context, query string) toolOutput {
 }
 
 func mcpSearchResult(reader io.Reader, sse bool) json.RawMessage {
+	raw, err := io.ReadAll(io.LimitReader(reader, toolResponseLimit))
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
 	var packet struct {
 		ID     int             `json:"id"`
 		Result json.RawMessage `json:"result"`
 	}
-	if !sse {
-		if err := json.NewDecoder(reader).Decode(&packet); err == nil && packet.ID == 1 {
+	trimmed := bytes.TrimSpace(raw)
+	if !sse && bytes.HasPrefix(trimmed, []byte("{")) {
+		if err := json.Unmarshal(trimmed, &packet); err == nil && packet.ID == 1 {
 			return packet.Result
 		}
 		return nil
 	}
-	scanner := bufio.NewScanner(reader)
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
 	scanner.Buffer(make([]byte, 4096), toolResponseLimit)
 	for scanner.Scan() {
 		message, valid := strings.CutPrefix(scanner.Text(), "data:")
@@ -280,11 +285,27 @@ func plainHTML(page string) (string, string) {
 	tokenizer := html.NewTokenizer(strings.NewReader(page))
 	title, content := strings.Builder{}, strings.Builder{}
 	drop, inTitle := "", false
+	isBlock := func(tag string) bool {
+		switch tag {
+		case "p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote", "section", "article", "header", "footer":
+			return true
+		}
+		return false
+	}
+	normalizeLines := func(raw string) string {
+		var out []string
+		for line := range strings.SplitSeq(raw, "\n") {
+			if compact := strings.Join(strings.Fields(line), " "); compact != "" {
+				out = append(out, compact)
+			}
+		}
+		return strings.Join(out, "\n")
+	}
 	for {
 		switch next := tokenizer.Next(); next {
 		case html.ErrorToken:
-			return strings.Join(strings.Fields(title.String()), " "), strings.Join(strings.Fields(content.String()), " ")
-		case html.StartTagToken, html.EndTagToken:
+			return strings.Join(strings.Fields(title.String()), " "), normalizeLines(content.String())
+		case html.StartTagToken, html.EndTagToken, html.SelfClosingTagToken:
 			name, _ := tokenizer.TagName()
 			tag := string(name)
 			if drop != "" {
@@ -302,6 +323,9 @@ func plainHTML(page string) (string, string) {
 				}
 			} else if tag == "title" {
 				inTitle = false
+			}
+			if isBlock(tag) && !inTitle {
+				content.WriteByte('\n')
 			}
 		case html.TextToken:
 			if drop == "" {

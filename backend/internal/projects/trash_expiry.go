@@ -164,6 +164,8 @@ func (s *Service) retireProjectImage(ctx context.Context) (bool, error) {
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM syntrofic_tex.project_attachments WHERE image_object_id=$1
 		UNION ALL SELECT 1 FROM syntrofic_tex.history_entries WHERE image_object_id=$1
+		UNION ALL SELECT 1 FROM syntrofic_tex.template_image_refs WHERE image_object_id=$1
+		UNION ALL SELECT 1 FROM syntrofic_tex.templates WHERE preview_object_id=$1 OR thumbnail_object_id=$1
 	)`, id).Scan(&inUse)
 	if err != nil {
 		return false, err

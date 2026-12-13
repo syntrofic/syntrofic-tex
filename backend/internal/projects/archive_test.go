@@ -214,6 +214,7 @@ func TestProjectZIPArchiveImport(t *testing.T) {
 	// Verify compensation on upload rollback independently of the committed object.
 	mock.mu.Lock()
 	mock.FailRead = true
+	mock.SaveID = "12345678-1234-4abc-8abc-123456789abd"
 	mock.mu.Unlock()
 	failed := doUpload(archive)
 	if failed.Code != 503 {

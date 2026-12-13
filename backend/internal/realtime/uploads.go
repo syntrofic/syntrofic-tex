@@ -11,14 +11,15 @@ import (
 // The uploader holds the project event lock across this broadcast so replicas
 // see the external edit in the same order as ordinary socket edits.
 func (s *Service) publishUploadedDocument(ctx context.Context, projectID string, replacement projects.UploadedDocument) {
-	s.mu.Lock()
-	var clients []*peer
-	if room := s.rooms[projectID]; room != nil {
-		for _, client := range room.peers {
-			clients = append(clients, client)
-		}
+	s.deliverUploadedDocument(ctx, projectID, replacement)
+	s.publishCluster(ctx, "uploaded_doc", projectID, "", replacement.AuthorID, "", false, replacement)
+}
+
+func (s *Service) deliverUploadedDocument(ctx context.Context, projectID string, replacement projects.UploadedDocument) {
+	clients := s.roomPeers(projectID)
+	if len(clients) == 0 {
+		return
 	}
-	s.mu.Unlock()
 	refs, err := s.documents.TrackedChanges(ctx, collaboration.Name(projectID, replacement.ID))
 	tracked := collaboration.CommitResult{Version: replacement.Version, Tracked: refs, TrackedChanged: err == nil}
 	source := replacement.Source

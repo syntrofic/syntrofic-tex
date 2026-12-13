@@ -20,6 +20,7 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
 func TestPrepareInputUsesExactRequestedDocument(t *testing.T) {
@@ -41,6 +42,27 @@ func TestPrepareInputUsesExactRequestedDocument(t *testing.T) {
 	snapshot.Files = append(snapshot.Files, projects.SnapshotFile{ID: "duplicate", Kind: "doc", Path: "chapters"})
 	if _, err := prepareInput(snapshot, compileRequest{}); !errors.Is(err, errInvalidInput) {
 		t.Fatal("accepted both a file and directory of the same path")
+	}
+}
+
+func TestRescueStuckJobsAfterExceedsCompileTimeout(t *testing.T) {
+	base, err := texprofiles.Parse("", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rawSeconds := range []string{"", "30", "600"} {
+		catalog, err := base.WithCompileTimeout(rawSeconds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compileWorkerLimit := compileTimeout(catalog, 0) + time.Minute
+		rescue := rescueStuckJobsAfter(catalog)
+		if rescue <= compileWorkerLimit {
+			t.Fatalf("timeout=%q: rescue %v <= compile worker timeout %v", rawSeconds, rescue, compileWorkerLimit)
+		}
+		if rescue < 5*time.Minute {
+			t.Fatalf("timeout=%q: rescue %v < 5m", rawSeconds, rescue)
+		}
 	}
 }
 

@@ -32,12 +32,22 @@ type File struct {
 	Content []byte
 }
 
+// HistoryCommit captures a labeled historical snapshot replayed onto an initial clone.
+type HistoryCommit struct {
+	Revision                int64
+	Label                   string
+	Files                   []File
+	Updated                 time.Time
+	AuthorName, AuthorEmail string
+}
+
 // Snapshot returns project files, revision and Git state from one consistent
 // database view. Updated and author metadata describe the current project revision.
 type Snapshot struct {
 	State                   State
 	Revision                int64
 	Files                   []File
+	History                 []HistoryCommit
 	Updated                 time.Time
 	AuthorName, AuthorEmail string
 }

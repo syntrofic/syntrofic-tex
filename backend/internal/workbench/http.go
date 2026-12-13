@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 func (s *Service) Register(mux *http.ServeMux) {
@@ -83,6 +84,8 @@ func (s *Service) chatHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	remaining, reset, limited, err := s.Remaining(r.Context(), user)
 	if err == nil && limited && remaining == 0 {
+		actor, _ := auth.CurrentUser(r.Context())
+		_ = postgres.RecordAudit(r.Context(), s.db, "user", user, "ai-quota-breach", user, actor.Email, auth.ClientIP(r), map[string]string{"tool": "workbench"})
 		quotaHeaders(w, 0, reset)
 		w.Header().Set("RateLimit-Reset", strconv.Itoa(reset))
 		writeError(w, http.StatusTooManyRequests, "ai_token_quota_exceeded")

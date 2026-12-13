@@ -51,7 +51,7 @@ async function main() {
     const file = await viewer.page.request.get(baseURL + fixture.modernDoc)
     assert.equal(file.status(), 200)
     assert.equal((await viewer.page.request.get(baseURL + fixture.legacyDoc)).status(), 401)
-    assert.equal((await viewer.page.request.get(baseURL + fixture.modernProject + '/latest/history')).status(), 401)
+    assert.equal((await viewer.page.request.get(baseURL + fixture.modernProject + '/latest/history')).status(), 200)
     assert.equal((await viewer.page.request.post(baseURL + fixture.modernProject + '/doc', {
       headers: { 'X-CSRF-Token': csrf }, data: { name: 'write-denied.tex' },
     })).status(), 403)

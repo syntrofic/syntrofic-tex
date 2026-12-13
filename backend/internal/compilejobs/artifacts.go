@@ -118,7 +118,7 @@ func (s *Service) serveArtifact(w http.ResponseWriter, r *http.Request, userID, 
 		if bytes.HasPrefix(artifact, []byte("%PDF-")) {
 			contentType = "application/pdf"
 		}
-	case ".log", ".blg", ".bbl", ".aux", ".toc":
+	case ".log", ".blg", ".bbl", ".aux", ".toc", ".idx", ".ind", ".ilg", ".gls", ".glo", ".glg", ".bcf", ".xml", ".acn", ".acr", ".alg", ".fls", ".lof", ".lot", ".out":
 		contentType = "text/plain; charset=utf-8"
 	case ".gz":
 		contentType = "application/gzip"

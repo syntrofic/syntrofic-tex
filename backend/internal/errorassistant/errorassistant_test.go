@@ -3,6 +3,8 @@ package errorassistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -93,5 +95,47 @@ func TestFixErrorStopsBeforeGatewayForInvalidAccessAndQuota(t *testing.T) {
 		if response.Code != test.status {
 			t.Errorf("%s %s returned %d, want %d", test.user, test.filename, response.Code, test.status)
 		}
+	}
+}
+
+func TestDescribeLargeFileWithoutLineAndRelocateFix(t *testing.T) {
+	lines := make([]string, 600)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("line content %d", i+1)
+	}
+	prompt := describe(compileEntry{File: "main.tex", Level: "error", Raw: "Missing $"}, "main.tex", lines)
+	if strings.Contains(prompt, "Line: 0") || strings.Contains(prompt, "Column: 0") {
+		t.Fatalf("unexpected zero line/column in prompt:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "599: line content 599") {
+		t.Fatalf("expected full file beyond line 61 when entry.Line == 0")
+	}
+
+	relocated, ok := validateSuggestion(
+		json.RawMessage(`{"path":"main.tex","startLine":5,"oldText":"line content 3","newText":"fixed 3"}`),
+		"main.tex", lines,
+	)
+	if !ok || relocated.StartLine != 3 {
+		t.Fatalf("expected relocated startLine=3, got ok=%v fix=%+v", ok, relocated)
+	}
+}
+
+func TestFixErrorFailsOpenWhenQuotaCheckErrors(t *testing.T) {
+	service := New(func(context.Context, string, string) (projects.Snapshot, error) {
+		return projects.Snapshot{Files: []projects.SnapshotFile{{Path: "main.tex", Kind: "doc", Content: []byte("ok\n")}}}, nil
+	}, Gateway{
+		Configured: func() bool { return true },
+		CanUse:     func(context.Context, string) (bool, error) { return true, nil },
+		Remaining:  func(context.Context, string) (int64, int, bool, error) { return 0, 0, false, errors.New("db hiccup") },
+		Stream: func(_ context.Context, _, _, _ string, _ Tool, emit func(string, json.RawMessage) error) error {
+			return emit("Looks fine.", nil)
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/project/p1/ai/fix-error", strings.NewReader(`{"entry":{"file":"main.tex","raw":"warn"}}`))
+	req.SetPathValue("projectID", "p1")
+	res := httptest.NewRecorder()
+	service.fix(res, req, "owner")
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "Looks fine.") {
+		t.Fatalf("expected fail-open stream, got %d %s", res.Code, res.Body.String())
 	}
 }

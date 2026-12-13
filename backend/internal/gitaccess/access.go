@@ -11,6 +11,9 @@ import (
 	"math/big"
 	"regexp"
 	"time"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
 const (
@@ -92,12 +95,20 @@ func (s *Service) create(ctx context.Context, userID string) (string, error) {
 	// Serialize account token creation across servers so concurrent requests
 	// cannot exceed the same per-account limit.
 	var owner string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.users WHERE id=$1 FOR UPDATE`, userID).Scan(&owner)
-	if errors.Is(err, sql.ErrNoRows) {
+	var suspended bool
+	err = tx.QueryRowContext(ctx, `SELECT id, suspended FROM syntrofic_tex.users WHERE id=$1 FOR UPDATE`, userID).Scan(&owner, &suspended)
+	if errors.Is(err, sql.ErrNoRows) || suspended {
 		return "", ErrUnauthorized
 	}
 	if err != nil {
 		return "", err
+	}
+	features, err := accountfeatures.ForUser(ctx, tx, userID, texprofiles.DefaultTimeoutSeconds)
+	if err != nil {
+		return "", err
+	}
+	if !features.GitBridge {
+		return "", errDisabled
 	}
 	var count int
 	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM syntrofic_tex.git_access_tokens WHERE user_id=$1`, userID).Scan(&count)
@@ -157,12 +168,26 @@ func (s *Service) check(ctx context.Context, token string) (string, time.Time, e
 	var userID string
 	var expires time.Time
 	err := s.db.QueryRowContext(ctx, `
-		UPDATE syntrofic_tex.git_access_tokens
+		UPDATE syntrofic_tex.git_access_tokens t
 		   SET last_used_at=CURRENT_TIMESTAMP
-		 WHERE token_hash=$1 AND expires_at>CURRENT_TIMESTAMP
-		 RETURNING user_id,expires_at`, digest[:]).Scan(&userID, &expires)
+		  FROM syntrofic_tex.users u
+		 WHERE t.user_id=u.id
+		   AND NOT u.suspended
+		   AND t.token_hash=$1
+		   AND t.expires_at>CURRENT_TIMESTAMP
+		 RETURNING t.user_id,t.expires_at`, digest[:]).Scan(&userID, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", time.Time{}, ErrUnauthorized
 	}
-	return userID, expires, err
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	features, err := accountfeatures.ForUser(ctx, s.db, userID, texprofiles.DefaultTimeoutSeconds)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if !features.GitBridge {
+		return "", time.Time{}, ErrUnauthorized
+	}
+	return userID, expires, nil
 }

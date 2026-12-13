@@ -19,6 +19,11 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/project/{projectId}/undelete", s.api(true, s.restoreProjectHTTP))
 	if s.config.Projects != nil {
 		mux.HandleFunc("DELETE /admin/project/{projectId}/purge", s.api(true, s.purgeProjectHTTP))
+		mux.HandleFunc("POST /admin/user/{userId}/transfer-projects", s.api(true, s.transferProjectsHTTP))
+		if s.config.AllowOpenAnyProject {
+			mux.HandleFunc("GET /admin/project/{projectId}/download/zip", s.downloadProjectZIPHTTP)
+			mux.HandleFunc("POST /admin/project/{projectId}/transfer-ownership", s.api(true, s.transferProjectOwnershipHTTP))
+		}
 	}
 	if s.config.History != nil && s.config.Projects != nil {
 		mux.HandleFunc("POST /admin/project/{projectId}/doc/{docId}/restore", s.api(true, s.restoreDocumentHTTP))

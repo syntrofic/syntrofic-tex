@@ -27,7 +27,7 @@ async function main() {
     await timeout.fill('96')
     await account.locator('#admin-user-feature-trackChanges').uncheck()
     await account.locator('#admin-user-feature-versioning').uncheck()
-    assert.equal(await account.locator('#admin-user-feature-gitBridge').count(), 0)
+    assert.equal(await account.locator('#admin-user-feature-gitBridge').count(), 1)
     const update = page.waitForResponse(response =>
       response.request().method() === 'POST' && response.url().endsWith(`/admin/user/${userID}/update`)
     )
@@ -36,6 +36,7 @@ async function main() {
     assert.equal(saved.status(), 200)
     assert.deepEqual((await saved.json()).features, {
       compileTimeout: 96, versioning: false, trackChanges: false, collaborators: -1,
+      symbolPalette: true, gitBridge: true, dropbox: true, github: true, gitlab: true, gitea: true, zotero: true, mendeley: true,
     })
     await account.getByText('96s', { exact: true }).waitFor()
     const projectsLoaded = page.waitForResponse(response => response.url().includes('/admin/projects/list'))

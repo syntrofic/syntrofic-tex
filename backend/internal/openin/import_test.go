@@ -114,3 +114,22 @@ func archiveFiles(t *testing.T, data []byte) map[string]string {
 	}
 	return files
 }
+
+func TestClientAddressAndFormLimit(t *testing.T) {
+	if maxFormBytes != 50<<20 {
+		t.Fatalf("maxFormBytes = %d, want %d", maxFormBytes, 50<<20)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/docs", nil)
+	req.RemoteAddr = "10.0.0.2:12345"
+	req.Header.Set("X-Forwarded-For", "203.0.113.9, 10.0.0.1")
+
+	t.Setenv("SYNTROFIC_TEX_TRUST_PROXY", "")
+	if got := clientAddress(req); got != "10.0.0.2" {
+		t.Fatalf("untrusted proxy clientAddress = %q, want 10.0.0.2", got)
+	}
+
+	t.Setenv("SYNTROFIC_TEX_TRUST_PROXY", "true")
+	if got := clientAddress(req); got != "203.0.113.9" {
+		t.Fatalf("trusted proxy clientAddress = %q, want 203.0.113.9", got)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"path"
 	"strconv"
@@ -42,10 +43,11 @@ var fixTool = Tool{
 }
 
 type Gateway struct {
-	Configured func() bool
-	CanUse     func(context.Context, string) (bool, error)
-	Remaining  func(context.Context, string) (remaining int64, reset int, metered bool, err error)
-	Stream     func(context.Context, string, string, string, Tool, func(text string, proposal json.RawMessage) error) error
+	Configured       func() bool
+	CanUse           func(context.Context, string) (bool, error)
+	Remaining        func(context.Context, string) (remaining int64, reset int, metered bool, err error)
+	AuditQuotaBreach func(context.Context, string, string)
+	Stream           func(context.Context, string, string, string, Tool, func(text string, proposal json.RawMessage) error) error
 }
 
 type Service struct {
@@ -139,13 +141,17 @@ func (s *Service) fix(w http.ResponseWriter, r *http.Request, user string) {
 	}
 	remaining, reset, metered, err := s.gateway.Remaining(ctx, user)
 	if err != nil {
-		respondError(w, http.StatusServiceUnavailable, "internal")
-		return
+		slog.WarnContext(ctx, "error assistant token quota check unavailable", "error", err)
+		metered = false
 	}
 	if metered {
 		w.Header().Set("Token-RateLimit-Reset", strconv.Itoa(reset))
 		w.Header().Set("Token-RateLimit-Remaining", strconv.FormatInt(max(remaining, 0), 10))
 		if remaining <= 0 {
+			if s.gateway.AuditQuotaBreach != nil {
+				actor, _ := auth.CurrentUser(r.Context())
+				s.gateway.AuditQuotaBreach(r.Context(), user, actor.Email)
+			}
 			w.Header().Set("RateLimit-Reset", strconv.Itoa(reset))
 			respondError(w, http.StatusTooManyRequests, "ai_token_quota_exceeded")
 			return
@@ -222,17 +228,42 @@ func validateSuggestion(data json.RawMessage, filename string, lines []string) (
 	}
 	oldLines := strings.Split(fix.OldText, "\n")
 	start := fix.StartLine - 1
-	if len(oldLines) > len(lines)-start || strings.Join(lines[start:start+len(oldLines)], "\n") != fix.OldText {
+	if len(oldLines) <= len(lines)-start && strings.Join(lines[start:start+len(oldLines)], "\n") == fix.OldText {
+		fix.Path = filename
+		return fix, true
+	}
+	best, bestDist := -1, len(lines)+1
+	for i := 0; i <= len(lines)-len(oldLines); i++ {
+		if strings.Join(lines[i:i+len(oldLines)], "\n") != fix.OldText {
+			continue
+		}
+		dist := i - start
+		if dist < 0 {
+			dist = -dist
+		}
+		if dist < bestDist {
+			best, bestDist = i, dist
+		}
+	}
+	if best < 0 {
 		return suggestion{}, false
 	}
 	fix.Path = filename
+	fix.StartLine = best + 1
 	return fix, true
 }
 
 func describe(entry compileEntry, filename string, lines []string) string {
 	var prompt strings.Builder
-	fmt.Fprintf(&prompt, "Compiler error\nFile: %s\nLine: %d\nColumn: %d\nLevel: %s\nRule: %s\n\nLog:\n%s\n\nSource:\n",
-		filename, entry.Line, entry.Column, entry.Level, entry.Rule, strings.TrimSpace(entry.Raw))
+	fmt.Fprintf(&prompt, "Compiler error\nFile: %s\n", filename)
+	if entry.Line > 0 {
+		fmt.Fprintf(&prompt, "Line: %d\n", entry.Line)
+	}
+	if entry.Column > 0 {
+		fmt.Fprintf(&prompt, "Column: %d\n", entry.Column)
+	}
+	fmt.Fprintf(&prompt, "Level: %s\nRule: %s\n\nLog:\n%s\n\nSource:\n",
+		entry.Level, entry.Rule, strings.TrimSpace(entry.Raw))
 	row := min(max(entry.Line-1, 0), len(lines)-1)
 	appendRows := func(start, end int) {
 		for index := start; index < end; index++ {
@@ -244,7 +275,7 @@ func describe(entry compileEntry, filename string, lines []string) string {
 			fmt.Fprintf(&prompt, "%d: %s\n", index+1, line)
 		}
 	}
-	if len(lines) <= 500 {
+	if len(lines) <= 500 || entry.Line <= 0 {
 		appendRows(0, len(lines))
 		return prompt.String()
 	}

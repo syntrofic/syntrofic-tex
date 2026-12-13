@@ -80,6 +80,7 @@ type Email struct {
 type UserDetails struct {
 	UserRow
 	HasPassword bool            `json:"hasPassword"`
+	LastLoginIP string          `json:"lastLoginIp,omitempty"`
 	Emails      []Email         `json:"emails"`
 	Identifiers []AuthMethod    `json:"identifiers"`
 	Locked      map[string]bool `json:"locked"`
@@ -117,7 +118,7 @@ func (s *Service) usersOptions(actor string) UsersOptions {
 	return UsersOptions{
 		SessionUserID: actor, EnabledAuth: map[string]bool{"oidc": true, "ldap": false, "saml": false},
 		PageSizes: append([]int(nil), pageSizes...), TemplatesEnabled: s.config.Gallery != nil,
-		CasdoorManaged: true, ProjectAdminRestricted: true, CanPurgeProjects: s.config.Projects != nil,
+		CasdoorManaged: true, ProjectAdminRestricted: !s.config.AllowOpenAnyProject, CanPurgeProjects: s.config.Projects != nil,
 	}
 }
 
@@ -164,9 +165,10 @@ func usersOrder(query UsersQuery) string {
 const filteredUsers = `
 WITH inventory AS (
 	SELECT u.id, u.email, u.first_name, u.last_name, u.issuer, u.created_at,
-	       u.login_count, u.last_logged_in, u.last_active,
+	       u.login_count, u.last_logged_in, u.last_active, u.suspended,
 	       CASE WHEN u.id = ANY($1::text[]) THEN 'admin' ELSE 'user' END AS role,
 	       CASE
+	         WHEN u.suspended THEN 'suspended'
 	         WHEN u.login_count = 0 THEN 'never_logged_in'
 	         WHEN greatest(u.last_logged_in,u.last_active) >= CURRENT_TIMESTAMP - interval '1 year' THEN 'active'
 	         ELSE 'inactive'
@@ -221,7 +223,7 @@ func (s *Service) UsersPage(ctx context.Context, values url.Values) (UsersResult
 	result.Page, offset = pageOffset(query.Paging, result.Total)
 	result.Query.Page = result.Page
 	rows, err := tx.QueryContext(ctx, filteredUsers+`
-		SELECT id,email,first_name,last_name,issuer,login_count,created_at,last_logged_in,last_active,role='admin'
+		SELECT id,email,first_name,last_name,issuer,login_count,created_at,last_logged_in,last_active,suspended,role='admin'
 		  FROM filtered WHERE status_match AND role_match AND auth_match
 		 ORDER BY `+usersOrder(query)+` LIMIT $7 OFFSET $8`, append(args, query.PageSize, offset)...)
 	if err != nil {
@@ -231,7 +233,7 @@ func (s *Service) UsersPage(ctx context.Context, values url.Values) (UsersResult
 	for rows.Next() {
 		var row UserRow
 		var issuer string
-		if err := rows.Scan(&row.ID, &row.Email, &row.FirstName, &row.LastName, &issuer, &row.LoginCount, &row.SignUpDate, &row.LastLoggedIn, &row.LastActive, &row.IsAdmin); err != nil {
+		if err := rows.Scan(&row.ID, &row.Email, &row.FirstName, &row.LastName, &issuer, &row.LoginCount, &row.SignUpDate, &row.LastLoggedIn, &row.LastActive, &row.Suspended, &row.IsAdmin); err != nil {
 			return result, options, err
 		}
 		row.AuthMethods = []AuthMethod{{Type: "oidc", ProviderID: issuer, Name: "Casdoor"}}
@@ -305,11 +307,11 @@ func (s *Service) UserPage(ctx context.Context, id string) (UserDetailsPage, err
 	defer tx.Rollback()
 	err = tx.QueryRowContext(ctx, `
 		SELECT u.email,u.first_name,u.last_name,u.issuer,u.subject,u.email_verified,u.login_count,u.created_at,
-		       u.last_logged_in,u.last_active,coalesce(ai.enabled,true)
+		       u.last_logged_in,u.last_active,u.last_login_ip,u.suspended,coalesce(ai.enabled,true)
 		  FROM syntrofic_tex.users u LEFT JOIN syntrofic_tex.user_ai_access ai ON ai.user_id=u.id
 		 WHERE u.id=$1 AND u.issuer<>$2`, id, guestIssuer).
 		Scan(&target.Email, &target.FirstName, &target.LastName, &issuer, &subject, &verified, &target.LoginCount, &target.SignUpDate,
-			&target.LastLoggedIn, &target.LastActive, &target.AIEnabled)
+			&target.LastLoggedIn, &target.LastActive, &target.LastLoginIP, &target.Suspended, &target.AIEnabled)
 	if err != nil {
 		return result, missingRecord(err)
 	}
@@ -373,7 +375,7 @@ func userIntegrations(ctx context.Context, tx *sql.Tx, id string) (Integrations,
 
 func userSessions(ctx context.Context, tx *sql.Tx, id string) ([]BrowserSession, error) {
 	result := []BrowserSession{}
-	rows, err := tx.QueryContext(ctx, `SELECT created_at FROM syntrofic_tex.sessions
+	rows, err := tx.QueryContext(ctx, `SELECT ip_address,created_at FROM syntrofic_tex.sessions
 		WHERE user_id=$1 AND expires_at>CURRENT_TIMESTAMP ORDER BY created_at DESC`, id)
 	if err != nil {
 		return nil, err
@@ -381,8 +383,11 @@ func userSessions(ctx context.Context, tx *sql.Tx, id string) ([]BrowserSession,
 	defer rows.Close()
 	for rows.Next() {
 		var session BrowserSession
-		if err := rows.Scan(&session.CreatedAt); err != nil {
+		if err := rows.Scan(&session.IPAddress, &session.CreatedAt); err != nil {
 			return nil, err
+		}
+		if session.IPAddress == "" {
+			session.IPAddress = "—"
 		}
 		result = append(result, session)
 	}

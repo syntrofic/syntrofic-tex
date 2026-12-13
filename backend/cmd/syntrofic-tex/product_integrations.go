@@ -27,7 +27,7 @@ func newProductWithDropboxClient(ctx context.Context, db *sql.DB, client *http.C
 	return newProductWithClients(ctx, db, productIntegrationClients{dropbox: client})
 }
 
-func newRemoteGit(db *sql.DB, backend *projects.GitProjectBackend) (*remotesync.Service, error) {
+func newRemoteGit(db *sql.DB, backend *projects.GitProjectBackend, client *http.Client) (*remotesync.Service, error) {
 	providers := make([]remotesync.ProviderConfig, 0, 3)
 	for _, name := range []string{remotesync.GitHub, remotesync.GitLab, remotesync.Gitea} {
 		prefix := "SYNTROFIC_TEX_" + strings.ToUpper(name) + "_SYNC_"
@@ -37,7 +37,10 @@ func newRemoteGit(db *sql.DB, backend *projects.GitProjectBackend) (*remotesync.
 		}
 		providers = append(providers, remotesync.ProviderConfig{
 			Name: name, ClientID: clientID, ClientSecret: secret,
-			WebURL: os.Getenv(prefix + "WEB_URL"), APIURL: os.Getenv(prefix + "API_URL"),
+			WebURL:            os.Getenv(prefix + "WEB_URL"),
+			APIURL:            os.Getenv(prefix + "API_URL"),
+			AllowInsecureHTTP: os.Getenv(prefix+"ALLOW_INSECURE_HTTP") == "true",
+			ProxyURL:          os.Getenv(prefix + "PROXY_URL"),
 		})
 	}
 	if len(providers) == 0 {
@@ -52,7 +55,7 @@ func newRemoteGit(db *sql.DB, backend *projects.GitProjectBackend) (*remotesync.
 		return nil, fmt.Errorf("decode the remote Git token encryption key")
 	}
 	return remotesync.New(db, backend, remotesync.Config{
-		PublicURL: os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"), CacheDir: cache, TokenKey: key, Providers: providers,
+		PublicURL: os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"), CacheDir: cache, TokenKey: key, Providers: providers, HTTPClient: client,
 	})
 }
 

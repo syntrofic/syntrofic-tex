@@ -330,7 +330,9 @@ func readResult(archive []byte) (compilejobs.Result, error) {
 		}
 		public := true
 		switch header.Name {
-		case "status", "output.pdf", "output.log", "output.synctex.gz", "output.blg", "output.bbl", "output.aux", "output.xdv":
+		case "status", "output.pdf", "output.log", "output.synctex.gz", "output.blg", "output.bbl", "output.aux", "output.xdv",
+			"output.idx", "output.ind", "output.ilg", "output.gls", "output.glo", "output.glg", "output.bcf", "output.run.xml",
+			"output.acn", "output.acr", "output.alg", "output.fls", "output.toc", "output.lof", "output.lot", "output.out":
 		default:
 			public = false
 		}

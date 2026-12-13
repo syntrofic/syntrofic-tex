@@ -14,7 +14,6 @@ import (
 
 type userFeatures struct {
 	accountfeatures.Effective
-	Collaborators int `json:"collaborators"`
 }
 
 func (s *Service) userFeatures(ctx context.Context, q accountfeatures.Queryer, id string) (userFeatures, error) {
@@ -23,38 +22,62 @@ func (s *Service) userFeatures(ctx context.Context, q accountfeatures.Queryer, i
 		timeout = s.config.Projects.CompileProfiles().CompileTimeoutSeconds()
 	}
 	features, err := accountfeatures.ForUser(ctx, q, id, timeout)
-	return userFeatures{Effective: features, Collaborators: -1}, err
+	return userFeatures{Effective: features}, err
 }
 
-func (s *Service) updateUserHTTP(w http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
-	var body map[string]json.RawMessage
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	if err := decoder.Decode(&body); err != nil || decoder.Decode(new(any)) != io.EOF || len(body) == 0 {
-		return nil, errBadRequest
+type parsedUserUpdate struct {
+	features  accountfeatures.Overrides
+	ai        *bool
+	suspended *bool
+}
+
+func parseUserUpdate(body map[string]json.RawMessage) (parsedUserUpdate, error) {
+	var parsed parsedUserUpdate
+	if len(body) == 0 {
+		return parsed, errBadRequest
 	}
-	var features accountfeatures.Overrides
-	var ai *bool
 	for key, raw := range body {
+		if key == "suspended" {
+			var flag *bool
+			if err := json.Unmarshal(raw, &flag); err != nil || flag == nil {
+				return parsed, errBadRequest
+			}
+			parsed.suspended = flag
+			continue
+		}
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &fields); err != nil || len(fields) == 0 {
-			return nil, errBadRequest
+			return parsed, errBadRequest
 		}
 		switch key {
 		case "features":
 			patch, err := readFeatureUpdate(fields)
 			if err != nil {
-				return nil, err
+				return parsed, err
 			}
-			features = patch
+			parsed.features = patch
 		case "aiFeatures":
-			if len(fields) != 1 || json.Unmarshal(fields["enabled"], &ai) != nil || ai == nil {
-				return nil, errBadRequest
+			if len(fields) != 1 || json.Unmarshal(fields["enabled"], &parsed.ai) != nil || parsed.ai == nil {
+				return parsed, errBadRequest
 			}
 		default:
-			return nil, errBadRequest
+			return parsed, errBadRequest
 		}
 	}
-	return s.updateUserFeatures(r.Context(), actor, r.PathValue("userId"), features, ai)
+	return parsed, nil
+}
+
+func (s *Service) updateUserHTTP(w http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+	var body map[string]json.RawMessage
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	if err := decoder.Decode(&body); err != nil || decoder.Decode(new(any)) != io.EOF {
+		return nil, errBadRequest
+	}
+	parsed, err := parseUserUpdate(body)
+	if err != nil {
+		return nil, err
+	}
+	return s.updateUserFeatures(r.Context(), actor, r.PathValue("userId"), parsed.features, parsed.ai, parsed.suspended)
 }
 
 func readFeatureUpdate(fields map[string]json.RawMessage) (accountfeatures.Overrides, error) {
@@ -64,10 +87,28 @@ func readFeatureUpdate(fields map[string]json.RawMessage) (accountfeatures.Overr
 		switch name {
 		case "compileTimeout":
 			target = &features.CompileTimeout
+		case "collaborators":
+			target = &features.Collaborators
 		case "versioning":
 			target = &features.Versioning
 		case "trackChanges":
 			target = &features.TrackChanges
+		case "symbolPalette":
+			target = &features.SymbolPalette
+		case "gitBridge":
+			target = &features.GitBridge
+		case "dropbox":
+			target = &features.Dropbox
+		case "github":
+			target = &features.GitHub
+		case "gitlab":
+			target = &features.GitLab
+		case "gitea":
+			target = &features.Gitea
+		case "zotero":
+			target = &features.Zotero
+		case "mendeley":
+			target = &features.Mendeley
 		default:
 			return features, errBadRequest
 		}
@@ -75,16 +116,20 @@ func readFeatureUpdate(fields map[string]json.RawMessage) (accountfeatures.Overr
 			return features, errBadRequest
 		}
 	}
-	if features.Count() != len(fields) || features.CompileTimeout != nil &&
-		(*features.CompileTimeout < 1 || *features.CompileTimeout > accountfeatures.MaxCompileTimeout) {
+	if features.Count() != len(fields) ||
+		(features.CompileTimeout != nil && (*features.CompileTimeout < 1 || *features.CompileTimeout > accountfeatures.MaxCompileTimeout)) ||
+		(features.Collaborators != nil && *features.Collaborators != -1 && *features.Collaborators < 1) {
 		return features, errBadRequest
 	}
 	return features, nil
 }
 
-func (s *Service) updateUserFeatures(ctx context.Context, actor auth.User, id string, patch accountfeatures.Overrides, ai *bool) (any, error) {
+func (s *Service) updateUserFeatures(ctx context.Context, actor auth.User, id string, patch accountfeatures.Overrides, ai, suspended *bool) (any, error) {
 	changeFeatures := patch.Count() > 0
 	if actor.ID == id {
+		if suspended != nil {
+			return nil, errBadRequest
+		}
 		if changeFeatures {
 			return nil, errOwnFeatures
 		}
@@ -95,6 +140,11 @@ func (s *Service) updateUserFeatures(ctx context.Context, actor auth.User, id st
 		if changeFeatures {
 			if err := accountfeatures.Update(ctx, tx, id, patch); err != nil {
 				return err
+			}
+			if patch.Dropbox != nil && !*patch.Dropbox {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.dropbox_accounts WHERE user_id=$1`, id); err != nil {
+					return err
+				}
 			}
 			features, err := s.userFeatures(ctx, tx, id)
 			if err != nil {
@@ -111,7 +161,37 @@ func (s *Service) updateUserFeatures(ctx context.Context, actor auth.User, id st
 			}
 			result["aiFeatures"] = aiSetting{Enabled: *ai}
 		}
+		if suspended != nil {
+			if err := updateSuspended(ctx, tx, actor, id, *suspended); err != nil {
+				return err
+			}
+			result["suspended"] = *suspended
+		}
 		return nil
 	})
 	return result, err
+}
+
+func updateSuspended(ctx context.Context, tx *sql.Tx, actor auth.User, id string, suspended bool) error {
+	var previous bool
+	if err := tx.QueryRowContext(ctx, `SELECT suspended FROM syntrofic_tex.users WHERE id=$1`, id).Scan(&previous); err != nil {
+		return err
+	}
+	if previous == suspended {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE syntrofic_tex.users SET suspended=$2, updated_at=CURRENT_TIMESTAMP WHERE id=$1`, id, suspended); err != nil {
+		return err
+	}
+	operation := "unsuspend-user"
+	if suspended {
+		operation = "suspend-user"
+		if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.sessions WHERE user_id=$1`, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.dropbox_accounts WHERE user_id=$1`, id); err != nil {
+			return err
+		}
+	}
+	return auditAction(ctx, tx, actor, "user", id, operation, nil)
 }

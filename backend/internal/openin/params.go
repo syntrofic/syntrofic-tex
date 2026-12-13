@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	maxFormBytes = 2 << 20
-	maxJSONBytes = 12 << 20
+	maxFormBytes = 50 << 20
+	maxJSONBytes = 50 << 20
 	maxSnipURIs  = 50
 )
 

@@ -214,9 +214,9 @@ func (s *Service) projectList(ctx context.Context, values url.Values, owner, act
 	result.Query.Page = result.Page
 	rows, err = tx.QueryContext(ctx, projectInventory+`
 		SELECT id,name,last_updated,deleted_at,status,owner_id,email,owner_name,
-		       syntrofic_tex.project_membership_active(id,$7) FROM inventory
+		       ($8 AND deleted_at IS NULL) OR syntrofic_tex.project_membership_active(id,$7) FROM inventory
 		 WHERE ($4='all' AND status<>'deleted') OR status=$4
-		 ORDER BY `+projectListOrder(query)+` LIMIT $5 OFFSET $6`, append(args, query.Status, query.PageSize, offset, actorID)...)
+		 ORDER BY `+projectListOrder(query)+` LIMIT $5 OFFSET $6`, append(args, query.Status, query.PageSize, offset, actorID, s.config.AllowOpenAnyProject)...)
 	if err != nil {
 		return result, err
 	}
@@ -248,7 +248,7 @@ func (s *Service) ProjectPage(ctx context.Context, id string) (ProjectDetailsPag
 	}
 	result := ProjectDetailsPage{
 		SessionUserID: actor.ID, LinkSharingEnabled: s.config.Projects != nil && s.config.Projects.SharesEnabled(),
-		ProjectAdminRestricted: true,
+		ProjectAdminRestricted: !s.config.AllowOpenAnyProject,
 		CanRestoreDocuments:    s.config.History != nil && s.config.Projects != nil,
 		CanPurgeProjects:       s.config.Projects != nil,
 		ImageNames:             append([]ImageName{}, s.config.ImageNames...), Members: []ProjectMember{}, Invites: []ProjectInvite{}, DeletedDocs: []DeletedDoc{},
@@ -265,7 +265,8 @@ func (s *Service) ProjectPage(ctx context.Context, id string) (ProjectDetailsPag
 		SELECT p.name,p.last_updated,p.deleted_at,`+projectStatusSQL+`,
 		       coalesce((SELECT changed_at FROM syntrofic_tex.history_revisions WHERE project_id=p.id ORDER BY version LIMIT 1),p.last_updated),
 		       p.compiler,p.image_name,coalesce(p.root_doc_id,''),u.id,u.email,u.first_name,u.last_name,
-		       coalesce(l.enabled,false) OR sl.role IS NOT NULL, syntrofic_tex.project_membership_active(p.id,$2),
+		       coalesce(l.enabled,false) OR sl.role IS NOT NULL,
+		       ($3 AND p.deleted_at IS NULL) OR syntrofic_tex.project_membership_active(p.id,$2),
 		       coalesce(d.id,''),coalesce(d.email,''),coalesce(d.first_name,''),coalesce(d.last_name,'')
 		  FROM syntrofic_tex.projects p
 		  JOIN syntrofic_tex.users u ON u.id=p.owner_id
@@ -273,7 +274,7 @@ func (s *Service) ProjectPage(ctx context.Context, id string) (ProjectDetailsPag
 		  LEFT JOIN syntrofic_tex.project_legacy_links l ON l.project_id=p.id
 		  LEFT JOIN syntrofic_tex.project_sharing_links sl ON sl.project_id=p.id
 		  LEFT JOIN syntrofic_tex.users d ON d.id=p.deleted_by
-		 WHERE p.id=$1`, id, actor.ID).
+		 WHERE p.id=$1`, id, actor.ID, s.config.AllowOpenAnyProject).
 		Scan(&project.Name, &project.LastUpdated, &project.DeletedAt, &project.Status, &project.CreatedAt, &project.Compiler,
 			&project.ImageName, &project.RootDocID, &result.Owner.ID, &result.Owner.Email, &result.Owner.FirstName, &result.Owner.LastName,
 			&project.LinkSharing, &project.CanOpen, &deleter.ID, &deleter.Email, &deleter.FirstName, &deleter.LastName)

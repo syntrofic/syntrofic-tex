@@ -3,10 +3,14 @@ package admin
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"io"
+	"mime"
 	"net/http"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -64,8 +68,73 @@ func (s *Service) setProjectDeleted(ctx context.Context, actor auth.User, projec
 	name, err := s.config.Projects.AdminSetProjectDeleted(ctx, actor.ID, projectID, deleted, func(tx *sql.Tx) error {
 		return auditAction(ctx, tx, actor, "project", projectID, operation, nil)
 	})
-	if errors.Is(err, projects.ErrNotFound) {
-		err = ErrNotFound
+	return name, mapProjectError(err)
+}
+
+func (s *Service) transferProjectOwnershipHTTP(w http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+	if !s.config.AllowOpenAnyProject || s.config.Projects == nil {
+		return nil, ErrNotFound
 	}
-	return name, err
+	var body struct {
+		UserID   string `json:"user_id"`
+		ToUserID string `json:"toUserId"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	if err := decoder.Decode(&body); err != nil || decoder.Decode(new(any)) != io.EOF {
+		return nil, errBadRequest
+	}
+	toUserID := body.ToUserID
+	if toUserID == "" {
+		toUserID = body.UserID
+	}
+	if !localID.MatchString(toUserID) {
+		return nil, errBadRequest
+	}
+	projectID := r.PathValue("projectId")
+	ctx := r.Context()
+	err := s.config.Projects.AdminTransferProject(ctx, projectID, toUserID, func(tx *sql.Tx, previousOwner string) error {
+		return auditAction(ctx, tx, actor, "project", projectID, "transfer-project", map[string]string{
+			"fromUserId": previousOwner, "toUserId": toUserID,
+		})
+	})
+	return nil, mapProjectError(err)
+}
+
+func (s *Service) downloadProjectZIPHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	actor, err := s.requireAdmin(r.Context())
+	if err != nil {
+		writeAdminError(w, err)
+		return
+	}
+	if !s.config.AllowOpenAnyProject || s.config.Projects == nil {
+		writeAdminError(w, ErrNotFound)
+		return
+	}
+	projectID := r.PathValue("projectId")
+	filename, data, err := s.config.Projects.AdminDownloadZip(r.Context(), projectID)
+	if err != nil {
+		writeAdminError(w, mapProjectError(err))
+		return
+	}
+	_ = postgres.RecordAudit(r.Context(), s.db, "project", projectID, "admin-download-project-zip", actor.ID, actor.Email, auth.ClientIP(r), nil)
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	_, _ = w.Write(data)
+}
+
+func mapProjectError(err error) error {
+	switch {
+	case errors.Is(err, projects.ErrNotFound):
+		return ErrNotFound
+	case errors.Is(err, projects.ErrInvalid):
+		return errBadRequest
+	case errors.Is(err, projects.ErrForbidden):
+		return ErrForbidden
+	default:
+		return err
+	}
 }

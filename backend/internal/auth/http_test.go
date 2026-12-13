@@ -1,10 +1,14 @@
 package auth
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+
+	"golang.org/x/oauth2"
 )
 
 func TestSafeRedirect(t *testing.T) {
@@ -36,4 +40,97 @@ func TestSecureSessionCookie(t *testing.T) {
 		!cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
 		t.Fatalf("wrong cookie attributes")
 	}
+}
+
+func TestLogoutRedirectsAndConfirmationPage(t *testing.T) {
+	t.Run("without end_session_endpoint falls back to /logout", func(t *testing.T) {
+		s := &Service{callbackPath: DefaultCallbackPath}
+		mux := http.NewServeMux()
+		s.Register(mux)
+
+		req := httptest.NewRequest(http.MethodPost, "/logout", nil)
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		if res.Code != http.StatusSeeOther || res.Header().Get("Location") != "/logout" {
+			t.Fatalf("got code=%d loc=%q", res.Code, res.Header().Get("Location"))
+		}
+	})
+
+	t.Run("with end_session_endpoint redirects to OIDC logout", func(t *testing.T) {
+		s := &Service{
+			callbackPath:  DefaultCallbackPath,
+			endSessionURL: "https://sso.example/logout",
+			oauth: oauth2.Config{
+				ClientID:    "tex-client",
+				RedirectURL: "https://tex.example/auth/callback",
+			},
+		}
+		mux := http.NewServeMux()
+		s.Register(mux)
+
+		req := httptest.NewRequest(http.MethodPost, "/logout", nil)
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		if res.Code != http.StatusSeeOther {
+			t.Fatalf("got code=%d", res.Code)
+		}
+		loc, err := url.Parse(res.Header().Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loc.Scheme != "https" || loc.Host != "sso.example" || loc.Path != "/logout" ||
+			loc.Query().Get("client_id") != "tex-client" ||
+			loc.Query().Get("post_logout_redirect_uri") != "https://tex.example/logout" {
+			t.Fatalf("unexpected OIDC logout redirect %q", res.Header().Get("Location"))
+		}
+	})
+
+	t.Run("explicit redirect validation", func(t *testing.T) {
+		s := &Service{endSessionURL: "https://sso.example/logout"}
+		if got := s.logoutRedirectURL("/templates"); got != "/templates" {
+			t.Fatalf("safe explicit redirect = %q", got)
+		}
+		if got := s.logoutRedirectURL("https://evil.example"); got != "/logout" {
+			t.Fatalf("unsafe explicit redirect = %q", got)
+		}
+	})
+
+	t.Run("GET /logout signed-out and signed-in", func(t *testing.T) {
+		s := &Service{callbackPath: DefaultCallbackPath}
+		mux := http.NewServeMux()
+		s.Register(mux)
+
+		resOut := httptest.NewRecorder()
+		mux.ServeHTTP(resOut, httptest.NewRequest(http.MethodGet, "/logout", nil))
+		if resOut.Code != http.StatusOK || !strings.Contains(resOut.Body.String(), `href="/login"`) {
+			t.Fatalf("signed-out GET /logout: code=%d body=%s", resOut.Code, resOut.Body.String())
+		}
+
+		reqIn := httptest.NewRequest(http.MethodGet, "/logout", nil)
+		ctx := context.WithValue(reqIn.Context(), sessionContextKey{}, sessionData{
+			user: User{ID: "u1"},
+			csrf: "csrf-val",
+		})
+		resIn := httptest.NewRecorder()
+		mux.ServeHTTP(resIn, reqIn.WithContext(ctx))
+		if resIn.Code != http.StatusOK ||
+			!strings.Contains(resIn.Body.String(), `<form method="post" action="/logout">`) ||
+			!strings.Contains(resIn.Body.String(), `value="csrf-val"`) {
+			t.Fatalf("signed-in GET /logout: code=%d body=%s", resIn.Code, resIn.Body.String())
+		}
+	})
+
+	t.Run("ClientIP respects SYNTROFIC_TEX_TRUST_PROXY", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/login", nil)
+		req.RemoteAddr = "10.1.0.5:4444"
+		req.Header.Set("X-Forwarded-For", "198.51.100.42, 10.1.0.5")
+		t.Setenv("SYNTROFIC_TEX_TRUST_PROXY", "")
+		if got := ClientIP(req); got != "10.1.0.5" {
+			t.Fatalf("untrusted ClientIP = %q", got)
+		}
+		t.Setenv("SYNTROFIC_TEX_TRUST_PROXY", "true")
+		if got := ClientIP(req); got != "198.51.100.42" {
+			t.Fatalf("trusted ClientIP = %q", got)
+		}
+	})
 }

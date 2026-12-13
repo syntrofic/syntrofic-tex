@@ -16,7 +16,8 @@ const MaxAuxiliaryBytes = 4 << 20
 
 func IsAuxiliaryFile(name string) bool {
 	switch name {
-	case "output.aux", "output.bbl", "output.toc", "output.out", "output.lof", "output.lot", "output.nav", "output.snm", "output.fdb_latexmk":
+	case "output.aux", "output.bbl", "output.toc", "output.out", "output.lof", "output.lot", "output.nav", "output.snm", "output.fdb_latexmk",
+		"output.idx", "output.ind", "output.gls", "output.glo", "output.bcf", "output.acn", "output.acr":
 		return true
 	default:
 		return false

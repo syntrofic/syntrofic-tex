@@ -3,6 +3,8 @@ package realtime
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -43,6 +45,10 @@ type Service struct {
 	lifetime        context.Context
 	maintenance     *siteops.Service
 	maintenanceWake chan struct{}
+	db              *sql.DB
+	databaseURL     string
+	instanceID      string
+	notifyFn        func(context.Context, string) error
 
 	mu      sync.Mutex
 	tickets map[string]handshake
@@ -83,7 +89,7 @@ type peer struct {
 func New(ctx context.Context, projects projectReader, documents *collaboration.Store, identity *auth.Service) *Service {
 	return &Service{
 		projects: projects, documents: documents, identity: identity, lifetime: ctx,
-		tickets: make(map[string]handshake), rooms: make(map[string]*room),
+		instanceID: rand.Text(), tickets: make(map[string]handshake), rooms: make(map[string]*room),
 	}
 }
 
@@ -109,40 +115,22 @@ func (s *Service) handshake(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	session := rand.Text()
-	s.mu.Lock()
-	for id, item := range s.tickets {
-		if item.expires.Before(now) {
-			delete(s.tickets, id)
-		}
-	}
-	if len(s.tickets) >= maxHandshakes {
-		s.mu.Unlock()
+	if !s.storeTicket(r.Context(), session, projectID, user.ID, now.Add(handshakeLifetime)) {
 		http.Error(w, "editor connection busy", http.StatusServiceUnavailable)
 		return
 	}
-	s.tickets[session] = handshake{projectID, user.ID, now.Add(handshakeLifetime)}
-	s.mu.Unlock()
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write([]byte(session + ":60:60:websocket"))
 }
 
-func (s *Service) takeTicket(id, user string) (handshake, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	item, ok := s.tickets[id]
-	if !ok || item.user != user || time.Now().After(item.expires) {
-		return handshake{}, false
-	}
-	delete(s.tickets, id)
-	return item, true
+func (s *Service) takeTicket(ctx context.Context, id, user string) (handshake, bool) {
+	return s.takeTicketDB(ctx, id, user)
 }
 
-func (s *Service) ticketProject(id string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.tickets[id].project
+func (s *Service) ticketProject(ctx context.Context, id string) string {
+	return s.ticketProjectDB(ctx, id)
 }
 
 func (s *Service) socketUser(r *http.Request, projectID string) (auth.User, bool, bool) {
@@ -174,12 +162,12 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := r.PathValue("session")
-	user, guest, ok := s.socketUser(r, s.ticketProject(session))
+	user, guest, ok := s.socketUser(r, s.ticketProject(r.Context(), session))
 	if !ok {
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	ticket, ok := s.takeTicket(session, user.ID)
+	ticket, ok := s.takeTicket(r.Context(), session, user.ID)
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -305,8 +293,10 @@ func (s *Service) handle(ctx context.Context, client *peer, event wireEvent) []a
 		if len(event.Args) != 1 || json.Unmarshal(event.Args[0], &position) != nil || position.Row < 0 || position.Column < 0 {
 			return editorError("invalid position")
 		}
-		if _, err := s.projects.ReadDocument(ctx, client.user.ID, client.project, position.DocumentID); err != nil {
-			return editorError("document is unavailable")
+		if position.DocumentID != "" {
+			if _, err := s.projects.ReadDocument(ctx, client.user.ID, client.project, position.DocumentID); err != nil {
+				return editorError("document is unavailable")
+			}
 		}
 		s.setPosition(ctx, client, position)
 		return nil
@@ -357,27 +347,21 @@ func (s *Service) applyText(ctx context.Context, client *peer, args []json.RawMe
 	_ = sendEvent(ctx, client.socket, "otUpdateApplied",
 		map[string]any{"v": *update.Version, "doc": document})
 	s.sendTrackedChanges(ctx, client, document, result)
-	s.mu.Lock()
-	others := s.audience(client)
-	s.mu.Unlock()
-	for _, other := range others {
-		if !s.activeSession(ctx, other) {
-			continue
-		}
-		if _, err := s.projects.ReadDocument(ctx, other.user.ID, other.project, document); err != nil {
-			continue
-		}
-		author := other.visibleAuthor(client.authorID())
-		if s.isWasmPeer(other, document) {
-			s.sendWasmUpdate(ctx, other, document, result.Version, result.Update, author)
-		} else {
-			_ = sendEvent(ctx, other.socket, "otUpdateApplied", map[string]any{
-				"v": *update.Version, "doc": document, "op": update.Operations,
-				"meta": map[string]string{"source": client.id, "user_id": author},
-			})
-		}
-		s.sendTrackedChanges(ctx, other, document, result)
+	rawAuthor := client.authorID()
+	s.deliverOT(ctx, client.project, client.id, rawAuthor, document, *update.Version, update.Operations, result, false)
+	var updateB64 string
+	if len(result.Update) > 0 {
+		updateB64 = base64.StdEncoding.EncodeToString(result.Update)
 	}
+	s.publishCluster(ctx, "ot", client.project, client.id, rawAuthor, "", false, clusterOTPayload{
+		Document:       document,
+		Version:        *update.Version,
+		Operations:     update.Operations,
+		ResultVersion:  result.Version,
+		UpdateB64:      updateB64,
+		Tracked:        result.Tracked,
+		TrackedChanged: result.TrackedChanged,
+	})
 	return nil
 }
 
@@ -397,13 +381,11 @@ func (s *Service) leave(client *peer) {
 	if len(client.room.peers) == 0 {
 		delete(s.rooms, client.project)
 	}
-	others := s.audience(client)
 	s.mu.Unlock()
-	for _, other := range others {
-		if !client.restricted && !other.restricted {
-			_ = sendEvent(context.Background(), other.socket, "clientTracking.clientDisconnected", client.id)
-		}
-	}
+	s.deliverClientDisconnected(client.project, client.id, client.restricted, false)
+	s.publishCluster(context.Background(), "disconnect", client.project, client.id, "", "", false, clusterDisconnectPayload{
+		Restricted: client.restricted,
+	})
 }
 
 func (s *Service) audience(client *peer) []*peer {
@@ -439,18 +421,14 @@ func (s *Service) users(project string) []map[string]any {
 func (s *Service) setPosition(ctx context.Context, client *peer, position cursor) {
 	s.mu.Lock()
 	client.position = &position
-	others := s.audience(client)
 	s.mu.Unlock()
-	entry := map[string]any{
-		"id": client.id, "user_id": client.user.ID, "email": client.user.Email,
-		"name":   strings.TrimSpace(client.user.FirstName + " " + client.user.LastName),
-		"doc_id": position.DocumentID, "row": position.Row, "column": position.Column,
-	}
-	for _, other := range others {
-		if !other.restricted {
-			_ = sendEvent(ctx, other.socket, "clientTracking.clientUpdated", entry)
-		}
-	}
+	name := strings.TrimSpace(client.user.FirstName + " " + client.user.LastName)
+	s.deliverCursor(ctx, client.project, client.id, client.user.ID, client.user.Email, name, position, false)
+	s.publishCluster(ctx, "cursor", client.project, client.id, client.user.ID, "", false, clusterCursorPayload{
+		Position: position,
+		Email:    client.user.Email,
+		Name:     name,
+	})
 }
 
 func (client *peer) visibleAuthor(id string) string {

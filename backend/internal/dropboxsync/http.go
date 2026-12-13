@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -28,6 +29,25 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /project/{projectID}/dropbox/sync-now", s.session(s.syncHTTP))
 	mux.HandleFunc("GET /dropbox/webhook", verifyWebhook)
 	mux.HandleFunc("POST /dropbox/webhook", s.webhookHTTP)
+}
+
+// RegisterUnlinkOnly keeps the user unlink route available when Dropbox sync is disabled.
+func RegisterUnlinkOnly(mux *http.ServeMux, db *sql.DB) {
+	mux.HandleFunc("POST /user/dropbox/unlink", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		userID, ok := auth.UserID(r.Context())
+		if !ok {
+			http.Error(w, "Authentication required", http.StatusUnauthorized)
+			return
+		}
+		if _, err := db.ExecContext(r.Context(), `DELETE FROM syntrofic_tex.dropbox_accounts WHERE user_id=$1`, userID); err != nil {
+			http.Error(w, "Dropbox is unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		actor, _ := auth.CurrentUser(r.Context())
+		_ = postgres.RecordAudit(r.Context(), db, "user", userID, "unlink-dropbox", userID, actor.Email, auth.ClientIP(r), nil)
+		w.WriteHeader(http.StatusNoContent)
+	})
 }
 
 func (s *Service) session(handle func(http.ResponseWriter, *http.Request, string) error) http.HandlerFunc {
@@ -95,6 +115,8 @@ func (s *Service) callbackHTTP(w http.ResponseWriter, r *http.Request, userID st
 	case err != nil:
 		return s.redirectMessage(w, r, userID, "generic_something_went_wrong", "", false)
 	default:
+		actor, _ := auth.CurrentUser(ctx)
+		_ = postgres.RecordAudit(ctx, s.db, "user", userID, "link-dropbox", userID, actor.Email, auth.ClientIP(r), nil)
 		return s.redirectMessage(w, r, userID, "dropbox_successfully_linked_description", "", true)
 	}
 }
@@ -119,6 +141,8 @@ func (s *Service) unlinkHTTP(w http.ResponseWriter, r *http.Request, userID stri
 	if err := s.unlink(r.Context(), userID); err != nil {
 		return err
 	}
+	actor, _ := auth.CurrentUser(r.Context())
+	_ = postgres.RecordAudit(r.Context(), s.db, "user", userID, "unlink-dropbox", userID, actor.Email, auth.ClientIP(r), nil)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

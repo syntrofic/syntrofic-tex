@@ -43,7 +43,7 @@ go run ./cmd/syntrofic-tex-import -source local-ayakaleaf -data /path/to/source/
 
 用一个或多个 `-project` 限定项目，账户设置按 `-users` 中明确映射的账号导入。`-mongo-db` 默认为 `sharelatex`。保留 `-source` 名称，便于识别同一来源和重复运行。预检通过为 `ready`，确认后在相同命令末尾添加 `-apply`。每个项目和账户分别提交，重复导入相同数据为 `already_imported`，项目 ID 或映射冲突会单独报告。命令逐行输出 JSON，有项目或账户失败时退出码为 1。
 
-导入保留项目、成员关系、正文、附件、个人标签、历史、批注、修订和聊天。账户映射还保留受支持的编辑器设置、拼写词典和教程记录。目标端已有设置优先。原版界面语言根据访问域名选择，账户数据中没有对应字段。图片沿用内部图片服务，含图片的项目需要提供下文的图片服务环境变量。
+导入保留项目、成员关系、正文、附件、个人标签、历史、批注、修订和聊天。账户映射还保留受支持的编辑器设置、拼写词典和教程记录。目标端已有设置优先。原版界面语言根据访问域名选择，账户数据中没有对应字段。图片原字节保存到私有对象存储（path-style S3 / `s3lite` 或本地目录夹具），含图片的项目需要提供下文的 `SYNTROFIC_TEX_S3_*` 或 `SYNTROFIC_TEX_IMAGE_STORE_DIR` 环境变量。
 
 需要让旧分享链接继续生效时，在首次导入项目时提供与目标服务相同的 `SYNTROFIC_TEX_SHARING_KEY`。导入保留已启用的旧版读写链接、明确映射的链接成员，以及可验证的非订阅限定现代分享链接。现代旧地址通过摘要兼容，所有者在原版分享对话框中可取得新的目标地址。更改现代链接权限会使旧地址失效。重复导入保留目标项目当前分享状态。源登录凭据、会话、待接受邀请、第三方连接、无令牌的公开项目权限和订阅限定链接需按目标端能力另行配置。
 
@@ -100,7 +100,7 @@ Zotero 和 Mendeley 各自设置客户端 ID 和密钥，主服务会在账户�
 
 设置 `SYNTROFIC_TEX_BACKUP_TEST_SOURCE_URL` 和 `SYNTROFIC_TEX_BACKUP_TEST_TARGET_URL` 指向两个新建的本地测试数据库，再运行 `go test ./internal/postgres -run TestLocalLogicalBackupRestore -v`。测试需要同一 PostgreSQL 主版本的 `pg_dump` 和 `pg_restore`，以及 Git 命令行客户端。测试会生成样例并恢复到另一个库，检查协作状态、历史版本、成员权限、链接文件，以及应用和 River 的迁移状态。
 
-业务备份同时覆盖 PostgreSQL 引用的私有图片对象和 Git Bridge 的仓库持久目录。测试使用回环图片 API 和独立的磁盘目录复制这两类存储，恢复后经应用读取私有 PNG 原字节，再用 Git 客户端克隆并核对恢复前推送的提交。
+业务备份同时覆盖 PostgreSQL 引用的私有 S3 图片对象和 Git Bridge 的仓库持久目录。测试使用 S3 测试桩或本地目录存储与独立的磁盘目录复制这两类存储，恢复后经应用读取私有 PNG 原字节，再用 Git 客户端克隆并核对恢复前推送的提交。
 
 ## Git Bridge
 
@@ -167,7 +167,7 @@ Word 和 Markdown 可从项目列表导入为 LuaLaTeX 项目。编辑器可导�
 
 ### 模板库
 
-在主服务设置 `SYNTROFIC_TEX_ENABLE_TEMPLATES=true` 打开 `/templates`。用 `SYNTROFIC_TEX_TEMPLATE_MANAGER_IDS` 登记管理员的本站用户 ID，用 `SYNTROFIC_TEX_TEMPLATE_CATEGORIES` 配置分类。两项均用逗号分隔。发布从指定的成功构建读取源文件和 PDF，公开模板的预览图由内部图片服务保存。
+在主服务设置 `SYNTROFIC_TEX_ENABLE_TEMPLATES=true` 打开 `/templates`。用 `SYNTROFIC_TEX_TEMPLATE_MANAGER_IDS`（与站点管理员 `SYNTROFIC_TEX_ADMIN_USER_IDS`）登记管理员的本站用户 ID，用 `SYNTROFIC_TEX_TEMPLATE_CATEGORIES` 配置分类。两项均用逗号分隔。发布从指定的成功构建读取源文件和 PDF，公开模板的预览图由私有对象存储（S3/`s3lite` 或 `SYNTROFIC_TEX_IMAGE_STORE_DIR`）保存。
 
 在本地 Linux 构建固定版本 Poppler 镜像，并把不可变镜像 ID 注入 worker。
 
@@ -208,7 +208,7 @@ Python 在断网的 gVisor 沙箱执行。编辑器显示实时输出和错误�
 
 同时设置 `SYNTROFIC_TEX_ENABLE_PANDOC=true` 与 `SYNTROFIC_TEX_PRODUCT_TEST_PANDOC=1` 可验证原版文档导入及导出。设置 `SYNTROFIC_TEX_TEST_PANDOC=1` 和本地 Docker socket，可独立验证固定 Pandoc 镜像的中文与媒体转换。
 
-启用真实模板 worker 后，给独立的浏览器测试数据库配置 `SYNTROFIC_TEX_TEST_TEMPLATES_BROWSER_DATABASE_URL` 和 `SYNTROFIC_TEX_TEST_TEMPLATES_REAL_WORKER=1`，运行 `TestProductTemplateGalleryInOriginalBrowser`。本地图片 API 测试替身验证预览的保存和下载。
+启用真实模板 worker 后，给独立的浏览器测试数据库配置 `SYNTROFIC_TEX_TEST_TEMPLATES_BROWSER_DATABASE_URL` 和 `SYNTROFIC_TEX_TEST_TEMPLATES_REAL_WORKER=1`，运行 `TestProductTemplateGalleryInOriginalBrowser`。本地私有对象存储测试替身验证预览的保存和下载。
 
 设置 `SYNTROFIC_TEX_PYTHON_TEST_DATABASE_URL` 并为该数据库启动启用 Python 的 worker，可跑通编辑器、River、PostgreSQL 和 gVisor 的本地链路。
 

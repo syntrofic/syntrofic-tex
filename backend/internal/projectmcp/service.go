@@ -25,6 +25,7 @@ type Config struct {
 	PublicURL   string
 	DownloadKey []byte
 	IsAdmin     func(string) bool
+	EditorOpen  func(context.Context) (bool, error)
 	Projects    *projects.Service
 	Documents   *collaboration.Store
 	Review      *annotations.Service
@@ -45,6 +46,7 @@ type Service struct {
 	publicURL   string
 	downloadKey []byte
 	isAdmin     func(string) bool
+	editorOpen  func(context.Context) (bool, error)
 	transport   http.Handler
 }
 
@@ -69,6 +71,7 @@ func New(db *sql.DB, tokens *gitaccess.Service, config Config) *Service {
 		db: db, tokens: tokens, projects: config.Projects, documents: config.Documents,
 		review: config.Review, history: config.History, chat: config.Chat, compile: config.Compile,
 		publicURL: strings.TrimRight(config.PublicURL, "/"), downloadKey: config.DownloadKey, isAdmin: config.IsAdmin,
+		editorOpen: config.EditorOpen,
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "overleaf", Version: "1.0.0"}, &mcp.ServerOptions{
 		Instructions: "This server works on one project. Use edit_file and write_file for live text edits. Pull the Git clone after a series of edits. Use the Git clone for binary files or bulk changes. Keep downloaded build output outside the clone.",
@@ -94,6 +97,13 @@ func (s *Service) Register(router *http.ServeMux) {
 
 func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	if s.editorOpen != nil {
+		open, err := s.editorOpen(r.Context())
+		if err != nil || !open {
+			writeError(w, http.StatusServiceUnavailable, "Syntrofic TeX is currently down for maintenance.")
+			return
+		}
+	}
 	secret := ""
 	if values := r.Header.Values("Authorization"); len(values) == 1 {
 		if scheme, token, ok := strings.Cut(values[0], " "); ok && strings.EqualFold(scheme, "Bearer") {
@@ -180,6 +190,8 @@ func addTool[Input any](server *mcp.Server, name, description string, handler fu
 		})
 }
 
+var errRateLimited = errors.New("Rate limit reached, please try again later")
+
 func consumeToolRate(ctx context.Context, a actor, tool string) error {
 	limit, seconds := toolLimit(tool)
 	result, err := a.service.db.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_mcp_limits (project_id,user_id,tool)
@@ -194,7 +206,7 @@ func consumeToolRate(ctx context.Context, a actor, tool string) error {
 	}
 	count, err := result.RowsAffected()
 	if err == nil && count == 0 {
-		return errors.New("Rate limit reached, please try again later")
+		return errRateLimited
 	}
 	return err
 }
@@ -203,7 +215,7 @@ func toolLimit(tool string) (points, seconds int) {
 	switch tool {
 	case "compile":
 		return 200, 600
-	case "get_compile_log":
+	case "get_compile_log", "download_output_file":
 		return 1000, 3600
 	case "restore_project":
 		return 10, 60

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/remotefiles"
 )
@@ -24,6 +25,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
+			actor, _ := auth.CurrentUser(r.Context())
+			_ = postgres.RecordAudit(r.Context(), s.db, "user", user, "unlink-"+name, user, actor.Email, auth.ClientIP(r), nil)
 			w.WriteHeader(http.StatusOK)
 		}))
 		if !s.Enabled(name) {
@@ -101,6 +104,10 @@ func (s *Service) completeHTTP(w http.ResponseWriter, r *http.Request, name, use
 		credentials, err = s.providers[name].complete(r.Context(), state, secret, verifier)
 		if err == nil {
 			err = s.connect(r.Context(), name, user, credentials)
+			if err == nil {
+				actor, _ := auth.CurrentUser(r.Context())
+				_ = postgres.RecordAudit(r.Context(), s.db, "user", user, "link-"+name, user, actor.Email, auth.ClientIP(r), nil)
+			}
 		}
 	}
 	resolveOAuth(w, r, name, err == nil)
@@ -226,6 +233,10 @@ func (s *Service) indexHTTP(w http.ResponseWriter, r *http.Request) {
 		writeLinkedError(w, err)
 		return
 	}
+	if err := s.allowLinkedOperation(r.Context(), project, "index"); err != nil {
+		writeLinkedError(w, err)
+		return
+	}
 	if input.Broadcast {
 		s.projects.ReindexLinkedReferences(r.Context(), project, input.ClientID)
 	}
@@ -294,7 +305,11 @@ func writeLinkedError(w http.ResponseWriter, err error) {
 	case errors.Is(err, projects.ErrForbidden):
 		status, message = http.StatusForbidden, "You do not have write access to this project"
 	case errors.Is(err, errReconnect):
-		status, message = http.StatusForbidden, "Reference account not linked"
+		responseJSON(w, http.StatusBadRequest, map[string]any{"relink": true, "message": "Reference account not linked"})
+		return
+	case errors.Is(err, errRateLimited):
+		responseJSON(w, http.StatusTooManyRequests, map[string]string{"message": "rate_limited"})
+		return
 	case errors.Is(err, projects.ErrNotFound):
 		status, message = http.StatusNotFound, "File or project not found"
 	case errors.Is(err, projects.ErrReferenceImporter):

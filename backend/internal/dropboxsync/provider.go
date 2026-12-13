@@ -58,6 +58,9 @@ func (p *provider) token(ctx context.Context, form url.Values) (credentials, err
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	var token credentials
 	err = p.response(req, 64<<10, &token)
+	if isAuthRevoked(err) {
+		return credentials{}, errAuthRevoked
+	}
 	if err != nil || token.Access == "" || len(token.Access) > 4096 || len(token.Refresh) > 4096 {
 		return credentials{}, errRemote
 	}
@@ -97,6 +100,23 @@ func pathError(err error, kind string) bool {
 	return errors.As(err, &result) && result.status == http.StatusConflict && strings.Contains(result.tag, kind)
 }
 
+func isAuthRevoked(err error) bool {
+	if errors.Is(err, errAuthRevoked) {
+		return true
+	}
+	var result *remoteError
+	if !errors.As(err, &result) {
+		return false
+	}
+	if result.status == http.StatusUnauthorized {
+		return true
+	}
+	if result.status == http.StatusBadRequest && strings.Contains(result.tag, "invalid_grant") {
+		return true
+	}
+	return strings.Contains(result.tag, "invalid_access_token") || strings.Contains(result.tag, "expired_access_token")
+}
+
 func (p *provider) response(req *http.Request, limit int64, destination any) error {
 	reply, err := p.client.Do(req)
 	if err != nil {
@@ -106,9 +126,14 @@ func (p *provider) response(req *http.Request, limit int64, destination any) err
 	if reply.StatusCode < 200 || reply.StatusCode >= 300 {
 		var failure struct {
 			Summary string `json:"error_summary"`
+			Error   string `json:"error"`
 		}
 		_ = json.NewDecoder(io.LimitReader(reply.Body, 32<<10)).Decode(&failure)
-		return &remoteError{status: reply.StatusCode, tag: failure.Summary}
+		tag := failure.Summary
+		if tag == "" {
+			tag = failure.Error
+		}
+		return &remoteError{status: reply.StatusCode, tag: tag}
 	}
 	if destination == nil {
 		return nil

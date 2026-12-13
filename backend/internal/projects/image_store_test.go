@@ -2,6 +2,7 @@ package projects
 
 import (
 	"bytes"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -127,6 +128,64 @@ func TestS3ImageStoreRoundTripAndSignature(t *testing.T) {
 	}
 	if _, err := store.ReadPrivate(ctx, id); err != ErrImageStoreUnavailable {
 		t.Fatalf("expected missing after delete, got %v", err)
+	}
+}
+
+func TestS3ImageStorePathPrefixedEndpoint(t *testing.T) {
+	ctx := t.Context()
+	var sawAuth, sawPath, sawDate, sawHash string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawPath = r.URL.Path
+		sawAuth = r.Header.Get("Authorization")
+		sawDate = r.Header.Get("x-amz-date")
+		sawHash = r.Header.Get("x-amz-content-sha256")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+
+	store, err := NewS3ImageStore(S3Config{
+		Endpoint:  server.URL + "/s3-proxy/",
+		Region:    "us-east-1",
+		Bucket:    "media",
+		Prefix:    "syntrofic-tex/",
+		AccessKey: "test-access",
+		SecretKey: "test-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := store.backend.(*s3Backend)
+	backend.now = func() time.Time { return time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC) }
+
+	payload := []byte("prefixed-image-bytes")
+	id, err := store.save(ctx, "dddddddd-eeee-4fff-8000-111111111111", "fig.png", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPath := "/s3-proxy/media/syntrofic-tex/" + id
+	if sawPath != wantPath {
+		t.Fatalf("got path %q, want %q", sawPath, wantPath)
+	}
+	canonical := strings.Join([]string{
+		http.MethodPut,
+		wantPath,
+		"",
+		"host:" + backend.host,
+		"x-amz-content-sha256:" + sawHash,
+		"x-amz-date:" + sawDate,
+		"",
+		"host;x-amz-content-sha256;x-amz-date",
+		sawHash,
+	}, "\n")
+	scope := "20261213/us-east-1/s3/aws4_request"
+	toSign := strings.Join([]string{"AWS4-HMAC-SHA256", sawDate, scope, sha256Hex([]byte(canonical))}, "\n")
+	signing := []byte("AWS4test-secret")
+	for _, part := range []string{"20261213", "us-east-1", "s3", "aws4_request"} {
+		signing = hmacSHA256(signing, []byte(part))
+	}
+	wantSig := "Signature=" + hex.EncodeToString(hmacSHA256(signing, []byte(toSign)))
+	if !strings.Contains(sawAuth, wantSig) {
+		t.Fatalf("signature mismatch: auth=%q, want %q", sawAuth, wantSig)
 	}
 }
 

@@ -181,6 +181,17 @@ func (s *Service) writeInvite(ctx context.Context, userID, projectID, previousID
 	}); err != nil {
 		return ProjectInvite{}, errInvitationDelivery
 	}
+	if s.notify != nil {
+		var recipientID string
+		if err := s.db.QueryRowContext(ctx, `
+			SELECT id FROM syntrofic_tex.users
+			 WHERE lower(email) = lower($1) AND issuer <> 'guest'
+			 ORDER BY last_logged_in DESC NULLS LAST, id LIMIT 1`, email).Scan(&recipientID); err == nil && recipientID != "" {
+			_ = s.notify(ctx, recipientID, "project-invite:"+projectID, "notification_project_invite", map[string]any{
+				"projectId": projectID, "projectName": oneLine(projectName), "token": token,
+			})
+		}
+	}
 	return invite, nil
 }
 

@@ -13,7 +13,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -43,6 +45,27 @@ func New(db *sql.DB, projects *projects.Service, config Config) (*Service, error
 		}
 	}
 	return &Service{db: db, projects: projects, origin: origin, fetch: config.Fetch}, nil
+}
+
+func clientAddress(r *http.Request) string {
+	if os.Getenv("SYNTROFIC_TEX_TRUST_PROXY") == "true" {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			first, _, _ := strings.Cut(xff, ",")
+			if addr, err := netip.ParseAddr(strings.TrimSpace(first)); err == nil {
+				return addr.String()
+			}
+		}
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+			if addr, err := netip.ParseAddr(realIP); err == nil {
+				return addr.String()
+			}
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 func validOrigin(u *url.URL) bool {
@@ -245,11 +268,7 @@ func resumeHash(token string) ([32]byte, bool) {
 func (s *Service) limit(ctx context.Context, r *http.Request, user string) (bool, error) {
 	scope := "account:" + user
 	if user == "" {
-		host, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			host = r.RemoteAddr
-		}
-		scope = "address:" + host
+		scope = "address:" + clientAddress(r)
 	}
 	key := sha256.Sum256([]byte(scope))
 	result, err := s.db.ExecContext(ctx, `

@@ -14,15 +14,22 @@ import (
 // The event contains only invalidation flags. Clients reload data through
 // their normal permission-checked HTTP routes.
 func (s *Service) PublishMembership(projectID string, change projects.MembershipChange) {
-	s.mu.Lock()
-	var connected []*peer
-	if room := s.rooms[projectID]; room != nil {
-		connected = make([]*peer, 0, len(room.peers))
-		for _, client := range room.peers {
-			connected = append(connected, client)
-		}
+	s.deliverMembership(projectID, change)
+	if s.clusterEnabled() {
+		go func() {
+			base := s.lifetime
+			if base == nil {
+				base = context.Background()
+			}
+			ctx, cancel := context.WithTimeout(base, 5*time.Second)
+			defer cancel()
+			s.publishCluster(ctx, "membership", projectID, "", "", "", false, toClusterMembershipPayload(change))
+		}()
 	}
-	s.mu.Unlock()
+}
+
+func (s *Service) deliverMembership(projectID string, change projects.MembershipChange) {
+	connected := s.roomPeers(projectID)
 	if len(connected) == 0 {
 		return
 	}

@@ -127,18 +127,32 @@ func (s *Service) applyWasm(ctx context.Context, client *peer, args []json.RawMe
 }
 
 func (s *Service) publishWasm(ctx context.Context, client *peer, document string, update []byte, result collaboration.CommitResult) {
-	s.mu.Lock()
-	others := s.audience(client)
-	s.mu.Unlock()
+	rawAuthor := client.authorID()
+	s.deliverWasm(ctx, client.project, client.id, rawAuthor, document, update, result, false)
+	s.publishCluster(ctx, "wasm", client.project, client.id, rawAuthor, "", false, clusterWasmPayload{
+		Document:       document,
+		UpdateB64:      base64.StdEncoding.EncodeToString(update),
+		Before:         result.Before,
+		After:          result.After,
+		Version:        result.Version,
+		Tracked:        result.Tracked,
+		TrackedChanged: result.TrackedChanged,
+	})
+}
+
+func (s *Service) deliverWasm(ctx context.Context, projectID, sourceID, rawAuthor, document string, update []byte, result collaboration.CommitResult, remote bool) {
 	var legacy []textops.Operation
-	for _, other := range others {
+	for _, other := range s.roomPeers(projectID) {
+		if !remote && other.id == sourceID {
+			continue
+		}
 		if !s.activeSession(ctx, other) {
 			continue
 		}
 		if _, err := s.projects.ReadDocument(ctx, other.user.ID, other.project, document); err != nil {
 			continue
 		}
-		author := other.visibleAuthor(client.authorID())
+		author := other.visibleAuthor(rawAuthor)
 		if s.isWasmPeer(other, document) {
 			s.sendWasmUpdate(ctx, other, document, result.Version, update, author)
 		} else {
@@ -147,7 +161,7 @@ func (s *Service) publishWasm(ctx context.Context, client *peer, document string
 			}
 			_ = sendEvent(ctx, other.socket, "otUpdateApplied", map[string]any{
 				"v": result.Version - 1, "doc": document, "op": legacy,
-				"meta": map[string]string{"source": client.id, "user_id": author},
+				"meta": map[string]string{"source": sourceID, "user_id": author},
 			})
 		}
 		s.sendTrackedChanges(ctx, other, document, result)

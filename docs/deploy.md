@@ -96,15 +96,15 @@ curl -fsS -o syntrofic-tex-source.tar.gz http://127.0.0.1:8080/source.tar.gz
 
 ## 备份已迁移的数据库
 
-停止 `serve` 和 `worker` 后再备份。数据库、图片对象目录和 Git Bridge 目录要来自同一次停止后的实例。
+停止 `serve` 和 `worker`（若使用本地 `s3lite` 数据目录也一并停止）后再备份。数据库、S3/`s3lite` 对象存储数据目录（或由外部 S3 快照备份时传 `-`）和 Git Bridge 目录要来自同一次停止后的实例。
 
 `pg_dump` 和 `pg_restore` 的主版本要与这台 PostgreSQL 相同，并且都在 `PATH` 里。
 
-备份目录有四项。`database.dump` 是自定义格式转储。`image-objects` 是图片对象目录的内容。`git-bridge` 是 `SYNTROFIC_TEX_GIT_BRIDGE_DIR` 的内容。`source-identity` 记录源库的主机、端口和库名。
+备份目录包含：`database.dump`（自定义格式转储）、`image-objects`（未传 `-` 时的本地 S3/`s3lite` 或 `SYNTROFIC_TEX_IMAGE_STORE_DIR` 目录内容）、`git-bridge`（`SYNTROFIC_TEX_GIT_BRIDGE_DIR` 的内容）和 `source-identity`（记录源库的主机、端口和库名）。
 
 ```sh
 export SYNTROFIC_TEX_DATABASE_URL='postgres://USER@127.0.0.1:5432/DATABASE?sslmode=disable'
-./scripts/backup-instance.sh /srv/syntrofic-tex/backups/before-migrate /srv/syntrofic-tex/image-objects "$SYNTROFIC_TEX_GIT_BRIDGE_DIR"
+./scripts/backup-instance.sh /srv/syntrofic-tex/backups/before-migrate /srv/s3lite/data "$SYNTROFIC_TEX_GIT_BRIDGE_DIR"
 ```
 
 上面的路径是示例。脚本执行的转储命令是：
@@ -123,8 +123,8 @@ pg_dump --format=custom --no-owner --no-privileges --file database.dump
 
 ```sh
 export SYNTROFIC_TEX_DATABASE_URL='postgres://USER@127.0.0.1:5432/RESTORED?sslmode=disable'
-mkdir -p /srv/syntrofic-tex/restored/image-objects /srv/syntrofic-tex/restored/git-bridge
-./scripts/restore-instance.sh /srv/syntrofic-tex/backups/before-migrate /srv/syntrofic-tex/restored/image-objects /srv/syntrofic-tex/restored/git-bridge
+mkdir -p /srv/syntrofic-tex/restored/s3lite-data /srv/syntrofic-tex/restored/git-bridge
+./scripts/restore-instance.sh /srv/syntrofic-tex/backups/before-migrate /srv/syntrofic-tex/restored/s3lite-data /srv/syntrofic-tex/restored/git-bridge
 ```
 
 脚本执行的恢复命令是：
@@ -133,7 +133,7 @@ mkdir -p /srv/syntrofic-tex/restored/image-objects /srv/syntrofic-tex/restored/g
 pg_restore --exit-on-error --no-owner --no-privileges --dbname RESTORED database.dump
 ```
 
-`RESTORED` 是连接串里的库名。恢复成功后，脚本把 `image-objects` 和 `git-bridge` 复制到两个空目录。然后把 `SYNTROFIC_TEX_GIT_BRIDGE_DIR` 改为恢复出来的 Git Bridge 目录，并让图片服务改用恢复出来的图片对象目录。
+`RESTORED` 是连接串里的库名。恢复成功后，脚本把 `image-objects` 和 `git-bridge` 复制到两个空目录（若使用外部 S3 快照则传 `-` 并单独恢复桶数据）。然后把 `SYNTROFIC_TEX_GIT_BRIDGE_DIR` 改为恢复出来的 Git Bridge 目录，并让 `s3lite`（或 `SYNTROFIC_TEX_S3_*` / `SYNTROFIC_TEX_IMAGE_STORE_DIR`）指向恢复出来的对象存储数据。
 
 恢复失败时，删掉这个目标库，清空两个目标目录，再建一个空库，然后重新执行脚本。
 
@@ -144,8 +144,8 @@ pg_restore --exit-on-error --no-owner --no-privileges --dbname RESTORED database
 先把这份备份恢复到第二个数据库和两份空目录。再把连接串和两个目录指到恢复结果。然后启动上一份二进制。已执行的迁移不能退回。
 
 1. 停止当前的 `serve` 和 `worker`。
-2. 用 `scripts/restore-instance.sh` 把这次迁移前的备份恢复到另一个数据库、一个空的图片对象目录和一个空的 Git Bridge 目录。
-3. 把 `SYNTROFIC_TEX_DATABASE_URL`、`SYNTROFIC_TEX_GIT_BRIDGE_DIR` 和图片服务使用的对象目录改到恢复结果。
+2. 用 `scripts/restore-instance.sh` 把这次迁移前的备份恢复到另一个数据库、一个空的 S3/`s3lite` 数据目录（或外部 S3 传 `-` 并同步恢复桶对象）和一个空的 Git Bridge 目录。
+3. 把 `SYNTROFIC_TEX_DATABASE_URL`、`SYNTROFIC_TEX_GIT_BRIDGE_DIR` 以及 `s3lite` / `SYNTROFIC_TEX_S3_*` 改到恢复结果。
 4. 将 `SYNTROFIC_TEX_FRONTEND_DIR` 设为上一份前端目录的绝对路径。
 5. 用上一份发布目录里的 `syntrofic-tex` 启动 `serve` 和 `worker`。把 `SYNTROFIC_TEX_SOURCE_ARCHIVE` 指向上一份目录里的 `source.tar.gz`。
 6. 再次请求 `/healthz` 和 `/readyz`。两者都应返回 204。

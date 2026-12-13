@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"regexp"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
+
+var spellCheckCodePattern = regexp.MustCompile(`^[a-z]{2,3}(?:_[A-Z]{2})?$`)
 
 type settingsInput struct {
 	Compiler           *string `json:"compiler,omitempty" jsonschema:"One of pdflatex, xelatex, lualatex, or latex"`
@@ -57,12 +60,25 @@ func (s *Service) addProjectTools(server *mcp.Server) {
 		})
 	addTool(server, "update_settings", "Change the compiler, TeX Live image, root document or spell check language.",
 		func(ctx context.Context, args settingsInput) (any, error) {
-			a := requestActor(ctx)
-			if args == (settingsInput{}) {
-				return "Settings updated.", nil
-			}
-			return "Settings updated.", s.projects.SetEditorSettings(ctx, a.UserID, a.ProjectID, args.Compiler, args.Image, args.MainDocument, args.SpellCheckLanguage)
+			return s.updateProjectSettings(ctx, requestActor(ctx), args)
 		})
+}
+
+func (s *Service) updateProjectSettings(ctx context.Context, a actor, args settingsInput) (string, error) {
+	if a.Role != "owner" && a.Role != "readAndWrite" {
+		return "", projects.ErrForbidden
+	}
+	if args.SpellCheckLanguage != nil && *args.SpellCheckLanguage != "" && !validSpellCheckLanguage(*args.SpellCheckLanguage) {
+		return "", projects.ErrInvalid
+	}
+	if args == (settingsInput{}) {
+		return "Settings updated.", nil
+	}
+	return "Settings updated.", s.projects.SetEditorSettings(ctx, a.UserID, a.ProjectID, args.Compiler, args.Image, args.MainDocument, args.SpellCheckLanguage)
+}
+
+func validSpellCheckLanguage(code string) bool {
+	return spellCheckCodePattern.MatchString(code)
 }
 
 func documentPath(folders []projects.Folder, prefix string, id *string) *string {

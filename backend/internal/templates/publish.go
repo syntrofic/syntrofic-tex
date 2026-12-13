@@ -6,7 +6,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -130,6 +133,33 @@ func (s *Service) publish(ctx context.Context, userID, projectID string, form pu
 	if err != nil {
 		return "", uniqueConflict(err)
 	}
+	if priorPreview != "" {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO syntrofic_tex.project_image_retirements(object_id)
+			SELECT image_object_id FROM syntrofic_tex.template_image_refs WHERE template_id=$1
+			ON CONFLICT DO NOTHING`, templateID); err != nil {
+			return "", err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.template_image_refs WHERE template_id=$1`, templateID); err != nil {
+			return "", err
+		}
+	}
+	for _, objectID := range snapshotImageIDs(snapshot) {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO syntrofic_tex.template_image_refs(template_id, image_object_id)
+			VALUES ($1, $2) ON CONFLICT DO NOTHING`, templateID, objectID); err != nil {
+			return "", err
+		}
+	}
+	actor, _ := auth.CurrentUser(ctx)
+	ip := auth.ClientIPFromContext(ctx)
+	info := map[string]string{"templateId": templateID, "name": name}
+	if err := postgres.RecordAudit(ctx, tx, "user", userID, "publish-template", userID, actor.Email, ip, info); err != nil {
+		return "", err
+	}
+	if err := postgres.RecordAudit(ctx, tx, "project", projectID, "publish-template", userID, actor.Email, ip, info); err != nil {
+		return "", err
+	}
 	commitStarted = true
 	if err := tx.Commit(); err != nil {
 		return "", err
@@ -156,7 +186,12 @@ func (s *Service) edit(ctx context.Context, userID, templateID string, form Form
 		       license=coalesce($5,license),author_markdown=coalesce($6,author_markdown),
 		       description_markdown=coalesce($7,description_markdown),updated_at=now()
 		 WHERE id=$1 RETURNING `+detailColumns, templateID, form.Name, form.Category, form.Language, form.License, form.Author, form.Desc))
-	return template, uniqueConflict(err)
+	err = uniqueConflict(err)
+	if err == nil {
+		actor, _ := auth.CurrentUser(ctx)
+		_ = postgres.RecordAudit(ctx, s.db, "user", userID, "edit-template", userID, actor.Email, auth.ClientIPFromContext(ctx), map[string]string{"templateId": templateID, "name": template.Name})
+	}
+	return template, err
 }
 
 func (s *Service) delete(ctx context.Context, userID, templateID, version string) error {
@@ -166,7 +201,11 @@ func (s *Service) delete(ctx context.Context, userID, templateID, version string
 	if !validVersion(version) {
 		return projects.ErrNotFound
 	}
-	return s.removeTemplate(ctx, templateID, version, nil)
+	actor, _ := auth.CurrentUser(ctx)
+	ip := auth.ClientIPFromContext(ctx)
+	return s.removeTemplate(ctx, templateID, version, func(tx *sql.Tx, name string) error {
+		return postgres.RecordAudit(ctx, tx, "user", userID, "delete-template", userID, actor.Email, ip, map[string]string{"templateId": templateID, "name": name})
+	})
 }
 
 // DeleteAsAdmin removes the current template for a previously authorized site
@@ -187,6 +226,15 @@ func (s *Service) removeTemplate(ctx context.Context, templateID, version string
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO syntrofic_tex.project_image_retirements(object_id)
+		SELECT r.image_object_id
+		  FROM syntrofic_tex.template_image_refs r
+		  JOIN syntrofic_tex.templates t ON t.id = r.template_id
+		 WHERE t.id=$1 AND ($2='' OR t.version::text=$2)
+		ON CONFLICT DO NOTHING`, templateID, version); err != nil {
+		return err
+	}
 	var name, preview, thumbnail string
 	err = tx.QueryRowContext(ctx, `
 		DELETE FROM syntrofic_tex.templates WHERE id=$1 AND ($2='' OR version::text=$2)
@@ -207,4 +255,15 @@ func (s *Service) removeTemplate(ctx context.Context, templateID, version string
 	}
 	s.projects.DiscardTemplatePreviews(preview, thumbnail)
 	return nil
+}
+
+func snapshotImageIDs(snapshot projects.Snapshot) []string {
+	var ids []string
+	for _, file := range snapshot.Files {
+		if file.Image == nil || file.Image.ObjectID == "" || slices.Contains(ids, file.Image.ObjectID) {
+			continue
+		}
+		ids = append(ids, file.Image.ObjectID)
+	}
+	return ids
 }

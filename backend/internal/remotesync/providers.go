@@ -11,15 +11,17 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"golang.org/x/oauth2"
 )
 
 type provider struct {
-	name     string
-	web, api *url.URL
-	oauth    oauth2.Config
+	name       string
+	web, api   *url.URL
+	oauth      oauth2.Config
+	httpClient *http.Client
 }
 
 func newProvider(public *url.URL, cfg ProviderConfig) (*provider, error) {
@@ -49,7 +51,7 @@ func newProvider(public *url.URL, cfg ProviderConfig) (*provider, error) {
 		cfg.WebURL = host
 	}
 	var err error
-	p.web, err = configuredURL(cfg.WebURL)
+	p.web, err = configuredProviderURL(cfg.WebURL, cfg.AllowInsecureHTTP)
 	if err != nil {
 		return nil, err
 	}
@@ -59,9 +61,22 @@ func newProvider(public *url.URL, cfg ProviderConfig) (*provider, error) {
 			cfg.APIURL = "https://api.github.com"
 		}
 	}
-	p.api, err = configuredURL(cfg.APIURL)
+	p.api, err = configuredProviderURL(cfg.APIURL, cfg.AllowInsecureHTTP)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.ProxyURL != "" {
+		proxy, err := url.Parse(cfg.ProxyURL)
+		if err != nil || (proxy.Scheme != "http" && proxy.Scheme != "https") || proxy.Host == "" {
+			return nil, fmt.Errorf("invalid proxy URL for %s", cfg.Name)
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = http.ProxyURL(proxy)
+		p.httpClient = &http.Client{
+			Timeout:       45 * time.Second,
+			Transport:     transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 	}
 	p.oauth.ClientID, p.oauth.ClientSecret = cfg.ClientID, cfg.ClientSecret
 	p.oauth.RedirectURL = public.JoinPath("user", p.name+"-sync", "oauth2", "callback").String()
@@ -118,7 +133,7 @@ func (s *Service) api(ctx context.Context, p *provider, token, method, target st
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	response, err := s.http.Do(req)
+	response, err := s.client(p).Do(req)
 	if err != nil {
 		return errRemoteUnavailable
 	}

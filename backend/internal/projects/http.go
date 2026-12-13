@@ -64,19 +64,35 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 	handle("POST /tag/{tagID}/projects/remove", s.updateTagProjectsHTTP(false, true))
 	handle("POST /project/{projectID}/rename", s.renameProjectHTTP)
 	for _, prefix := range []string{"/project", "/Project"} {
-		handle("POST "+prefix+"/{projectID}/clone", s.cloneProjectHTTP)
+		mux.HandleFunc("POST "+prefix+"/{projectID}/clone", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "private, no-store")
+			id, ok := userID(r)
+			if !ok || invalidOwner(id) != nil {
+				if _, guest := auth.ProjectGuestFor(r.Context(), r.PathValue("projectID")); guest {
+					_ = writeJSON(w, map[string]string{"redir": "/login"})
+					return
+				}
+				http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+				return
+			}
+			if err := s.cloneProjectHTTP(w, r, id); err != nil {
+				writeError(w, r, err)
+			}
+		})
 		handle("DELETE "+prefix+"/{projectID}", s.deleteProjectHTTP)
 	}
 	register("POST /project/{projectID}/settings", guestWriteAccess, s.settingsHTTP)
-	for _, state := range []string{"archive", "trash"} {
-		for _, method := range []string{http.MethodPost, http.MethodDelete} {
-			handle(method+" /project/{projectID}/"+state, func(w http.ResponseWriter, r *http.Request, userID string) error {
-				if err := s.setMemberState(r.Context(), userID, r.PathValue("projectID"), state, method == http.MethodPost); err != nil {
-					return err
-				}
-				w.WriteHeader(http.StatusOK)
-				return nil
-			})
+	for _, prefix := range []string{"/project", "/Project"} {
+		for _, state := range []string{"archive", "trash"} {
+			for _, method := range []string{http.MethodPost, http.MethodDelete} {
+				handle(method+" "+prefix+"/{projectID}/"+state, func(w http.ResponseWriter, r *http.Request, userID string) error {
+					if err := s.setMemberState(r.Context(), userID, r.PathValue("projectID"), state, method == http.MethodPost); err != nil {
+						return err
+					}
+					w.WriteHeader(http.StatusOK)
+					return nil
+				})
+			}
 		}
 	}
 	handle("GET /project/{projectID}/entities", s.getEntities)

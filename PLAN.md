@@ -24,11 +24,11 @@ Syntrofic TeX 基于 [Ayakaleaf Pro `pro-v6.3.4`](https://github.com/ayaka-notes
 | 实时协作 | Deln0r/ygo，原型固定 `v1.57.0` | 主服务和 Go/Wasm 共用并发合并核心，按文件同步正文。接入在线状态、光标、撤销、断线重连及持久化后的保存确认。 [ygo 源码](https://github.com/Deln0r/ygo/tree/v1.57.0) |
 | 版本历史、批注与修订追踪 | ygo 文档快照与相对位置、PostgreSQL | 定义项目整体修订、作者、恢复规则和批注权限。跨文件版本由项目层管理，批注锚点随正文编辑移动。 [ygo 源码](https://github.com/Deln0r/ygo/tree/v1.57.0) |
 | 数据访问与迁移 | PostgreSQL、pgx、goose | 各模块定义数据接口、表结构、事务与迁移。Ayakaleaf 数据按导入流程映射到新模型。 [pgx](https://github.com/jackc/pgx) · [goose](https://github.com/pressly/goose) |
-| 项目文件与编译产物 | 私有持久卷、内部图片服务、Go 标准库 `archive/zip` | 控制项目文件和产物下载权限，保存不可变的文件引用，支持 ZIP 导入导出。项目图片保持私有，并在编译前按原路径写入快照。以原格式和原内容的验证结果确定图片导入范围。 [archive/zip](https://pkg.go.dev/archive/zip) |
+| 项目文件与编译产物 | 私有持久卷、path-style S3 / `s3lite`、Go 标准库 `archive/zip` | 控制项目文件和产物下载权限，保存不可变的文件引用，支持 ZIP 导入导出。项目图片保持私有原字节保存，并在编译前按原路径写入快照。以原格式和原内容的验证结果确定图片导入范围。 [archive/zip](https://pkg.go.dev/archive/zip) |
 | 编译 API 与任务队列 | River、PostgreSQL | 生成固定项目快照，将编译记录与任务写入同一事务，管理重试、取消、状态和产物关联。 [River 事务入队](https://riverqueue.com/docs/transactional-enqueueing) |
 | 编译执行 | 独立 Go 编译进程，Docker、gVisor `runsc` 的 `systrap` 模式，TeX Live 和 `latexmk` | 编译进程领取任务、挂载输入、限制资源、收集产物。容器运行时权限仅授予编译进程。TeX Live 从 Ayakaleaf 镜像起步，交付时锁定镜像摘要。 [gVisor Docker 接入](https://gvisor.dev/docs/user_guide/quick_start/docker/) · [运行平台](https://gvisor.dev/docs/user_guide/platforms/) · [TeX Live 镜像](https://github.com/ayaka-notes/texlive-full) |
 | 文档导入与导出 | Pandoc 官方 3.9 镜像、River、gVisor | 调度 Word 与 Markdown 导入，以及 Word、Markdown、HTML 导出。读取指定项目快照，在沙箱内转换，限时提供有权限的下载。 [Pandoc 官方镜像](https://github.com/pandoc/dockerfiles) |
-| 模板库 | Poppler、Goldmark、内部图片服务 | 从同一成功构建发布源文件与 PDF，用沙箱生成两种尺寸的预览图，支持从公开版本复制到私人项目。 |
+| 模板库 | Poppler、Goldmark、path-style S3 / `s3lite` | 从同一成功构建发布源文件与 PDF，用沙箱生成两种尺寸的预览图，支持从公开版本复制到私人项目。 |
 | Python Runner | Jupyter SciPy 镜像、River、gVisor | 用服务端 CPython 保存运行输入、流式传回输出和错误，处理取消并将生成文件交回编辑器。 |
 | 外部文献库 | Zotero Web API、Mendeley Catalog API、Go OAuth1/OAuth2 | 连接账号、列出个人或群组文献库，将导出的 BibTeX 写入文件树并按导入者权限刷新。 |
 | Git 集成 | go-git | 实现仓库操作、项目映射和权限。用 Git smart HTTP 提供克隆、拉取及推送，同一事务提交项目树和分支头。 [go-git](https://github.com/go-git/go-git) |

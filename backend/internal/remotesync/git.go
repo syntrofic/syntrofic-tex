@@ -62,6 +62,9 @@ func (s *Service) openRepo(ctx context.Context, p *provider, creds credential, r
 		login = "oauth2"
 	}
 	transportClient := &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if p.httpClient != nil && p.httpClient.Transport != nil {
+		transportClient.Transport = p.httpClient.Transport
+	}
 	result := &remoteGit{repo: local, remote: git.NewRemote(local.Storer, &gitconfig.RemoteConfig{Name: "origin", URLs: []string{location}}),
 		opts: []client.Option{client.WithHTTPClient(transportClient), client.WithHTTPAuth(&githttp.BasicAuth{Username: login, Password: creds.Token.AccessToken})}}
 	return result, func() {

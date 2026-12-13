@@ -60,6 +60,49 @@ func TestReadResultUsesUpstreamOutputs(t *testing.T) {
 	if err != nil || result.Status != compilejobs.StatusSuccess || len(result.Files) != 2 {
 		t.Fatalf("compile result: %+v, %v", result, err)
 	}
+
+	var extended bytes.Buffer
+	extWriter := tar.NewWriter(&extended)
+	for _, name := range []string{"status", "output.pdf", "output.idx", "output.gls", "output.bcf", "output.fls", "output.toc", "output.nav"} {
+		body := "ok\n"
+		switch name {
+		case "status":
+			body = "success\n"
+		case "output.pdf":
+			body = "%PDF-1.7\n"
+		}
+		if err := extWriter.WriteHeader(&tar.Header{Name: name, Size: int64(len(body)), Mode: 0644}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := extWriter.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = extWriter.Close()
+	extResult, err := readResult(extended.Bytes())
+	if err != nil {
+		t.Fatalf("extended compile artifacts rejected: %v", err)
+	}
+	for _, wantPublic := range []string{"output.idx", "output.gls", "output.bcf", "output.fls", "output.toc"} {
+		if _, ok := extResult.Files[wantPublic]; !ok {
+			t.Fatalf("missing public artifact %s", wantPublic)
+		}
+	}
+	if _, ok := extResult.AuxiliaryFiles["output.nav"]; !ok {
+		t.Fatal("missing warm auxiliary output.nav")
+	}
+
+	var rejected bytes.Buffer
+	rejWriter := tar.NewWriter(&rejected)
+	for _, name := range []string{"status", "output.sh"} {
+		body := "x\n"
+		_ = rejWriter.WriteHeader(&tar.Header{Name: name, Size: int64(len(body)), Mode: 0644})
+		_, _ = rejWriter.Write([]byte(body))
+	}
+	_ = rejWriter.Close()
+	if _, err := readResult(rejected.Bytes()); err == nil {
+		t.Fatal("expected unexpected compile artifact output.sh to be rejected")
+	}
 }
 
 func TestPinnedSandboxCompiler(t *testing.T) {

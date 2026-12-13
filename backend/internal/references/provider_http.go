@@ -29,6 +29,8 @@ func providerRequest(ctx context.Context, client *http.Client, method, target st
 	switch resp.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return nil, nil, errReconnect
+	case http.StatusTooManyRequests:
+		return nil, nil, errRateLimited
 	case http.StatusOK, http.StatusNoContent:
 	default:
 		return nil, nil, errRemote

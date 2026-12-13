@@ -19,6 +19,9 @@ const sessionEmail = 'SYNTROFIC_PROJECT_SESSION_EMAIL_PLACEHOLDER'
 const nonce = 'SYNTROFIC_PROJECT_NONCE_PLACEHOLDER'
 const projectId = 'SYNTROFIC_EDITOR_ID_PLACEHOLDER'
 const projectName = 'SYNTROFIC_EDITOR_NAME_PLACEHOLDER'
+const detachRole = 'SYNTROFIC_EDITOR_DETACH_ROLE_PLACEHOLDER'
+const ownerHasSharingUpdates = 'SYNTROFIC_OWNER_SHARING_UPDATES'
+const wikiMetaEnabled = 'SYNTROFIC_WIKI_META_ENABLED'
 const compileSettings = 'SYNTROFIC_EDITOR_COMPILE_SETTINGS_PLACEHOLDER'
 const compileImageNames = 'SYNTROFIC_EDITOR_TEXLIVE_IMAGES_PLACEHOLDER'
 const canUsePng2Pdf = 'SYNTROFIC_EDITOR_PNG2PDF_PLACEHOLDER'
@@ -35,10 +38,12 @@ const gitBridgeEnabled = 'SYNTROFIC_GIT_BRIDGE_ENABLED'
 const pythonEnabled = 'SYNTROFIC_PYTHON_RUNTIME_PLACEHOLDER'
 const aiAvailable = 'SYNTROFIC_AI_AVAILABLE_PLACEHOLDER'
 const pythonVariant = 'SYNTROFIC_PYTHON_VARIANT_PLACEHOLDER'
+const symbolPaletteAvailable = 'SYNTROFIC_SYMBOL_PALETTE_AVAILABLE'
 const preferenceSettings = 'SYNTROFIC_USER_SETTINGS_PLACEHOLDER'
 const preferenceTheme = 'SYNTROFIC_INITIAL_THEME_PLACEHOLDER'
 const learnedWords = 'SYNTROFIC_LEARNED_WORDS_PLACEHOLDER'
 const inactiveTutorials = 'SYNTROFIC_INACTIVE_TUTORIALS_PLACEHOLDER'
+const notificationsPlaceholder = 'SYNTROFIC_NOTIFICATIONS_PLACEHOLDER'
 const projectTags = 'SYNTROFIC_PROJECT_TAGS_PLACEHOLDER'
 const templateCategories = 'SYNTROFIC_TEMPLATE_CATEGORIES'
 const templateEnabled = 'SYNTROFIC_TEMPLATE_ENABLED'
@@ -62,6 +67,7 @@ const adminResult = 'SYNTROFIC_ADMIN_RESULT_PLACEHOLDER'
 const adminOptions = 'SYNTROFIC_ADMIN_OPTIONS_PLACEHOLDER'
 const adminDetail = 'SYNTROFIC_ADMIN_DETAIL_PLACEHOLDER'
 const openInOrigin = 'https://syntrofic-open-in-origin.invalid'
+const siteURLMarker = 'https://syntrofic-site-url.invalid'
 const openInArchive = 'SYNTROFIC_OPEN_IN_ARCHIVE_PLACEHOLDER'
 const openInMessage = 'SYNTROFIC_OPEN_IN_MESSAGE_PLACEHOLDER'
 const openInConfirmation = 'SYNTROFIC_OPEN_IN_CONFIRMATION_PLACEHOLDER'
@@ -149,6 +155,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
   const locals = {
     settings: {
       ...settings,
+      proxyLearn: wikiMetaEnabled,
       i18n: {
         ...settings.i18n,
         persistLocale: true,
@@ -175,7 +182,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       { name: 'System', val: 'system' },
     ],
     tags: projectTags,
-    notifications: [],
+    notifications: notificationsPlaceholder,
     notificationsInstitution: [],
     allInReconfirmNotificationPeriods: [],
     userAffiliations: [],
@@ -217,7 +224,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       isOverleaf: false,
       env: 'production',
       appName: settings.appName,
-      siteUrl: settings.siteUrl,
+      siteUrl: siteURLMarker,
       adminEmail: settings.adminEmail,
       ieeeBrandId: settings.ieeeBrandId,
       emailConfirmationDisabled: true,
@@ -245,7 +252,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
   function render(source, pageLocals, replacements, optionalCommonMarkers = false) {
     runtimeEmitted = false
     const values = { ...locals, ...pageLocals }
-    if (!values.getLoggedInUserId()) values.settings = settings
+    if (!values.getLoggedInUserId()) values.settings = { ...settings, proxyLearn: wikiMetaEnabled }
     let page = pug.renderFile(path.join(webDirectory, source), {
       cache: true, ...values, currentUrlWithQueryParams: values.currentUrl,
     })
@@ -253,6 +260,8 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     const glob = pugRuntime.escape(JSON.stringify(settings.fileIgnorePattern))
     page = page.replaceAll('&quot;canDisplayAdminMenu&quot;:false',
       '&quot;canDisplayAdminMenu&quot;:{{ if .IsAdmin }}true{{ else }}false{{ end }}')
+    page = page.replaceAll('&quot;canDisplayProjectUrlLookup&quot;:false',
+      '&quot;canDisplayProjectUrlLookup&quot;:{{ if .IsAdmin }}true{{ else }}false{{ end }}')
     page = page.replaceAll(/<li\b[^>]*>\s*<a\b[^>]*href="\/learn"[^>]*>[^<]*<\/a>\s*<\/li>/g,
       item => '{{ if .WikiEnabled }}' + item + '{{ end }}')
     page = page.replaceAll(glob, glob.replaceAll('{{', '\\u007b\\u007b'))
@@ -281,6 +290,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       [pugRuntime.escape(JSON.stringify('SYNTROFIC_LINK_URL'))]: '{{ if .LinkedFiles.URL }}true{{ else }}false{{ end }}',
       [pugRuntime.escape(JSON.stringify('SYNTROFIC_LINK_PROJECT_FILE'))]: '{{ if .LinkedFiles.ProjectFile }}true{{ else }}false{{ end }}',
       [pugRuntime.escape(JSON.stringify('SYNTROFIC_LINK_PROJECT_OUTPUT'))]: '{{ if .LinkedFiles.ProjectOutput }}true{{ else }}false{{ end }}',
+      [pugRuntime.escape(JSON.stringify(siteURLMarker))]: '{{ if .PublicURL }}{{ json .PublicURL }}{{ else }}&quot;http://localhost&quot;{{ end }}',
     }
     for (const [marker, expression] of Object.entries({ ...common, ...replacements })) {
       if (!page.includes(marker)) {
@@ -309,6 +319,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
   }, {
     [preferenceSettings]: '{{ json .UserSettings }}',
     [projectTags]: '{{ if .ProjectTags }}{{ json .ProjectTags }}{{ else }}[]{{ end }}',
+    [notificationsPlaceholder]: '{{ if .NotificationsJSON }}{{ .NotificationsJSON }}{{ else }}[]{{ end }}',
     [inactiveTutorials]: '{{ if .Preferences.InactiveTutorials }}{{ json .Preferences.InactiveTutorials }}{{ else }}[]{{ end }}',
   })
   const controller = readFileSync(path.join(webDirectory, 'app/src/Features/Project/ProjectController.mjs'), 'utf8')
@@ -322,6 +333,8 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     initialLoadingScreenTheme: preferenceTheme,
     project_id: projectId,
     projectName,
+    detachRole,
+    ownerHasSharingUpdates,
     user: { inactiveTutorials, toJSON: () => user },
     capabilities: ['SYNTROFIC_TOKEN_CAPABILITIES_PLACEHOLDER'],
     isTokenMember: restrictedTokenVariant,
@@ -342,7 +355,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     showSymbolPalette: true,
     gitBridgeEnabled,
     showTemplatesServerPro: templateManager,
-    symbolPaletteAvailable: true,
+    symbolPaletteAvailable,
     compileSettings: { toJSON: () => compileSettings },
     defaultLatexCompiler: settings.defaultLatexCompiler,
     maxDocLength: settings.max_doc_length,
@@ -356,7 +369,11 @@ function renderLocalizedPages(lang, translate, manifest, output) {
   }
   const editorReplacements = {
     [projectId]: '{{ .Project.ID }}',
+    [`content="${detachRole}"`]: '{{ if .DetachRole }}content="{{ .DetachRole }}"{{ end }}',
+    [`content="${ownerHasSharingUpdates}"`]: '{{ if .Project.SharingLinksEnabled }}content=""{{ end }}',
+    [`content="${wikiMetaEnabled}"`]: '{{ if .WikiEnabled }}content=""{{ end }}',
     [`content="${gitBridgeEnabled}"`]: '{{ if .GitBridgeEnabled }}content=""{{ end }}',
+    [`content="${symbolPaletteAvailable}"`]: '{{ if .SymbolPaletteAvailable }}content=""{{ end }}',
     [`content="${templateManager}"`]: '{{ if .TemplateManager }}content=""{{ end }}',
     [projectName]: '{{ .Project.Name }}',
     [preferenceSettings]: '{{ json .UserSettings }}',
@@ -461,7 +478,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
     [templateTitle]: pugRuntime.escape(translate('template')) + ': {{ .Template.Name }}',
     [templateDetail]: '{{ json .Template }}',
     [`content="${templateManager}"`]: '{{ if .TemplateManager }}content=""{{ end }}',
-    [`&quot;canDisplayAdminMenu&quot;:&quot;${templateManager}&quot;`]: '&quot;canDisplayAdminMenu&quot;:false',
+    [`&quot;canDisplayAdminMenu&quot;:&quot;${templateManager}&quot;`]: '&quot;canDisplayAdminMenu&quot;:{{ if .IsAdmin }}true{{ else }}false{{ end }}',
   }
   const templateDetailPage = render(templateSource + 'template.pug', detailsLocals, detailsMarkers, true)
   const guestTemplateDetailPage = render(templateSource + 'template.pug',

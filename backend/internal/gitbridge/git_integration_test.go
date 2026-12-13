@@ -13,6 +13,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/object"
 )
 
 const testProject = "61d572ebe82bc5c2807a6a61"
@@ -291,5 +294,62 @@ func matchFile(t *testing.T, dir, name string, want []byte) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("content of %s = %q, want %q", name, got, want)
+	}
+}
+
+func TestInitialCloneReplaysLabeledHistory(t *testing.T) {
+	baseTime := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	project := &fixtureProject{
+		snapshot: Snapshot{
+			State:    State{Branch: "main"},
+			Revision: 5,
+			Files:    []File{{Path: "main.tex", Content: []byte("v5 latest")}},
+			History: []HistoryCommit{
+				{
+					Revision: 4, Label: "Submitted draft",
+					Files:   []File{{Path: "main.tex", Content: []byte("v4 submitted")}},
+					Updated: baseTime.Add(2 * time.Hour), AuthorName: "Alice", AuthorEmail: "alice@example.test",
+				},
+				{
+					Revision: 2, Label: "First outline",
+					Files:   []File{{Path: "main.tex", Content: []byte("v2 outline")}},
+					Updated: baseTime, AuthorName: "Alice", AuthorEmail: "alice@example.test",
+				},
+			},
+			Updated: baseTime.Add(4 * time.Hour), AuthorName: "Bob", AuthorEmail: "bob@example.test",
+		},
+	}
+	storage := filepath.Join(t.TempDir(), "git-objects")
+	svc, err := New(storage, func(context.Context, string) (string, error) { return "owner", nil }, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := svc.open(t.Context(), testProject, "owner", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.objects.Close()
+
+	var messages []string
+	cur := plumbing.NewHash(repo.state.Head)
+	for !cur.IsZero() {
+		commit, err := object.GetCommit(repo.objects, cur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages = append(messages, commit.Message)
+		if len(commit.ParentHashes) == 0 {
+			break
+		}
+		cur = commit.ParentHashes[0]
+	}
+	want := []string{"Update from Syntrofic TeX\n", "Label: Submitted draft\n", "Label: First outline\n"}
+	if len(messages) != len(want) {
+		t.Fatalf("commit chain len = %d (%v), want %d (%v)", len(messages), messages, len(want), want)
+	}
+	for i := range want {
+		if messages[i] != want[i] {
+			t.Fatalf("commit[%d].Message = %q, want %q", i, messages[i], want[i])
+		}
 	}
 }

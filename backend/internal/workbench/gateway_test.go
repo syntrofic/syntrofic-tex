@@ -272,3 +272,25 @@ func fixtureSSE(w http.ResponseWriter, lines ...string) {
 		w.(http.Flusher).Flush()
 	}
 }
+
+func TestWorkbenchPolishHelpers(t *testing.T) {
+	sse := "event: message\ndata: {\"id\":1,\"result\":{\"ok\":true}}\n\n"
+	got := mcpSearchResult(strings.NewReader(sse), false)
+	if string(got) != `{"ok":true}` {
+		t.Fatalf("mcpSearchResult body SSE sniff = %q", got)
+	}
+
+	title, body := plainHTML("<html><head><title>Doc</title></head><body><h1>Head</h1><p>First line</p><p>Second line</p></body></html>")
+	if title != "Doc" || body != "Head\nFirst line\nSecond line" {
+		t.Fatalf("plainHTML = (%q, %q)", title, body)
+	}
+
+	condensed := condensedToolOutput("get_file", json.RawMessage(`{"path":"chapters/a.tex"}`), nil)
+	if !strings.Contains(condensed, "chapters/a.tex") {
+		t.Fatalf("condensed get_file missing path: %q", condensed)
+	}
+	condensedCompile := condensedToolOutput("run_compile", nil, json.RawMessage(`{"status":"failure","errors":[{"file":"main.tex","raw":"very bulky raw log"}]}`))
+	if strings.Contains(condensedCompile, "very bulky raw log") || !strings.Contains(condensedCompile, "main.tex") {
+		t.Fatalf("condensed run_compile unexpected: %q", condensedCompile)
+	}
+}

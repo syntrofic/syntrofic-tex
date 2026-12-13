@@ -3,6 +3,9 @@ package admin
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"io"
+	"net/http"
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
@@ -127,4 +130,31 @@ func (s *Service) clearSessions(ctx context.Context, actor auth.User, id string)
 		return auditAction(ctx, tx, actor, "user", id, "clear-sessions", map[string]any{"sessions": revoked})
 	})
 	return current, err
+}
+
+func (s *Service) transferProjectsHTTP(w http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+	if s.config.Projects == nil {
+		return nil, ErrNotFound
+	}
+	var body struct {
+		ToUserID string `json:"toUserId"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	if err := decoder.Decode(&body); err != nil || decoder.Decode(new(any)) != io.EOF || !localID.MatchString(body.ToUserID) {
+		return nil, errBadRequest
+	}
+	fromUserID := r.PathValue("userId")
+	if !localID.MatchString(fromUserID) || fromUserID == body.ToUserID {
+		return nil, errBadRequest
+	}
+	ctx := r.Context()
+	count, err := s.config.Projects.AdminTransferAllProjects(ctx, fromUserID, body.ToUserID, func(tx *sql.Tx, projectIDs []string) error {
+		return auditAction(ctx, tx, actor, "user", fromUserID, "transfer-projects", map[string]any{
+			"toUserId": body.ToUserID, "projectCount": len(projectIDs), "projectIds": projectIDs,
+		})
+	})
+	if err != nil {
+		return nil, mapProjectError(err)
+	}
+	return map[string]int{"projectCount": count}, nil
 }

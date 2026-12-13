@@ -166,3 +166,20 @@ func TestCompileAuxiliariesAcrossRevisions(t *testing.T) {
 	finish(retry, "optimized")
 	assertPreview(retry, input)
 }
+
+func TestIsAuxiliaryFileExtendedAllowlist(t *testing.T) {
+	for _, allowed := range []string{
+		"output.aux", "output.bbl", "output.toc", "output.out", "output.lof", "output.lot",
+		"output.nav", "output.snm", "output.fdb_latexmk",
+		"output.idx", "output.ind", "output.gls", "output.glo", "output.bcf", "output.acn", "output.acr",
+	} {
+		if !IsAuxiliaryFile(allowed) {
+			t.Fatalf("expected %s to be allowed as auxiliary", allowed)
+		}
+	}
+	for _, disallowed := range []string{"output.sh", "output.pdf", "output.log"} {
+		if IsAuxiliaryFile(disallowed) {
+			t.Fatalf("expected %s not to be classified as auxiliary", disallowed)
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -22,6 +23,7 @@ var (
 var client = &http.Client{
 	Timeout: 30 * time.Second,
 	Transport: &http.Transport{
+		Proxy:                  http.ProxyFromEnvironment,
 		DialContext:            dialPublic,
 		TLSHandshakeTimeout:    10 * time.Second,
 		ResponseHeaderTimeout:  15 * time.Second,
@@ -60,7 +62,7 @@ func Fetch(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
 		return nil, ErrUnavailable
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, ErrUnavailable
 	}
 	if response.ContentLength > maxBytes {
@@ -88,10 +90,36 @@ func validURL(address *url.URL) bool {
 		return false
 	}
 	host := strings.TrimSuffix(strings.ToLower(address.Hostname()), ".")
+	if allowedExtraHost(host) {
+		return true
+	}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return publicAddress(ip)
 	}
 	return strings.Contains(host, ".") && !strings.HasSuffix(host, ".localhost") && !strings.HasSuffix(host, ".local")
+}
+
+func allowedExtraHost(host string) bool {
+	raw := os.Getenv("SYNTROFIC_TEX_LINKED_URL_ALLOWED_HOSTS")
+	if raw == "" || host == "" {
+		return false
+	}
+	for entry := range strings.SplitSeq(raw, ",") {
+		entry = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(entry)), ".")
+		if entry == "" {
+			continue
+		}
+		if strings.HasPrefix(entry, ".") {
+			if strings.HasSuffix(host, entry) {
+				return true
+			}
+			continue
+		}
+		if host == entry {
+			return true
+		}
+	}
+	return false
 }
 
 func dialPublic(ctx context.Context, network, address string) (net.Conn, error) {
@@ -99,6 +127,7 @@ func dialPublic(ctx context.Context, network, address string) (net.Conn, error) 
 	if err != nil {
 		return nil, ErrAddress
 	}
+	allowNonPublic := allowedExtraHost(strings.TrimSuffix(strings.ToLower(host), "."))
 	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return nil, ErrUnavailable
@@ -108,7 +137,7 @@ func dialPublic(ctx context.Context, network, address string) (net.Conn, error) 
 	dial := &net.Dialer{Timeout: 5 * time.Second}
 	lastError := ErrAddress
 	for _, ip := range addresses {
-		if !publicAddress(ip) {
+		if !allowNonPublic && !publicAddress(ip) {
 			continue
 		}
 		conn, err := dial.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 )
@@ -55,6 +56,13 @@ func (b *GitProjectBackend) Snapshot(ctx context.Context, projectID, userID stri
 	if err != nil {
 		return gitbridge.Snapshot{}, err
 	}
+	var historySnapshots []rawHistorySnapshot
+	if out.State.Head == "" && out.Revision > 1 {
+		historySnapshots, err = readGitHistorySnapshots(ctx, tx, projectID, out.Revision)
+		if err != nil {
+			return gitbridge.Snapshot{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return gitbridge.Snapshot{}, err
 	}
@@ -75,7 +83,128 @@ func (b *GitProjectBackend) Snapshot(ctx context.Context, projectID, userID stri
 		remaining -= len(content)
 		out.Files = append(out.Files, gitbridge.File{Path: file.path, Content: content})
 	}
+	if len(historySnapshots) > 0 {
+		out.History = make([]gitbridge.HistoryCommit, 0, len(historySnapshots))
+		for _, snap := range historySnapshots {
+			files := make([]gitbridge.File, 0, len(snap.entries))
+			skipped := false
+			for _, item := range snap.entries {
+				data := []byte(item.body)
+				if item.kind == "file" {
+					data, err = b.service.ResolveHistoricalAttachment(ctx, item.asset, item.gitHash, item.imageObject, item.content)
+					if err != nil {
+						skipped = true
+						break
+					}
+				}
+				if len(data) > remaining {
+					skipped = true
+					break
+				}
+				remaining -= len(data)
+				files = append(files, gitbridge.File{Path: item.path, Content: data})
+			}
+			if skipped {
+				break
+			}
+			out.History = append(out.History, gitbridge.HistoryCommit{
+				Revision:    snap.version,
+				Label:       snap.label,
+				Files:       files,
+				Updated:     snap.updated,
+				AuthorName:  snap.authorName,
+				AuthorEmail: snap.authorEmail,
+			})
+		}
+	}
 	return out, nil
+}
+
+type rawHistoryEntry struct {
+	path        string
+	kind        string
+	body        string
+	asset       string
+	gitHash     string
+	imageObject string
+	content     []byte
+}
+
+type rawHistorySnapshot struct {
+	version     int64
+	label       string
+	updated     time.Time
+	authorName  string
+	authorEmail string
+	entries     []rawHistoryEntry
+}
+
+func readGitHistorySnapshots(ctx context.Context, tx *sql.Tx, projectID string, beforeRevision int64) ([]rawHistorySnapshot, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT ON (l.version)
+		       l.version, l.comment, r.changed_at,
+		       coalesce(u.first_name, ''), coalesce(u.last_name, ''), coalesce(u.email, '')
+		  FROM syntrofic_tex.history_labels l
+		  JOIN syntrofic_tex.history_revisions r ON (r.project_id, r.version) = (l.project_id, l.version)
+		  LEFT JOIN syntrofic_tex.users u ON u.id = l.user_id
+		 WHERE l.project_id = $1 AND l.version > 0 AND l.version < $2
+		 ORDER BY l.version ASC, l.created_at ASC, l.id ASC
+		 LIMIT 50`, projectID, beforeRevision)
+	if err != nil {
+		return nil, err
+	}
+	var snaps []rawHistorySnapshot
+	for rows.Next() {
+		var snap rawHistorySnapshot
+		var first, last string
+		if err := rows.Scan(&snap.version, &snap.label, &snap.updated, &first, &last, &snap.authorEmail); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		snap.authorName = strings.TrimSpace(first + " " + last)
+		snaps = append(snaps, snap)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	for i := range snaps {
+		entryRows, err := tx.QueryContext(ctx, `
+			WITH RECURSIVE active AS (
+			    SELECT entry_id, parent_id, kind, name, body, asset, git_hash, image_object_id, content
+			      FROM syntrofic_tex.history_entries
+			     WHERE project_id = $1 AND since_version <= $2 AND (until_version IS NULL OR until_version > $2)
+			), tree AS (
+			    SELECT active.*, ''::text AS pathname FROM active WHERE parent_id IS NULL
+			    UNION ALL
+			    SELECT child.*, CASE WHEN tree.pathname = '' THEN child.name ELSE tree.pathname || '/' || child.name END
+			      FROM tree JOIN active child ON child.parent_id = tree.entry_id
+			)
+			SELECT pathname, kind, coalesce(body, ''), coalesce(asset, ''), coalesce(git_hash, ''),
+			       coalesce(image_object_id, ''), CASE WHEN kind = 'file' THEN content ELSE NULL END
+			  FROM tree
+			 WHERE kind IN ('doc', 'file') AND pathname <> ''
+			 ORDER BY pathname`, projectID, snaps[i].version)
+		if err != nil {
+			return nil, err
+		}
+		for entryRows.Next() {
+			var item rawHistoryEntry
+			if err := entryRows.Scan(&item.path, &item.kind, &item.body, &item.asset, &item.gitHash, &item.imageObject, &item.content); err != nil {
+				_ = entryRows.Close()
+				return nil, err
+			}
+			snaps[i].entries = append(snaps[i].entries, item)
+		}
+		if err := entryRows.Err(); err != nil {
+			_ = entryRows.Close()
+			return nil, err
+		}
+		_ = entryRows.Close()
+	}
+	return snaps, nil
 }
 
 func (b *GitProjectBackend) RecordHead(ctx context.Context, projectID, userID string, expected, next gitbridge.State) error {

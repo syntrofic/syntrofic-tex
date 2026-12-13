@@ -15,12 +15,24 @@ import (
 )
 
 func (s *Service) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /user/personal_info", authenticated(s.personalInfo))
 	mux.HandleFunc("POST /user/settings", authenticated(s.update))
 	mux.HandleFunc("POST /user/settings/locale", authenticated(s.updateLocaleForm))
 	mux.HandleFunc("POST /spelling/learn", authenticated(s.learn))
 	mux.HandleFunc("POST /spelling/unlearn", authenticated(s.unlearn))
 	mux.HandleFunc("POST /tutorial/{tutorialKey}/complete", authenticated(s.updateTutorial(true)))
 	mux.HandleFunc("POST /tutorial/{tutorialKey}/postpone", authenticated(s.updateTutorial(false)))
+}
+
+func (s *Service) personalInfo(w http.ResponseWriter, r *http.Request, _ string) {
+	user, _ := auth.CurrentUser(r.Context())
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"id":         user.ID,
+		"email":      user.Email,
+		"first_name": user.FirstName,
+		"last_name":  user.LastName,
+	})
 }
 
 func (s *Service) updateLocaleForm(w http.ResponseWriter, r *http.Request, user string) {

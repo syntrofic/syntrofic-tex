@@ -67,9 +67,6 @@ func (s *Service) addCompileTools(server *mcp.Server) {
 	addTool(server, "get_output_file_link", "Get a download link for a compile artifact, with a five-minute expiry. The default is output.pdf.",
 		func(ctx context.Context, input outputLinkInput) (any, error) {
 			actor := requestActor(ctx)
-			if actor.Restricted {
-				return nil, errors.New("project access denied")
-			}
 			if len(s.downloadKey) == 0 {
 				return nil, errors.New("compile download links are unavailable")
 			}
@@ -155,15 +152,32 @@ func validCompileBuildID(id string) bool {
 func (s *Service) downloadOutputFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	if s.editorOpen != nil {
+		open, err := s.editorOpen(r.Context())
+		if err != nil || !open {
+			http.Error(w, "Syntrofic TeX is currently down for maintenance.", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	claims, ok := compileDownloadClaims(s.downloadKey, r.PathValue("token"), r.PathValue("projectID"), time.Now())
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	_, restricted, err := s.projects.ProjectRole(r.Context(), claims.UserID, claims.ProjectID)
-	if err != nil || restricted {
+	if _, _, err := s.projects.ProjectRole(r.Context(), claims.UserID, claims.ProjectID); err != nil {
 		http.NotFound(w, r)
 		return
+	}
+	if s.db != nil {
+		err := consumeToolRate(r.Context(), actor{ProjectID: claims.ProjectID, UserID: claims.UserID, service: s}, "download_output_file")
+		if errors.Is(err, errRateLimited) {
+			http.Error(w, err.Error(), http.StatusTooManyRequests)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 	}
 	s.compile.DownloadProjectBuildArtifact(w, r, claims.UserID, claims.ProjectID, claims.BuildID, claims.File)
 }

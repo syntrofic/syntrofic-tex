@@ -26,9 +26,10 @@ const (
 )
 
 var (
-	errReconnect = errors.New("reference account must be linked again")
-	errRemote    = errors.New("reference provider is unavailable")
-	errTooLarge  = errors.New("reference export is too large")
+	errReconnect   = errors.New("reference account must be linked again")
+	errRateLimited = errors.New("reference provider rate limited")
+	errRemote      = errors.New("reference provider is unavailable")
+	errTooLarge    = errors.New("reference export is too large")
 )
 
 type OAuthClient struct {

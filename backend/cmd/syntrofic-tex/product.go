@@ -3,22 +3,27 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/chat"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/dropboxsync"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitaccess"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/notifications"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/openin"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projectmcp"
@@ -74,6 +79,9 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	if err != nil {
 		return nil, err
 	}
+	notificationService := notifications.New(db)
+	notificationService.Register(router)
+	projectService.SetNotifier(notificationService.Create)
 	documents := collaboration.NewStore(db)
 	projectGit := projectService.GitProjectBackend(documents.ReplaceGitDocumentInTx)
 	liveEditor := realtime.New(ctx, projectService, documents, identity)
@@ -140,7 +148,7 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		return nil, fmt.Errorf("configure reference integrations: %w", err)
 	}
 	referenceService.Register(router)
-	remoteGit, err := newRemoteGit(db, projectGit)
+	remoteGit, err := newRemoteGit(db, projectGit, connections.HTTPClient(connstats.RemoteGit, nil))
 	if err != nil {
 		return nil, fmt.Errorf("configure remote Git synchronization: %w", err)
 	}
@@ -148,12 +156,15 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	if err != nil {
 		return nil, fmt.Errorf("configure Dropbox: %w", err)
 	}
-	ai, err := newWorkbench(db)
+	if dropbox != nil {
+		dropbox.SetNotifier(notificationService.Create)
+	}
+	ai, err := newWorkbench(db, connections.HTTPClient(connstats.AI, nil))
 	if err != nil {
 		return nil, fmt.Errorf("configure AI workbench: %w", err)
 	}
 	ai.Register(router)
-	registerErrorAssistant(router, projectService, ai)
+	registerErrorAssistant(router, db, projectService, ai)
 	canUseWorkbench := func(ctx context.Context, user string) (bool, error) {
 		if !ai.Configured() {
 			return false, nil
@@ -174,9 +185,13 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 			features[name+"Sync"] = remoteGit.Enabled(name)
 			remoteGitURLs[name] = remoteGit.URL(name)
 		}
+	} else {
+		remotesync.RegisterUnlinkOnly(router, db, projectGit)
 	}
 	if dropbox != nil {
 		dropbox.Register(router)
+	} else {
+		dropboxsync.RegisterUnlinkOnly(router, db)
 	}
 	registerMessages(router, db, userID, features, canUseWorkbench)
 	collaboration.Register(router, documents, projectService, userID)
@@ -207,8 +222,9 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	var gallery *templates.Service
 	templateManagers := os.Getenv("SYNTROFIC_TEX_TEMPLATE_MANAGER_IDS")
 	if templateManagers != "" || os.Getenv("SYNTROFIC_TEX_ENABLE_TEMPLATES") == "true" {
+		mergedManagers := strings.TrimSpace(templateManagers + "," + os.Getenv("SYNTROFIC_TEX_ADMIN_USER_IDS"))
 		gallery, err = templates.New(db, projectService, compilations.TemplateBuild, compilations.RenderTemplatePreviews,
-			templateManagers, os.Getenv("SYNTROFIC_TEX_TEMPLATE_CATEGORIES"))
+			mergedManagers, os.Getenv("SYNTROFIC_TEX_TEMPLATE_CATEGORIES"))
 		if err != nil {
 			return nil, fmt.Errorf("configure template gallery: %w", err)
 		}
@@ -238,6 +254,7 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		pages.SetPandocConversions(pandocConversionsEnabled())
 		pages.SetPythonEnabled(pythonRunsEnabled())
 		pages.SetGitBridgeEnabled(gitBridgeEnabled)
+		pages.SetPublicURL(os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"))
 		pages.SetReferenceAccounts(referenceService.Linked)
 		pages.SetLinkedFileFeatures(webpages.LinkedFileFeatures{
 			URL:           referenceService.LinkedFileEnabled(references.LinkedURL),
@@ -245,12 +262,24 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 			ProjectOutput: referenceService.LinkedFileEnabled(references.LinkedProjectOutput),
 		})
 		pages.SetProjectTags(projectService.ListTags)
+		pages.SetNotifications(func(ctx context.Context, user string) (string, error) {
+			items, err := notificationService.List(ctx, user)
+			if err != nil {
+				return "", err
+			}
+			encoded, err := json.Marshal(items)
+			return string(encoded), err
+		})
 		if admins != nil {
 			if err := registerAdminPages(router, pages, admins); err != nil {
 				return nil, fmt.Errorf("configure original admin pages: %w", err)
 			}
 		}
 		pages.SetWorkbenchAccess(canUseWorkbench)
+		pages.SetSymbolPalette(func(ctx context.Context, user string) (bool, error) {
+			eff, err := accountfeatures.ForUser(ctx, db, user, 180)
+			return eff.SymbolPalette, err
+		})
 		pages.SetRemoteGitURLs(remoteGitURLs)
 		if dropbox != nil {
 			pages.SetDropboxSettings(dropbox.AppName(), dropbox.TakeFlash)
@@ -293,6 +322,7 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	}
 	go prefill.Run(ctx)
 	liveEditor.ConfigureMaintenance(siteOperations)
+	liveEditor.ConfigureCluster(db, os.Getenv("SYNTROFIC_TEX_DATABASE_URL"))
 	browserCSRF := func(r *http.Request) string {
 		if r.Method == http.MethodPost && r.URL.Path == "/docs" {
 			return "" // The external form stages requests. The resume form checks CSRF itself.
@@ -308,7 +338,8 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	public.Handle("/", browser)
 	mcpConfig := projectmcp.Config{
 		PublicURL: os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"), DownloadKey: downloadKey,
-		Projects: projectService, Documents: documents, Review: review, History: projectHistory,
+		EditorOpen: siteOperations.EditorOpen,
+		Projects:   projectService, Documents: documents, Review: review, History: projectHistory,
 		Chat: projectChat, Compile: compilations,
 	}
 	if admins != nil {

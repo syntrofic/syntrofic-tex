@@ -27,14 +27,23 @@ func (s *Service) projectReviewPayload(ctx context.Context, project projects.Pro
 // PublishTrackedChanges runs under the project event lock after a reviewer
 // accepts marks or an editor rejects them through the review panel.
 func (s *Service) PublishTrackedChanges(ctx context.Context, project, document, author string, result collaboration.CommitResult) {
-	s.mu.Lock()
-	var clients []*peer
-	if room := s.rooms[project]; room != nil {
-		for _, client := range room.peers {
-			clients = append(clients, client)
-		}
+	s.deliverTrackedChanges(ctx, project, document, author, result)
+	s.publishCluster(ctx, "tracked", project, "", author, "", false, clusterTrackedPayload{
+		Document:       document,
+		Changed:        result.Changed,
+		Before:         result.Before,
+		After:          result.After,
+		Version:        result.Version,
+		Tracked:        result.Tracked,
+		TrackedChanged: result.TrackedChanged,
+	})
+}
+
+func (s *Service) deliverTrackedChanges(ctx context.Context, project, document, author string, result collaboration.CommitResult) {
+	clients := s.roomPeers(project)
+	if len(clients) == 0 {
+		return
 	}
-	s.mu.Unlock()
 	var legacy []textops.Operation
 	for _, client := range clients {
 		if !s.activeSession(ctx, client) {

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 )
 
 func (s *Service) registerGuestLinkRoutes(mux *http.ServeMux, userID func(*http.Request) (string, bool)) {
@@ -23,6 +25,43 @@ func (s *Service) registerGuestLinkRoutes(mux *http.ServeMux, userID func(*http.
 	register("POST /project/{projectID}/share/validate", s.validateLinkHTTP, s.validateGuestLinkHTTP)
 	register("POST /read/{legacyToken}/grant", s.grantLegacyHTTP(true), s.grantLegacyGuestHTTP(true))
 	register("POST /{legacyToken}/grant", s.grantLegacyHTTP(false), s.grantLegacyGuestHTTP(false))
+	for _, prefix := range []string{"/project", "/Project"} {
+		mux.HandleFunc("GET "+prefix+"/{projectID}/sharing-updates", s.sharingUpdatesPageHTTP)
+		mux.HandleFunc("POST "+prefix+"/{projectID}/sharing-updates/join", s.sharingUpdatesActionHTTP)
+		mux.HandleFunc("POST "+prefix+"/{projectID}/sharing-updates/view", s.sharingUpdatesActionHTTP)
+	}
+}
+
+func (s *Service) sharingUpdatesPageHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "private, no-store")
+	projectID := r.PathValue("projectID")
+	principal, ok := auth.ProjectUserID(r.Context(), projectID)
+	if !ok || invalidOwner(principal) != nil {
+		http.Redirect(w, r, "/login", http.StatusFound)
+		return
+	}
+	if _, err := s.OpenProject(r.Context(), principal, projectID); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	http.Redirect(w, r, "/project/"+url.PathEscape(projectID), http.StatusFound)
+}
+
+func (s *Service) sharingUpdatesActionHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "private, no-store")
+	projectID := r.PathValue("projectID")
+	principal, ok := auth.ProjectUserID(r.Context(), projectID)
+	if !ok || invalidOwner(principal) != nil {
+		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+		return
+	}
+	if _, err := s.OpenProject(r.Context(), principal, projectID); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Service) validateGuestLinkHTTP(w http.ResponseWriter, r *http.Request) {

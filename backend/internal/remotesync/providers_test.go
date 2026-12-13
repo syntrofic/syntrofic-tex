@@ -139,3 +139,26 @@ func TestEmptyGitHubWebURLSelectsPublicHosts(t *testing.T) {
 		t.Fatalf("API URL = %q", got)
 	}
 }
+
+func TestSelfHostedInsecureHTTPAndProxyValidation(t *testing.T) {
+	public, err := url.Parse("https://editor.example.test")
+	check(t, err)
+	if _, err := newProvider(public, ProviderConfig{
+		Name: Gitea, WebURL: "http://gitea.internal:3000", ClientID: "c", ClientSecret: "s",
+	}); err == nil {
+		t.Fatal("expected http:// non-loopback URL to be rejected without AllowInsecureHTTP")
+	}
+	p, err := newProvider(public, ProviderConfig{
+		Name: Gitea, WebURL: "http://gitea.internal:3000", ClientID: "c", ClientSecret: "s",
+		AllowInsecureHTTP: true, ProxyURL: "http://proxy.internal:8080",
+	})
+	check(t, err)
+	if p.web.String() != "http://gitea.internal:3000" || p.api.String() != "http://gitea.internal:3000/api/v1" || p.httpClient == nil {
+		t.Fatalf("unexpected provider config: web=%s api=%s client=%v", p.web, p.api, p.httpClient)
+	}
+	if _, err := newProvider(public, ProviderConfig{
+		Name: Gitea, WebURL: "https://gitea.example.test", ClientID: "c", ClientSecret: "s", ProxyURL: "ftp://bad-proxy",
+	}); err == nil {
+		t.Fatal("expected invalid proxy URL to fail")
+	}
+}

@@ -145,10 +145,40 @@ func (s *Service) runOne(ctx context.Context) error {
 	err = s.syncAccount(job, userID)
 	finished, finish := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer finish()
+	retry, permanent, revoked := classifySyncError(err)
+	if revoked {
+		if unlinkErr := s.unlink(finished, userID); unlinkErr != nil {
+			err = errors.Join(err, unlinkErr)
+		} else {
+			_ = s.setFlash(finished, userID, "dropbox_unlinked_error", "", false)
+			if s.notify != nil {
+				_ = s.notify(finished, userID, "dropbox-unlinked", "dropbox_unlinked_error", nil)
+			}
+		}
+		return err
+	}
+	if errors.Is(err, errFilesConflict) && s.notify != nil {
+		_ = s.notify(finished, userID, "dropbox-files-conflict", "dropbox_files_conflict", nil)
+	}
 	_, stateErr := s.db.ExecContext(finished, `
 		UPDATE syntrofic_tex.dropbox_jobs SET running_until=NULL,running_token=NULL,
 		 next_run=CASE WHEN generation<>$2 THEN now() ELSE now()+interval '1 minute' END,
-		 pending=(generation<>$2 OR $3),failed=(generation=$2 AND $3)
-		 WHERE user_id=$1 AND running_token=$4`, userID, generation, err != nil, lease)
+		 pending=(generation<>$2 OR $3),failed=(generation=$2 AND $4)
+		 WHERE user_id=$1 AND running_token=$5`, userID, generation, retry, permanent, lease)
 	return errors.Join(err, stateErr)
+}
+
+func classifySyncError(err error) (retry, permanent, revoked bool) {
+	switch {
+	case err == nil:
+		return false, false, false
+	case isAuthRevoked(err):
+		return false, false, true
+	case errors.Is(err, errUnlinked):
+		return false, false, false
+	case errors.Is(err, errFilesConflict), errors.Is(err, projects.ErrInvalid), errors.Is(err, errLimit):
+		return false, true, false
+	default:
+		return true, true, false
+	}
 }

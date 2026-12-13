@@ -34,15 +34,16 @@ var (
 const guestIssuer = "syntrofic:project-guest"
 
 type Config struct {
-	IDs               string
-	Workbench         *workbench.Service
-	Projects          *projects.Service
-	History           *history.Service
-	Gallery           *templates.Service
-	ImageNames        []ImageName
-	SiteOperations    *siteops.Service
-	DisconnectEditors func()
-	SocketGroups      func() []connstats.Group
+	IDs                 string
+	AllowOpenAnyProject bool
+	Workbench           *workbench.Service
+	Projects            *projects.Service
+	History             *history.Service
+	Gallery             *templates.Service
+	ImageNames          []ImageName
+	SiteOperations      *siteops.Service
+	DisconnectEditors   func()
+	SocketGroups        func() []connstats.Group
 }
 
 type Service struct {
@@ -71,6 +72,10 @@ func New(db *sql.DB, config Config) (*Service, error) {
 
 func (s *Service) IsAdmin(id string) bool {
 	return s != nil && s.ids[id]
+}
+
+func (s *Service) AllowOpenAnyProject() bool {
+	return s != nil && s.config.AllowOpenAnyProject
 }
 
 func (s *Service) requireAdmin(ctx context.Context) (auth.User, error) {

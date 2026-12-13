@@ -34,7 +34,8 @@ func newAdmin(db *sql.DB, projectService *projects.Service, ai *workbench.Servic
 		images = append(images, admin.ImageName{ImageName: profile.Name, ImageDesc: profile.Description})
 	}
 	return admin.New(db, admin.Config{
-		IDs: ids, Projects: projectService, Workbench: ai, Gallery: gallery, History: projectHistory, ImageNames: images,
+		IDs: ids, AllowOpenAnyProject: os.Getenv("SYNTROFIC_TEX_ADMIN_OPEN_ANY_PROJECT") == "true",
+		Projects: projectService, Workbench: ai, Gallery: gallery, History: projectHistory, ImageNames: images,
 		SiteOperations: siteOperations, DisconnectEditors: disconnectEditors, SocketGroups: socketGroups,
 	})
 }
@@ -56,7 +57,7 @@ func registerAdminPages(router *http.ServeMux, pages *webpages.Service, admins *
 				user, err = admins.UserPage(ctx, id)
 				page.Detail = user
 				page.Options = admin.UsersOptions{
-					SessionUserID: user.SessionUserID, CasdoorManaged: true, ProjectAdminRestricted: true,
+					SessionUserID: user.SessionUserID, CasdoorManaged: true, ProjectAdminRestricted: !admins.AllowOpenAnyProject(),
 					CanPurgeProjects: true,
 				}
 			case "admin-projects":
