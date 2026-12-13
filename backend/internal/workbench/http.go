@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
@@ -167,7 +168,5 @@ func writeError(w http.ResponseWriter, status int, message string) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	_ = httpapp.WriteJSON(w, status, body)
 }

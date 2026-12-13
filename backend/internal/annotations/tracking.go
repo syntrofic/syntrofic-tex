@@ -13,6 +13,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -35,7 +36,7 @@ func (s *Service) TrackSettings(ctx context.Context, project string) (map[string
 
 func (s *Service) withProjectEvents(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, signedIn := auth.UserID(r.Context()); !signedIn || !objectID.MatchString(r.PathValue("projectID")) || s.lockEvents == nil {
+		if _, signedIn := auth.UserID(r.Context()); !signedIn || !objectid.Valid(r.PathValue("projectID")) || s.lockEvents == nil {
 			next(w, r)
 			return
 		}
@@ -71,7 +72,7 @@ func (s *Service) setTrackChanges(w http.ResponseWriter, r *http.Request, tx *sq
 		return err
 	}
 	for member := range input.Members {
-		if !objectID.MatchString(member) {
+		if !objectid.Valid(member) {
 			return projects.ErrInvalid
 		}
 	}
@@ -118,7 +119,7 @@ func (s *Service) resolveChanges(reject bool) handler {
 			return err
 		}
 		for _, id := range input.IDs {
-			if !objectID.MatchString(id) {
+			if !objectid.Valid(id) {
 				return projects.ErrInvalid
 			}
 		}

@@ -7,6 +7,8 @@ import (
 	"net/http"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 )
 
 func (s *Service) Register(mux *http.ServeMux) {
@@ -21,7 +23,7 @@ func (s *Service) requireUser(handle func(http.ResponseWriter, *http.Request, st
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		userID, ok := auth.UserID(r.Context())
-		if !ok || !objectID.MatchString(userID) {
+		if !ok || !objectid.Valid(userID) {
 			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 			return
 		}
@@ -93,7 +95,5 @@ func (s *Service) saveProjectPrefsHTTP(w http.ResponseWriter, r *http.Request, u
 }
 
 func writeJSON(w http.ResponseWriter, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_ = json.NewEncoder(w).Encode(body)
+	_ = httpapp.WriteJSON(w, http.StatusOK, body)
 }

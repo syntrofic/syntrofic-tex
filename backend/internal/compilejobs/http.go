@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -224,8 +225,7 @@ func writeJSON(w http.ResponseWriter, value response) {
 	if value.OutputFiles == nil {
 		value.OutputFiles = []outputFile{}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(value)
+	_ = httpapp.WriteJSON(w, http.StatusOK, value)
 }
 
 func writeHTTPError(w http.ResponseWriter, err error) {

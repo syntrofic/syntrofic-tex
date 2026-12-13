@@ -3,6 +3,7 @@ package projects
 import (
 	"context"
 	"database/sql"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"slices"
 	"strings"
 	"time"
@@ -41,7 +42,7 @@ func (s *Service) dashboard(ctx context.Context, userID string, q dashboardQuery
 	if q.Sort.Order != "" && q.Sort.Order != "asc" && q.Sort.Order != "desc" {
 		return nil, ErrInvalid
 	}
-	if q.Page.Size != nil && *q.Page.Size < 1 || q.Page.LastID != "" && !objectID.MatchString(q.Page.LastID) {
+	if q.Page.Size != nil && *q.Page.Size < 1 || q.Page.LastID != "" && !objectid.Valid(q.Page.LastID) {
 		return nil, ErrInvalid
 	}
 

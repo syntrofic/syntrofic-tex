@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -17,13 +16,12 @@ import (
 	"github.com/Deln0r/ygo"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/reviewhistory"
 )
 
 const maxMessageBytes = 32 << 10
-
-var objectID = regexp.MustCompile(`^[0-9a-f]{24}$`)
 
 type access struct {
 	project, user, role string
@@ -65,7 +63,7 @@ func (s *Service) handle(write bool, next handler) http.HandlerFunc {
 		}
 		w.Header().Set("Cache-Control", "private, no-store")
 		for _, field := range []string{"projectID", "documentID", "threadID", "messageID"} {
-			if id := r.PathValue(field); id != "" && !objectID.MatchString(id) {
+			if id := r.PathValue(field); id != "" && !objectid.Valid(id) {
 				http.NotFound(w, r)
 				return
 			}
@@ -140,7 +138,7 @@ func readMessage(w http.ResponseWriter, r *http.Request) (commentInput, error) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*maxMessageBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&result); err != nil || decoder.Decode(new(any)) != io.EOF || !validMessage(result.Content) ||
-		(result.Document != "" && !objectID.MatchString(result.Document)) || (result.Document != "") != (result.Anchor != nil) {
+		(result.Document != "" && !objectid.Valid(result.Document)) || (result.Document != "") != (result.Anchor != nil) {
 		return result, projects.ErrInvalid
 	}
 	return result, nil

@@ -2,8 +2,6 @@ package projects
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,6 +11,8 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/secretbox"
 )
 
 var (
@@ -88,12 +88,8 @@ func (s *Service) legacyDigest(domain, token string) []byte {
 	return mac.Sum(nil)
 }
 
-func (s *Service) legacyCipher() (cipher.AEAD, error) {
-	block, err := aes.NewCipher(s.legacyDigest("seal", ""))
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCMWithRandomNonce(block)
+func (s *Service) legacyCipher() (*secretbox.Box, error) {
+	return secretbox.NewFromBytes(s.legacyDigest("seal", ""))
 }
 
 // ImportLegacyLinks stores established source links with the same key and
@@ -125,14 +121,14 @@ func (s *Service) ImportLegacyLinks(ctx context.Context, tx *sql.Tx, projectID, 
 	return err
 }
 
-func (s *Service) insertLegacyTokens(ctx context.Context, tx *sql.Tx, seal cipher.AEAD, projectID string, tokens legacyTokens) (bool, error) {
+func (s *Service) insertLegacyTokens(ctx context.Context, tx *sql.Tx, seal *secretbox.Box, projectID string, tokens legacyTokens) (bool, error) {
 	encoded, err := json.Marshal(tokens)
 	if err != nil {
 		return false, err
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_legacy_links (project_id,read_digest,edit_digest,sealed_tokens)
 		VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, projectID, s.legacyDigest("read", tokens.ReadOnly),
-		s.legacyDigest("edit", tokens.ReadAndWrite), seal.Seal(nil, nil, encoded, []byte(projectID)))
+		s.legacyDigest("edit", tokens.ReadAndWrite), seal.Seal(encoded, []byte(projectID)))
 	if err != nil {
 		return false, err
 	}
@@ -188,7 +184,7 @@ func (s *Service) legacyTokens(ctx context.Context, userID, projectID string) (l
 		if err != nil {
 			return err
 		}
-		plain, err := seal.Open(nil, nil, sealed, []byte(projectID))
+		plain, err := seal.Open(sealed, []byte(projectID))
 		if err != nil {
 			return err
 		}

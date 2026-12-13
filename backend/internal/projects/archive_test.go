@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
@@ -148,7 +149,7 @@ func TestProjectZIPArchiveImport(t *testing.T) {
 	)
 	w := doUpload(archive)
 	var result uploadResult
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || !result.Success || !objectID.MatchString(result.ProjectID) {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || !result.Success || !objectid.Valid(result.ProjectID) {
 		t.Fatalf("upload failed %d %s", w.Code, w.Body.String())
 	}
 	snapshot, err := service.Snapshot(ctx, userID, result.ProjectID)

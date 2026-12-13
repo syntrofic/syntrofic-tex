@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"net/url"
 	"strings"
 )
@@ -42,7 +43,7 @@ func (s *Service) AdminProjectIDFromLink(ctx context.Context, search string) (st
 // AdminSetProjectDeleted changes the state of a project after the caller has
 // verified its administrator. Its audit callback shares the project transaction.
 func (s *Service) AdminSetProjectDeleted(ctx context.Context, actorID, projectID string, deleted bool, audit func(*sql.Tx) error) (string, error) {
-	if !objectID.MatchString(projectID) || !objectID.MatchString(actorID) || audit == nil {
+	if !objectid.Valid(projectID) || !objectid.Valid(actorID) || audit == nil {
 		return "", ErrInvalid
 	}
 	defer s.lockTree(projectID)()

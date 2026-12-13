@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 )
 
 var tagColor = regexp.MustCompile(`^(#[a-fA-F0-9]{6}|hsl\([0-9]{1,3}, 70%, 45%\))$`)
@@ -101,7 +102,7 @@ func (s *Service) createTagHTTP(w http.ResponseWriter, r *http.Request, userID s
 func (s *Service) editTagHTTP(rename bool) endpoint {
 	return func(w http.ResponseWriter, r *http.Request, userID string) error {
 		tagID := r.PathValue("tagID")
-		if !objectID.MatchString(tagID) {
+		if !objectid.Valid(tagID) {
 			return ErrNotFound
 		}
 		var input tagRequest
@@ -121,7 +122,7 @@ func (s *Service) editTagHTTP(rename bool) endpoint {
 
 func (s *Service) deleteTagHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
 	tagID := r.PathValue("tagID")
-	if !objectID.MatchString(tagID) {
+	if !objectid.Valid(tagID) {
 		return ErrNotFound
 	}
 	res, err := s.db.ExecContext(r.Context(), `DELETE FROM syntrofic_tex.project_tags WHERE user_id=$1 AND id=$2`, userID, tagID)
@@ -146,7 +147,7 @@ func writeTagMutation(w http.ResponseWriter, res sql.Result, err error) error {
 func (s *Service) updateTagProjectsHTTP(add, multiple bool) endpoint {
 	return func(w http.ResponseWriter, r *http.Request, userID string) error {
 		tagID := r.PathValue("tagID")
-		if !objectID.MatchString(tagID) {
+		if !objectid.Valid(tagID) {
 			return ErrNotFound
 		}
 		var input struct {
@@ -160,7 +161,7 @@ func (s *Service) updateTagProjectsHTTP(add, multiple bool) endpoint {
 			input.IDs = []string{r.PathValue("projectID")}
 		}
 		for _, projectID := range input.IDs {
-			if !objectID.MatchString(projectID) {
+			if !objectid.Valid(projectID) {
 				return ErrInvalid
 			}
 		}

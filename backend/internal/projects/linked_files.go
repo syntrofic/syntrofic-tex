@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"path"
 	"strings"
 	"time"
@@ -70,7 +71,7 @@ func (s *Service) LinkedReference(ctx context.Context, userID, projectID, fileID
 func readLinkedReference(ctx context.Context, query interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, projectID, fileID string) (entry, error) {
-	if !objectID.MatchString(fileID) {
+	if !objectid.Valid(fileID) {
 		return entry{}, ErrNotFound
 	}
 	var linked []byte

@@ -4,17 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"regexp"
-)
 
-var auditTargetID = regexp.MustCompile(`^[0-9a-f]{24}$`)
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+)
 
 type AuditExecutor interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
 func RecordAudit(ctx context.Context, db AuditExecutor, targetType, targetID, operation, initiatorID, initiatorEmail, ipAddress string, info any) error {
-	if db == nil || !auditTargetID.MatchString(targetID) {
+	if db == nil || !objectid.Valid(targetID) {
 		return nil
 	}
 	var details []byte

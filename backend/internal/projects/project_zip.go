@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"io"
 	"mime"
 	"net/http"
@@ -17,7 +18,7 @@ import (
 func (s *Service) downloadProjectsZIP(w http.ResponseWriter, r *http.Request, userID string) error {
 	ids := strings.Split(r.URL.Query().Get("project_ids"), ",")
 	for _, projectID := range ids {
-		if !objectID.MatchString(projectID) {
+		if !objectid.Valid(projectID) {
 			return ErrInvalid
 		}
 	}

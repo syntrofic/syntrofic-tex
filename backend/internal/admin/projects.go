@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -109,7 +110,7 @@ var projectPath = regexp.MustCompile(`^/(?:admin/)?project/([0-9a-f]{24})/?$`)
 var texLiveYear = regexp.MustCompile(`(?:^|[/:-])((?:19|20)[0-9]{2})(?:[-._]|$)`)
 
 func projectIDFromSearch(search string) string {
-	if localID.MatchString(strings.ToLower(search)) {
+	if objectid.Valid(strings.ToLower(search)) {
 		return strings.ToLower(search)
 	}
 	address, err := url.Parse(search)
@@ -243,7 +244,7 @@ func (s *Service) ProjectPage(ctx context.Context, id string) (ProjectDetailsPag
 	if err != nil {
 		return ProjectDetailsPage{}, err
 	}
-	if !localID.MatchString(id) {
+	if !objectid.Valid(id) {
 		return ProjectDetailsPage{}, ErrNotFound
 	}
 	result := ProjectDetailsPage{

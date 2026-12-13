@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"io"
 	"log/slog"
 	"net/http"
@@ -95,7 +96,7 @@ func editorUploadDestination(r *http.Request) (uploadDestination, error) {
 	if target.parentID == "" {
 		target.parentID = get("targetFolderId")
 	}
-	if target.parentID != "" && !objectID.MatchString(target.parentID) {
+	if target.parentID != "" && !objectid.Valid(target.parentID) {
 		return target, errUploadFolder
 	}
 	if len(r.MultipartForm.Value["relativePath"]) > 1 {
@@ -158,7 +159,7 @@ func (s *Service) uploadEditorFile(w http.ResponseWriter, r *http.Request, userI
 }
 
 func (s *Service) checkUploadAccess(ctx context.Context, userID, projectID string) error {
-	if !objectID.MatchString(projectID) {
+	if !objectid.Valid(projectID) {
 		return ErrNotFound
 	}
 	var role string

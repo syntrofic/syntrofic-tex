@@ -2,18 +2,14 @@ package references
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"database/sql"
-	"encoding/base64"
 	"errors"
-	"net"
 	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/secretbox"
 )
 
 const (
@@ -48,7 +44,7 @@ type Config struct {
 type Service struct {
 	db          *sql.DB
 	projects    *projects.Service
-	cipher      cipher.AEAD
+	cipher      *secretbox.Box
 	providers   map[string]provider
 	fileSources fileSources
 }
@@ -94,28 +90,18 @@ func New(db *sql.DB, projectService *projects.Service, config Config) (*Service,
 		mendeley && (config.Mendeley.ID == "" || config.Mendeley.Secret == "") {
 		return nil, errors.New("reference integrations need a client ID and secret for each enabled provider")
 	}
-	key, err := base64.RawURLEncoding.DecodeString(config.EncryptionKey)
-	if err != nil || len(key) != 32 {
+	box, err := secretbox.NewFromBase64(config.EncryptionKey)
+	if err != nil {
 		return nil, errors.New("reference integrations need a 32-byte base64url encryption key")
 	}
-	block, err := aes.NewCipher(key)
+	s.cipher = box
+	public, err := httpapp.PublicOrigin(config.PublicURL)
 	if err != nil {
-		return nil, err
-	}
-	s.cipher, err = cipher.NewGCMWithRandomNonce(block)
-	if err != nil {
-		return nil, err
-	}
-	site, err := url.Parse(config.PublicURL)
-	if err != nil || site.Hostname() == "" || site.User != nil || site.RawQuery != "" || site.ForceQuery ||
-		site.Fragment != "" || site.Path != "" && site.Path != "/" {
+		if errors.Is(err, httpapp.ErrInsecureOrigin) {
+			return nil, errors.New("reference OAuth callbacks require HTTPS outside loopback")
+		}
 		return nil, errors.New("reference integrations need a public origin for OAuth callbacks")
 	}
-	ip := net.ParseIP(site.Hostname())
-	if site.Scheme != "https" && !(site.Scheme == "http" && (site.Hostname() == "localhost" || ip.IsLoopback())) {
-		return nil, errors.New("reference OAuth callbacks require HTTPS outside loopback")
-	}
-	public := strings.TrimSuffix(site.String(), "/")
 	client := &http.Client{}
 	if config.HTTPClient != nil {
 		*client = *config.HTTPClient

@@ -3,14 +3,14 @@ package remotesync
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
@@ -63,7 +63,7 @@ func registerUnlinkRoutes(mux *http.ServeMux, db *sql.DB, projects ProjectBacken
 		}))
 		mux.HandleFunc("DELETE "+project, authRoute(func(w http.ResponseWriter, r *http.Request, user string) {
 			id := r.PathValue("projectID")
-			if !projectID.MatchString(id) {
+			if !objectid.Valid(id) {
 				respondError(w, gitbridge.ErrNotFound, "")
 				return
 			}
@@ -196,7 +196,7 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 func projectRoute(fn func(http.ResponseWriter, *http.Request, string, string)) route {
 	return func(w http.ResponseWriter, r *http.Request, user string) {
 		id := r.PathValue("projectID")
-		if !projectID.MatchString(id) {
+		if !objectid.Valid(id) {
 			respondError(w, gitbridge.ErrNotFound, "")
 			return
 		}
@@ -205,8 +205,7 @@ func projectRoute(fn func(http.ResponseWriter, *http.Request, string, string)) r
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, target any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	if decoder.Decode(target) != nil || decoder.Decode(new(any)) != io.EOF {
+	if err := httpapp.ReadJSON(w, r, 1<<20, target); err != nil {
 		respondError(w, gitbridge.ErrInvalid, "")
 		return false
 	}
@@ -222,9 +221,7 @@ func respondResult(w http.ResponseWriter, value any, err error) {
 }
 
 func respond(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	_ = httpapp.WriteJSON(w, status, value)
 }
 
 func respondError(w http.ResponseWriter, err error, key string) {

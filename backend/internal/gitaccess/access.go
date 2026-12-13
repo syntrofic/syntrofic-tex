@@ -6,13 +6,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"math/big"
 	"regexp"
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
@@ -28,7 +28,6 @@ var (
 	errTokenLimit   = errors.New("Personal access token count limit reached")
 	errNotFound     = errors.New("Token not found")
 	tokenFormat     = regexp.MustCompile(`^olp_[a-zA-Z0-9]{36}$`)
-	tokenID         = regexp.MustCompile(`^[0-9a-f]{24}$`)
 )
 
 type Service struct {
@@ -119,8 +118,6 @@ func (s *Service) create(ctx context.Context, userID string) (string, error) {
 		return "", errTokenLimit
 	}
 
-	var id [12]byte
-	rand.Read(id[:])
 	secret, err := generate()
 	if err != nil {
 		return "", err
@@ -128,7 +125,7 @@ func (s *Service) create(ctx context.Context, userID string) (string, error) {
 	digest := sha256.Sum256([]byte(secret))
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO syntrofic_tex.git_access_tokens (id,user_id,token_hash,token_partial)
-		VALUES ($1,$2,$3,$4)`, hex.EncodeToString(id[:]), userID, digest[:], secret[:8])
+		VALUES ($1,$2,$3,$4)`, objectid.New(), userID, digest[:], secret[:8])
 	if err != nil {
 		return "", err
 	}
@@ -139,7 +136,7 @@ func (s *Service) create(ctx context.Context, userID string) (string, error) {
 }
 
 func (s *Service) revoke(ctx context.Context, userID, id string) error {
-	if !tokenID.MatchString(id) {
+	if !objectid.Valid(id) {
 		return errNotFound
 	}
 	result, err := s.db.ExecContext(ctx, `DELETE FROM syntrofic_tex.git_access_tokens WHERE id=$1 AND user_id=$2`, id, userID)

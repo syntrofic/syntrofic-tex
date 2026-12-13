@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"log/slog"
 	"strings"
 	"time"
@@ -110,7 +111,7 @@ func (s *Service) requestAccess(ctx context.Context, userID, projectID, role str
 }
 
 func (s *Service) resolveAccessRequest(ctx context.Context, owner, projectID, requester, role string, notify bool) error {
-	if !objectID.MatchString(requester) || role != "" && role != "readAndWrite" && role != "review" {
+	if !objectid.Valid(requester) || role != "" && role != "readAndWrite" && role != "review" {
 		return ErrInvalid
 	}
 	var notification projectMail
@@ -233,7 +234,7 @@ func changeMemberRole(ctx context.Context, tx *sql.Tx, projectID, member, role s
 }
 
 func (s *Service) setMemberRole(ctx context.Context, owner, projectID, member, role string) error {
-	if !objectID.MatchString(member) || !collaborationRole(role) {
+	if !objectid.Valid(member) || !collaborationRole(role) {
 		return ErrInvalid
 	}
 	err := s.modify(ctx, owner, projectID, ownerRole, func(tx *sql.Tx) error {
@@ -246,7 +247,7 @@ func (s *Service) setMemberRole(ctx context.Context, owner, projectID, member, r
 }
 
 func (s *Service) removeMember(ctx context.Context, userID, projectID, member string, leave bool) error {
-	if !objectID.MatchString(member) {
+	if !objectid.Valid(member) {
 		return ErrNotFound
 	}
 	permitted := ownerRole
@@ -271,7 +272,7 @@ func (s *Service) removeMember(ctx context.Context, userID, projectID, member st
 }
 
 func (s *Service) transferOwnership(ctx context.Context, owner, projectID, member string) error {
-	if !objectID.MatchString(member) || owner == member {
+	if !objectid.Valid(member) || owner == member {
 		return ErrInvalid
 	}
 	err := s.modify(ctx, owner, projectID, ownerRole, func(tx *sql.Tx) error {

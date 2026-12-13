@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"regexp"
 )
 
@@ -48,7 +49,7 @@ func (s *Service) matchesSharingToken(projectID string, link sharingLink, token 
 // project without fetching or decrypting any old bearer token.
 func (s *Service) ImportReusableLink(ctx context.Context, tx *sql.Tx, projectID, linkID, role, tokenHMAC string, dryRun bool) error {
 	sourceDigest, err := hex.DecodeString(tokenHMAC)
-	if !s.SharesEnabled() || !objectID.MatchString(linkID) || !collaborationRole(role) || err != nil || len(sourceDigest) != sha256.Size {
+	if !s.SharesEnabled() || !objectid.Valid(linkID) || !collaborationRole(role) || err != nil || len(sourceDigest) != sha256.Size {
 		return ErrInvalid
 	}
 	if dryRun {
@@ -125,7 +126,7 @@ func (s *Service) setSharingLink(ctx context.Context, userID, projectID, role st
 }
 
 func (s *Service) validateSharingLink(ctx context.Context, userID, projectID, token string) (linkValidation, error) {
-	if !objectID.MatchString(projectID) || !validSharingToken(token) {
+	if !objectid.Valid(projectID) || !validSharingToken(token) {
 		return linkValidation{}, nil
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})

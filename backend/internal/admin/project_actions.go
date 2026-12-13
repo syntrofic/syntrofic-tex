@@ -10,6 +10,7 @@ import (
 	"net/http"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -40,7 +41,7 @@ func (s *Service) purgeProjectHTTP(_ http.ResponseWriter, r *http.Request, actor
 
 func (s *Service) restoreDocumentHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
 	projectID, documentID := r.PathValue("projectId"), r.PathValue("docId")
-	if !localID.MatchString(projectID) || !localID.MatchString(documentID) {
+	if !objectid.Valid(projectID) || !objectid.Valid(documentID) {
 		return nil, ErrNotFound
 	}
 	defer s.config.Projects.LockProjectEvents(projectID)()
@@ -58,7 +59,7 @@ func (s *Service) restoreDocumentHTTP(_ http.ResponseWriter, r *http.Request, ac
 }
 
 func (s *Service) setProjectDeleted(ctx context.Context, actor auth.User, projectID string, deleted bool) (string, error) {
-	if s.config.Projects == nil || !localID.MatchString(projectID) {
+	if s.config.Projects == nil || !objectid.Valid(projectID) {
 		return "", ErrNotFound
 	}
 	operation := "project-restored"
@@ -87,7 +88,7 @@ func (s *Service) transferProjectOwnershipHTTP(w http.ResponseWriter, r *http.Re
 	if toUserID == "" {
 		toUserID = body.UserID
 	}
-	if !localID.MatchString(toUserID) {
+	if !objectid.Valid(toUserID) {
 		return nil, errBadRequest
 	}
 	projectID := r.PathValue("projectId")

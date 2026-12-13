@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
@@ -50,7 +51,7 @@ func auditAction(ctx context.Context, tx *sql.Tx, actor auth.User, targetType, t
 
 func (s *Service) auditList(ctx context.Context, values url.Values, targetType, targetID string) (AuditResult, error) {
 	result := AuditResult{Entries: []AuditEntry{}, Counts: AuditCounts{Operations: []OperationCount{}}}
-	if !localID.MatchString(targetID) {
+	if !objectid.Valid(targetID) {
 		return result, ErrNotFound
 	}
 	query := AuditQuery{Paging: readPaging(values), Operation: values.Get("operation")}

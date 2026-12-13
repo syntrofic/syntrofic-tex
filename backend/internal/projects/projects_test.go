@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
@@ -80,7 +81,7 @@ func TestProjectHTTPWorkflow(t *testing.T) {
 	request("", "POST", "/api/project", "{}", 401, nil)
 	var created CreatedProject
 	request(owner, "POST", "/project/new", `{"projectName":"  中文 Paper  ","template":"blank"}`, 200, &created)
-	if created.OwnerRef != owner || created.Owner.ID != owner || !objectID.MatchString(created.ID) {
+	if created.OwnerRef != owner || created.Owner.ID != owner || !objectid.Valid(created.ID) {
 		t.Fatalf("invalid project response: %+v", created)
 	}
 	base := "/project/" + created.ID

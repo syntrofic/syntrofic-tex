@@ -56,7 +56,7 @@ flowchart TD
 
 ---
 
-## 2. 内部 Go 包全量依赖图（当前基线 `c2165cd661`）
+## 2. 内部 Go 包全量依赖图（Cycle 1：`42` 包）
 
 ```mermaid
 flowchart LR
@@ -85,7 +85,7 @@ flowchart LR
     end
 
     subgraph ProjectCore["核心项目与历史域"]
-        projects["internal/projects (37 files, 7856 lines)"]
+        projects["internal/projects (37 files, 7863 lines)"]
         history["internal/history"]
         templates["internal/templates"]
         accfeat["internal/accountfeatures"]
@@ -108,11 +108,13 @@ flowchart LR
         references["internal/references"]
     end
 
-    subgraph OpsShared["运维、认证与基础设施"]
+    subgraph OpsShared["运维、认证与共享原语"]
         admin["internal/admin"]
         auth["internal/auth"]
         postgres["internal/postgres"]
-        httpapp["internal/httpapp"]
+        httpapp["internal/httpapp (+JSON/Origin)"]
+        objectid["internal/objectid (零依赖叶包)"]
+        secretbox["internal/secretbox (零依赖叶包)"]
         siteops["internal/siteops"]
         connstats["internal/connstats"]
         sourceoffer["internal/sourceoffer"]
@@ -127,7 +129,7 @@ flowchart LR
     %% 表现层依赖
     webpages --> auth & dropboxsync & learn & openin & preferences & projects & templates
     preferences --> auth
-    notifications --> auth
+    notifications --> auth & httpapp & objectid
     learn --> remotefiles
     openin --> auth & projects
 
@@ -135,37 +137,39 @@ flowchart LR
     realtime --> annotations & auth & collab & textops & tracked & projects & siteops
     collab --> textops & tracked & projects & reviewhist
     tracked --> anchors & textops
-    annotations --> accfeat & auth & collab & anchors & tracked & projects & reviewhist
+    annotations --> accfeat & auth & collab & anchors & tracked & projects & reviewhist & objectid
     reviewhist --> anchors & tracked
-    chat --> auth & projects
+    chat --> auth & objectid & projects
 
     %% 核心项目与历史依赖
-    projects --> accfeat & auth & gitbridge & texprofiles
+    projects --> accfeat & auth & gitbridge & objectid & secretbox & texprofiles
     history --> accfeat & annotations & auth & projects & reviewhist & texprofiles
-    templates --> auth & postgres & projects
+    templates --> auth & httpapp & objectid & postgres & projects
 
     %% 编译执行依赖
-    compilejobs --> auth & projects & texprofiles
+    compilejobs --> auth & httpapp & objectid & projects & texprofiles
     texexec --> compilejobs & projects & texprofiles
 
     %% 集成与网关依赖
     projectmcp --> annotations & chat & collab & anchors & compilejobs & gitaccess & history & projects
-    workbench --> auth & postgres
+    workbench --> auth & httpapp & postgres
     errassist --> auth & projects
-    gitaccess --> accfeat & auth & postgres & texprofiles
-    dropboxsync --> auth & gitbridge & postgres & projects
-    remotesync --> auth & gitbridge & postgres
-    references --> auth & compilejobs & postgres & projects & remotefiles
+    gitaccess --> accfeat & auth & httpapp & objectid & postgres & texprofiles
+    gitbridge --> objectid
+    dropboxsync --> auth & gitbridge & httpapp & postgres & projects & secretbox
+    remotesync --> auth & gitbridge & httpapp & objectid & postgres & secretbox
+    references --> auth & compilejobs & httpapp & postgres & projects & remotefiles & secretbox
 
     %% 管理与基础依赖
-    admin --> accfeat & auth & connstats & history & postgres & projects & siteops & templates & texprofiles & workbench
+    admin --> accfeat & auth & connstats & history & httpapp & objectid & postgres & projects & siteops & templates & texprofiles & workbench
     auth --> connstats
     httpapp --> connstats & sourceoffer
+    postgres --> objectid
 
     %% 入口与离线导入
     cmd_srv --> accfeat & admin & annotations & auth & buildinfo & chat & collab & compilejobs & connstats & dropboxsync & errassist & gitaccess & gitbridge & history & httpapp & learn & notifications & openin & postgres & preferences & projectmcp & projects & realtime & references & remotefiles & remotesync & siteops & sourceoffer & templates & texexec & texprofiles & webpages & workbench
     cmd_imp --> legacyimport & postgres & projects
-    legacyimport --> accfeat & anchors & textops & tracked & preferences & projects
+    legacyimport --> accfeat & anchors & textops & tracked & objectid & preferences & projects
 ```
 
 ---
@@ -281,4 +285,5 @@ flowchart LR
 
 | 周期 | Commit | 主要变更与指标改善 | 验证状态 |
 | --- | --- | --- | --- |
-| Baseline | `c2165cd661` | 完成 P0–P3 全量修复并通过本地 PG + Chrome 全量验收 | `go vet` / `go test -race` 全绿 |
+| Baseline | `c2165cd661` | 完成 P0–P3 全量修复并通过本地 PG + Chrome 全量验收（39 包，41,501 非测试行） | `go vet` / `go test -race` 全绿 |
+| Cycle 1 | `pending` | 抽取 `internal/objectid`（收口 13 处 `^[0-9a-f]{24}$` 与多处 12B ID 生成）、`internal/secretbox`（统一 4 处 AES-256-GCM 密盒）、`httpapp.WriteJSON/ReadJSON/PublicOrigin`（收口 10 处 JSON helper 与 Origin 校验）；42 包，41,428 行 | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |

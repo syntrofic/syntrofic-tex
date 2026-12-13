@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 )
 
 const maxJSONBody = 64 << 10
@@ -352,7 +353,7 @@ func (s *Service) downloadDocument(w http.ResponseWriter, r *http.Request, userI
 
 func (s *Service) downloadFile(w http.ResponseWriter, r *http.Request, userID string) error {
 	projectID, entryID := r.PathValue("projectID"), r.PathValue("entityID")
-	if !objectID.MatchString(projectID) || !objectID.MatchString(entryID) {
+	if !objectid.Valid(projectID) || !objectid.Valid(entryID) {
 		return ErrNotFound
 	}
 	var file entry

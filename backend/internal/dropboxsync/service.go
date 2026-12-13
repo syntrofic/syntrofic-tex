@@ -4,21 +4,19 @@ package dropboxsync
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"errors"
-	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/secretbox"
 )
 
 const callbackPath = "/user/dropbox/oauth/callback"
@@ -46,7 +44,7 @@ type Service struct {
 	db       *sql.DB
 	projects *projects.Service
 	backend  *projects.GitProjectBackend
-	cipher   cipher.AEAD
+	cipher   *secretbox.Box
 	provider *provider
 	appName  string
 	notify   func(context.Context, string, string, string, map[string]any) error
@@ -63,21 +61,16 @@ func New(db *sql.DB, projectService *projects.Service, backend *projects.GitProj
 	if db == nil || projectService == nil || backend == nil || config.AppKey == "" || config.AppSecret == "" {
 		return nil, errors.New("Dropbox requires project storage, an app key and an app secret")
 	}
-	key, err := base64.RawURLEncoding.DecodeString(config.EncryptionKey)
-	if err != nil || len(key) != 32 {
+	aead, err := secretbox.NewFromBase64(config.EncryptionKey)
+	if err != nil {
 		return nil, errors.New("Dropbox requires a 32-byte base64url encryption key")
 	}
-	block, err := aes.NewCipher(key)
+	public, err := httpapp.PublicOrigin(config.PublicURL)
 	if err != nil {
-		return nil, err
-	}
-	aead, err := cipher.NewGCMWithRandomNonce(block)
-	if err != nil {
-		return nil, err
-	}
-	public, err := publicOrigin(config.PublicURL)
-	if err != nil {
-		return nil, err
+		if errors.Is(err, httpapp.ErrInsecureOrigin) {
+			return nil, errors.New("Dropbox callbacks require HTTPS outside loopback")
+		}
+		return nil, errors.New("Dropbox requires the site's public origin for OAuth callbacks")
 	}
 	client := http.Client{Timeout: 20 * time.Second}
 	if config.HTTPClient != nil {
@@ -93,19 +86,6 @@ func New(db *sql.DB, projectService *projects.Service, backend *projects.GitProj
 	}
 	p := newProvider(&client, config.AppKey, config.AppSecret, public+callbackPath)
 	return &Service{db: db, projects: projectService, backend: backend, cipher: aead, provider: p, appName: name}, nil
-}
-
-func publicOrigin(value string) (string, error) {
-	public, err := url.Parse(value)
-	if err != nil || public.Hostname() == "" || public.User != nil || public.RawQuery != "" || public.ForceQuery ||
-		public.Fragment != "" || public.Path != "" && public.Path != "/" {
-		return "", errors.New("Dropbox requires the site's public origin for OAuth callbacks")
-	}
-	host := public.Hostname()
-	if public.Scheme != "https" && !(public.Scheme == "http" && (host == "localhost" || net.ParseIP(host).IsLoopback())) {
-		return "", errors.New("Dropbox callbacks require HTTPS outside loopback")
-	}
-	return strings.TrimRight(public.String(), "/"), nil
 }
 
 func (s *Service) AppName() string { return s.appName }
@@ -180,11 +160,11 @@ func (s *Service) link(ctx context.Context, userID, code, verifier string) error
 }
 
 func (s *Service) encrypt(userID, accountID, token string) []byte {
-	return s.cipher.Seal(nil, nil, []byte(token), []byte(userID+"\x00"+accountID))
+	return s.cipher.Seal([]byte(token), []byte(userID+"\x00"+accountID))
 }
 
 func (s *Service) decrypt(userID, accountID string, token []byte) (string, error) {
-	raw, err := s.cipher.Open(nil, nil, token, []byte(userID+"\x00"+accountID))
+	raw, err := s.cipher.Open(token, []byte(userID+"\x00"+accountID))
 	if err != nil {
 		return "", errUnlinked
 	}

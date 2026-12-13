@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"net/http"
 	"time"
 )
@@ -34,7 +35,7 @@ func (s *Service) cloneProjectHTTP(w http.ResponseWriter, r *http.Request, userI
 	}
 	tags := make([]string, 0, len(input.Tags))
 	for _, tag := range input.Tags {
-		if !objectID.MatchString(tag.ID) {
+		if !objectid.Valid(tag.ID) {
 			return ErrInvalid
 		}
 		tags = append(tags, tag.ID)

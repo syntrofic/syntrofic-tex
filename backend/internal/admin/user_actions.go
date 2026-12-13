@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 )
 
 type AIUsage struct {
@@ -28,7 +29,7 @@ func (s *Service) aiUsage(ctx context.Context, id string) (AIUsage, error) {
 }
 
 func (s *Service) changeUser(ctx context.Context, id string, mutate func(tx *sql.Tx) error) error {
-	if !localID.MatchString(id) {
+	if !objectid.Valid(id) {
 		return ErrNotFound
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -140,11 +141,11 @@ func (s *Service) transferProjectsHTTP(w http.ResponseWriter, r *http.Request, a
 		ToUserID string `json:"toUserId"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	if err := decoder.Decode(&body); err != nil || decoder.Decode(new(any)) != io.EOF || !localID.MatchString(body.ToUserID) {
+	if err := decoder.Decode(&body); err != nil || decoder.Decode(new(any)) != io.EOF || !objectid.Valid(body.ToUserID) {
 		return nil, errBadRequest
 	}
 	fromUserID := r.PathValue("userId")
-	if !localID.MatchString(fromUserID) || fromUserID == body.ToUserID {
+	if !objectid.Valid(fromUserID) || fromUserID == body.ToUserID {
 		return nil, errBadRequest
 	}
 	ctx := r.Context()

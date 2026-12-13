@@ -87,11 +87,7 @@ func (s *Service) storeToken(ctx context.Context, db execSQL, p, user string, cr
 	if err != nil {
 		return err
 	}
-	nonce := make([]byte, s.cipher.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return err
-	}
-	sealed := s.cipher.Seal(nonce, nonce, raw, []byte(p+"\x00"+user))
+	sealed := s.cipher.Seal(raw, []byte(p+"\x00"+user))
 	_, err = db.ExecContext(ctx, `INSERT INTO syntrofic_tex.remote_git_credentials (provider,user_id,sealed) VALUES ($1,$2,$3)
 	ON CONFLICT (provider,user_id) DO UPDATE SET sealed=EXCLUDED.sealed`, p, user, sealed)
 	return err
@@ -111,11 +107,7 @@ func (s *Service) readToken(ctx context.Context, db querySQL, p, user string, lo
 	if err != nil {
 		return result, err
 	}
-	size := s.cipher.NonceSize()
-	if len(sealed) < size {
-		return result, errUnauthenticated
-	}
-	plaintext, err := s.cipher.Open(nil, sealed[:size], sealed[size:], []byte(p+"\x00"+user))
+	plaintext, err := s.cipher.Open(sealed, []byte(p+"\x00"+user))
 	if err != nil {
 		return result, errUnauthenticated
 	}

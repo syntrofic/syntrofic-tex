@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"net/mail"
 	"strings"
 )
@@ -131,7 +132,7 @@ var errInviteSelf = errors.New("cannot invite yourself")
 // row. Mail goes out after the database commit and can be resent if it fails.
 func (s *Service) writeInvite(ctx context.Context, userID, projectID, previousID, email, role string) (ProjectInvite, error) {
 	var invite ProjectInvite
-	if previousID != "" && !objectID.MatchString(previousID) {
+	if previousID != "" && !objectid.Valid(previousID) {
 		return invite, ErrNotFound
 	}
 	token := newInviteToken()
@@ -213,7 +214,7 @@ func consumeSharingLimit(ctx context.Context, tx *sql.Tx, kind, projectID, userI
 }
 
 func (s *Service) revokeInvite(ctx context.Context, userID, projectID, inviteID string) error {
-	if !objectID.MatchString(inviteID) {
+	if !objectid.Valid(inviteID) {
 		return ErrNotFound
 	}
 	err := s.modify(ctx, userID, projectID, ownerRole, func(tx *sql.Tx) error {
@@ -234,7 +235,7 @@ type InvitationPreview struct {
 // PreviewInvitation resolves the signed-in invite page. It never returns
 // the target address or project metadata to a different account.
 func (s *Service) PreviewInvitation(ctx context.Context, userID, projectID, token string) (InvitationPreview, error) {
-	if !objectID.MatchString(projectID) || !validInviteToken(token) {
+	if !objectid.Valid(projectID) || !validInviteToken(token) {
 		return InvitationPreview{}, ErrNotFound
 	}
 	var view InvitationPreview
@@ -253,7 +254,7 @@ func (s *Service) PreviewInvitation(ctx context.Context, userID, projectID, toke
 }
 
 func (s *Service) acceptInvite(ctx context.Context, userID, projectID, token string, reusable bool) error {
-	if !objectID.MatchString(projectID) || reusable && !validSharingToken(token) || !reusable && !validInviteToken(token) {
+	if !objectid.Valid(projectID) || reusable && !validSharingToken(token) || !reusable && !validInviteToken(token) {
 		return ErrNotFound
 	}
 	tx, err := s.db.BeginTx(ctx, nil)

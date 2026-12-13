@@ -13,12 +13,12 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 var (
-	validConversionID   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	conversionProjectID = regexp.MustCompile(`^[0-9a-f]{24}$`)
+	validConversionID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
 func (s *Service) RegisterDocumentConversions(mux *http.ServeMux) {
@@ -111,7 +111,7 @@ func (s *Service) exportDocumentHTTP(w http.ResponseWriter, r *http.Request, use
 	format := r.PathValue("format")
 	extension, contentType := convertedFileType(format)
 	projectID := r.PathValue("projectID")
-	if extension == "" || !conversionProjectID.MatchString(projectID) {
+	if extension == "" || !objectid.Valid(projectID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -159,7 +159,7 @@ func (s *Service) downloadDocumentHTTP(w http.ResponseWriter, r *http.Request, u
 	id := r.PathValue("conversionID")
 	projectID := r.PathValue("projectID")
 	if extension == "" || !validConversionID.MatchString(id) || r.PathValue("buildID") != id ||
-		r.PathValue("file") != "result"+extension || !conversionProjectID.MatchString(projectID) {
+		r.PathValue("file") != "result"+extension || !objectid.Valid(projectID) {
 		http.NotFound(w, r)
 		return
 	}

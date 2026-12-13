@@ -3,8 +3,6 @@ package remotesync
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"database/sql"
 	"errors"
 	"io"
@@ -12,11 +10,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/secretbox"
 )
 
 const (
@@ -30,7 +28,6 @@ var (
 	errRemoteUnavailable = errors.New("Git provider is unavailable")
 	errNotLinked         = errors.New("project is not linked to a Git repository")
 	errRemoteNotFound    = errors.New("Git provider repository not found")
-	projectID            = regexp.MustCompile(`^[0-9a-f]{24}$`)
 )
 
 type Config struct {
@@ -59,7 +56,7 @@ type Service struct {
 	cache     string
 	projects  ProjectBackend
 	providers map[string]*provider
-	cipher    cipher.AEAD
+	cipher    *secretbox.Box
 	http      *http.Client
 }
 
@@ -71,11 +68,7 @@ func New(db *sql.DB, projects ProjectBackend, cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	block, err := aes.NewCipher(cfg.TokenKey)
-	if err != nil {
-		return nil, err
-	}
-	seal, err := cipher.NewGCM(block)
+	seal, err := secretbox.NewFromBytes(cfg.TokenKey)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 )
 
 type UsersOptions struct {
@@ -288,7 +290,7 @@ func (s *Service) UserPage(ctx context.Context, id string) (UserDetailsPage, err
 	if err != nil {
 		return UserDetailsPage{}, err
 	}
-	if !localID.MatchString(id) {
+	if !objectid.Valid(id) {
 		return UserDetailsPage{}, ErrNotFound
 	}
 	result := UserDetailsPage{SessionUserID: actor.ID, CasdoorManaged: true}

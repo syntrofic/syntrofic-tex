@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -176,7 +178,7 @@ func validVersion(version string) bool {
 
 func templateTarget(r *http.Request) (string, string, bool) {
 	id, version := r.PathValue("templateID"), r.URL.Query().Get("version")
-	return id, version, objectID.MatchString(id) && validVersion(version)
+	return id, version, objectid.Valid(id) && validVersion(version)
 }
 
 func (s *Service) artifactHTTP(w http.ResponseWriter, r *http.Request) {
@@ -277,7 +279,7 @@ func (s *Service) copyHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, version := r.PostForm.Get("templateId"), r.PostForm.Get("templateVersionId")
-	if !objectID.MatchString(id) || !validVersion(version) {
+	if !objectid.Valid(id) || !validVersion(version) {
 		http.NotFound(w, r)
 		return
 	}
@@ -328,9 +330,6 @@ func respondError(w http.ResponseWriter, err error) {
 }
 
 func respond(w http.ResponseWriter, code int, data any) {
-	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(data)
+	_ = httpapp.WriteJSON(w, code, data)
 }

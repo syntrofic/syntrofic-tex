@@ -18,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -26,12 +27,11 @@ import (
 const maxFileBytes = 50 << 20
 
 var (
-	objectID   = regexp.MustCompile(`^[0-9a-f]{24}$`)
 	gitHash    = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	sourceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
 )
 
-func validID(id string) bool { return objectID.MatchString(id) && id != strings.Repeat("0", 24) }
+func validID(id string) bool { return objectid.Valid(id) && id != strings.Repeat("0", 24) }
 
 type Importer struct {
 	source         *mongo.Database

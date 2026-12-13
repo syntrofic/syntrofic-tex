@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"slices"
 	"strings"
 )
@@ -17,7 +18,7 @@ func (s *Service) AdminTransferAllProjects(
 	fromUserID, toUserID string,
 	audit func(*sql.Tx, []string) error,
 ) (int, error) {
-	if !objectID.MatchString(fromUserID) || !objectID.MatchString(toUserID) || fromUserID == toUserID {
+	if !objectid.Valid(fromUserID) || !objectid.Valid(toUserID) || fromUserID == toUserID {
 		return 0, ErrInvalid
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -105,7 +106,7 @@ func (s *Service) AdminTransferProject(
 	projectID, toUserID string,
 	audit func(*sql.Tx, string) error,
 ) error {
-	if !objectID.MatchString(projectID) || !objectID.MatchString(toUserID) {
+	if !objectid.Valid(projectID) || !objectid.Valid(toUserID) {
 		return ErrInvalid
 	}
 	defer s.lockTree(projectID)()
@@ -153,7 +154,7 @@ func (s *Service) AdminTransferProject(
 // AdminDownloadZip exports a non-deleted project archive for site administrators
 // when unrestricted project administration is enabled.
 func (s *Service) AdminDownloadZip(ctx context.Context, projectID string) (string, []byte, error) {
-	if !objectID.MatchString(projectID) {
+	if !objectid.Valid(projectID) {
 		return "", nil, ErrNotFound
 	}
 	var ownerID string

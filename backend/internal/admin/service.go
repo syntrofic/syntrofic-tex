@@ -4,17 +4,17 @@ import (
 	"context"
 	"crypto/subtle"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
@@ -28,7 +28,6 @@ var (
 	errBadRequest   = errors.New("invalid admin request")
 	errOwnAI        = errors.New("cannot change personal AI access or usage")
 	errOwnFeatures  = errors.New("cannot change the features of your own account")
-	localID         = regexp.MustCompile(`^[0-9a-f]{24}$`)
 )
 
 const guestIssuer = "syntrofic:project-guest"
@@ -59,7 +58,7 @@ func New(db *sql.DB, config Config) (*Service, error) {
 	}
 	service := &Service{db: db, config: config, ids: make(map[string]bool), idList: []string{}}
 	for _, part := range strings.FieldsFunc(config.IDs, func(r rune) bool { return r == ',' || r == '\n' || r == ' ' || r == '\t' || r == '\r' }) {
-		if !localID.MatchString(part) {
+		if !objectid.Valid(part) {
 			return nil, errors.New("site admin IDs must be local 24-character hexadecimal account IDs")
 		}
 		if !service.ids[part] {
@@ -91,7 +90,7 @@ func (s *Service) requireAdmin(ctx context.Context) (auth.User, error) {
 }
 
 func (s *Service) queryUser(ctx context.Context, target string) error {
-	if !localID.MatchString(target) {
+	if !objectid.Valid(target) {
 		return ErrNotFound
 	}
 	var id string
@@ -152,10 +151,7 @@ func writeAdminError(w http.ResponseWriter, err error) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	_ = httpapp.WriteJSON(w, status, value)
 }
 
 type Paging struct {

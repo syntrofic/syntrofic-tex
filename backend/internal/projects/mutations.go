@@ -4,11 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"strings"
 )
 
 func (s *Service) modify(ctx context.Context, userID, projectID string, permitted func(string) bool, update func(*sql.Tx) error) error {
-	if !objectID.MatchString(projectID) {
+	if !objectid.Valid(projectID) {
 		return ErrNotFound
 	}
 	if err := invalidOwner(userID); err != nil {
@@ -62,7 +63,7 @@ func folderID(ctx context.Context, tx *sql.Tx, projectID, parentID string) (stri
 		err = tx.QueryRowContext(ctx, `
 			SELECT id FROM syntrofic_tex.project_entries WHERE project_id = $1 AND parent_id IS NULL`, projectID).
 			Scan(&result)
-	} else if objectID.MatchString(parentID) {
+	} else if objectid.Valid(parentID) {
 		err = tx.QueryRowContext(ctx, `
 			SELECT id FROM syntrofic_tex.project_entries
 			 WHERE project_id = $1 AND id = $2 AND kind = 'folder'`, projectID, parentID).Scan(&result)
@@ -119,7 +120,7 @@ func (s *Service) addEntry(ctx context.Context, userID, projectID, parentID, kin
 }
 
 func editableEntry(ctx context.Context, tx *sql.Tx, projectID, entryID, kind string) (string, error) {
-	if !objectID.MatchString(entryID) {
+	if !objectid.Valid(entryID) {
 		return "", ErrNotFound
 	}
 	var parent sql.NullString
@@ -365,7 +366,7 @@ func (s *Service) ReadDocument(ctx context.Context, userID, projectID, docID str
 	if err := invalidOwner(userID); err != nil {
 		return Document{}, err
 	}
-	if !objectID.MatchString(projectID) || !objectID.MatchString(docID) {
+	if !objectid.Valid(projectID) || !objectid.Valid(docID) {
 		return Document{}, ErrNotFound
 	}
 	var document Document

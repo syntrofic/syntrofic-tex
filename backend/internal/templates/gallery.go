@@ -19,6 +19,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -78,7 +79,6 @@ type Form struct {
 }
 
 var (
-	objectID     = regexp.MustCompile(`^[0-9a-f]{24}$`)
 	categoryName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 	errConflict  = errors.New("template title already exists")
 	errNoMain    = errors.New("please set the main file")
@@ -91,7 +91,7 @@ func New(db *sql.DB, projectService *projects.Service, build Build, render Rende
 	}
 	s := &Service{db: db, projects: projectService, build: build, render: render, managers: map[string]struct{}{}}
 	for _, userID := range fields(managers) {
-		if !objectID.MatchString(userID) {
+		if !objectid.Valid(userID) {
 			return nil, errors.New("invalid template manager identity")
 		}
 		s.managers[userID] = struct{}{}
@@ -167,7 +167,7 @@ func (s *Service) Detail(ctx context.Context, userID, key, value string) (Detail
 			return Details{}, projects.ErrNotFound
 		}
 	case "_id":
-		if !objectID.MatchString(value) {
+		if !objectid.Valid(value) {
 			return Details{}, projects.ErrNotFound
 		}
 		column = "id"

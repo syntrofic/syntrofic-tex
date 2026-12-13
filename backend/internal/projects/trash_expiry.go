@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"log/slog"
 	"time"
 )
@@ -19,7 +20,7 @@ func (s *Service) AdminPurgeProject(ctx context.Context, projectID string, audit
 	if audit == nil {
 		return ErrForbidden
 	}
-	if !objectID.MatchString(projectID) {
+	if !objectid.Valid(projectID) {
 		return ErrNotFound
 	}
 	return s.purgeProject(ctx, projectID, nil, audit)

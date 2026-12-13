@@ -10,21 +10,19 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/transport"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 )
 
 const (
 	maxRequest        = 256 << 20
 	gitRequestTimeout = 2 * time.Minute
 )
-
-var projectIDPattern = regexp.MustCompile(`^[0-9a-f]{24}$`)
 
 // Service authenticates and serves private repositories. The object directory
 // must persist with the application database: the latter stores the tip hash.
@@ -56,7 +54,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.Handle("POST /git/{repository}/git-upload-pack", s)
 	mux.Handle("POST /git/{repository}/git-receive-pack", s)
 	mux.HandleFunc("POST /git/{repository}/info/lfs/objects/batch", func(w http.ResponseWriter, r *http.Request) {
-		if !projectIDPattern.MatchString(strings.TrimSuffix(r.PathValue("repository"), ".git")) {
+		if !objectid.Valid(strings.TrimSuffix(r.PathValue("repository"), ".git")) {
 			http.NotFound(w, r)
 			return
 		}
@@ -77,7 +75,7 @@ func parseRequest(r *http.Request) (gitRequest, bool) {
 	}
 	id, tail, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/git/"), "/")
 	id = strings.TrimSuffix(id, ".git")
-	if !ok || !projectIDPattern.MatchString(id) {
+	if !ok || !objectid.Valid(id) {
 		return gitRequest{}, false
 	}
 	req := gitRequest{projectID: id}

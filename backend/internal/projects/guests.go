@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 )
 
 const (
@@ -40,7 +41,7 @@ func (s *Service) guestCookieName(projectID string) string {
 }
 
 func (s *Service) guestCookie(r *http.Request, projectID string) string {
-	if !objectID.MatchString(projectID) || !s.SharesEnabled() {
+	if !objectid.Valid(projectID) || !s.SharesEnabled() {
 		return ""
 	}
 	cookie, err := r.Cookie(s.guestCookieName(projectID))
@@ -110,7 +111,7 @@ func (s *Service) ResolveProjectGuest(ctx context.Context, r *http.Request, proj
 // HasPublicSharingLink is used by the anonymous upstream share landing page.
 // The secret fragment is checked separately by its validate request.
 func (s *Service) HasPublicSharingLink(ctx context.Context, projectID string) (bool, error) {
-	if !s.SharesEnabled() || !objectID.MatchString(projectID) {
+	if !s.SharesEnabled() || !objectid.Valid(projectID) {
 		return false, nil
 	}
 	var enabled bool
@@ -165,7 +166,7 @@ func (s *Service) grantLegacyGuest(w http.ResponseWriter, r *http.Request, token
 }
 
 func (s *Service) issueGuest(w http.ResponseWriter, r *http.Request, projectID, kind, role string, validate func(*sql.Tx) error) error {
-	if !s.SharesEnabled() || !objectID.MatchString(projectID) || kind == guestEdit && !s.sharing.guest.edit {
+	if !s.SharesEnabled() || !objectid.Valid(projectID) || kind == guestEdit && !s.sharing.guest.edit {
 		return ErrNotFound
 	}
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {

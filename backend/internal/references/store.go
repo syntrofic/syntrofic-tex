@@ -12,7 +12,7 @@ import (
 func (s *Service) pending(ctx context.Context, name, user, session, state, secret string) error {
 	browser := sha256.Sum256([]byte(session))
 	digest := sha256.Sum256([]byte(state))
-	payload := s.cipher.Seal(nil, nil, []byte(secret), []byte("request:"+name+":"+user+":"+session))
+	payload := s.cipher.Seal([]byte(secret), []byte("request:"+name+":"+user+":"+session))
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM syntrofic_tex.reference_oauth_requests WHERE expires_at <= CURRENT_TIMESTAMP`); err != nil {
 		return err
 	}
@@ -37,7 +37,7 @@ func (s *Service) consume(ctx context.Context, name, user, session, state string
 	if err != nil {
 		return "", err
 	}
-	secret, err := s.cipher.Open(nil, nil, encoded, []byte("request:"+name+":"+user+":"+session))
+	secret, err := s.cipher.Open(encoded, []byte("request:"+name+":"+user+":"+session))
 	return string(secret), err
 }
 
@@ -45,7 +45,7 @@ func (s *Service) decode(name, user string, encoded []byte) (account, error) {
 	if len(encoded) == 0 || s.cipher == nil {
 		return account{}, errReconnect
 	}
-	data, err := s.cipher.Open(nil, nil, encoded, []byte("account:"+name+":"+user))
+	data, err := s.cipher.Open(encoded, []byte("account:"+name+":"+user))
 	if err != nil {
 		return account{}, errReconnect
 	}
@@ -61,7 +61,7 @@ func (s *Service) encode(name, user string, credentials account) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	return s.cipher.Seal(nil, nil, data, []byte("account:"+name+":"+user)), nil
+	return s.cipher.Seal(data, []byte("account:"+name+":"+user)), nil
 }
 
 const credentialQuery = `SELECT credentials FROM syntrofic_tex.reference_accounts WHERE user_id=$1 AND provider=$2`

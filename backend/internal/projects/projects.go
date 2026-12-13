@@ -2,7 +2,6 @@ package projects
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"embed"
@@ -10,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
@@ -31,7 +30,6 @@ var (
 	ErrConflict   = errors.New("file already exists")
 	ErrLimit      = errors.New("project has too many files")
 	errRootFolder = errors.New("cannot delete root folder")
-	objectID      = regexp.MustCompile("^[0-9a-f]{24}$")
 )
 
 //go:embed templates/mainbasic.tex templates/example-project-sp/*
@@ -187,9 +185,7 @@ type ProjectFeatures struct {
 }
 
 func id() string {
-	var bytes [12]byte
-	rand.Read(bytes[:])
-	return hex.EncodeToString(bytes[:])
+	return objectid.New()
 }
 
 func upstreamTimestamp(at time.Time) string {
@@ -197,7 +193,7 @@ func upstreamTimestamp(at time.Time) string {
 }
 
 func invalidOwner(userID string) error {
-	if !objectID.MatchString(userID) {
+	if !objectid.Valid(userID) {
 		return ErrForbidden
 	}
 	return nil
@@ -333,7 +329,7 @@ func (s *Service) ProjectRole(ctx context.Context, userID, projectID string) (ro
 func readRecord(ctx context.Context, tx interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, userID, projectID string) (projectRecord, error) {
-	if !objectID.MatchString(projectID) {
+	if !objectid.Valid(projectID) {
 		return projectRecord{}, ErrNotFound
 	}
 	if err := invalidOwner(userID); err != nil {

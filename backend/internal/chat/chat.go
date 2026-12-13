@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"regexp"
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -20,7 +19,6 @@ const (
 
 var (
 	errRateLimit = errors.New("chat message rate limit reached")
-	idPattern    = regexp.MustCompile(`^[0-9a-f]{24}$`)
 )
 
 type publishEvent func(context.Context, string, string, ...any)
