@@ -71,7 +71,7 @@ func (s *Service) cloneProject(ctx context.Context, userID, sourceID, name strin
 	}
 	var owner EditorUser
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, email, first_name, last_name FROM syntrofic_tex.users WHERE id = $1`, userID).
+		SELECT id, email, first_name, last_name FROM syntrofic_tex.users WHERE id = $1 AND NOT suspended`, userID).
 		Scan(&owner.ID, &owner.Email, &owner.FirstName, &owner.LastName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return clonedProject{}, ErrForbidden
@@ -93,9 +93,13 @@ func (s *Service) cloneProject(ctx context.Context, userID, sourceID, name strin
 	}
 	var updated time.Time
 	err = tx.QueryRowContext(ctx, `
-		UPDATE syntrofic_tex.projects SET compiler = $2, root_doc_id = $3
+		UPDATE syntrofic_tex.projects
+		   SET compiler = $2, root_doc_id = $3, image_name = $4, spell_check_language = $5,
+		       reference_format = $6, png2pdf = $7, main_bibliography_doc_id = $8
 		 WHERE id = $1 RETURNING last_updated`,
-		projectID, source.compiler, stringPointer(mapping.root(source.rootDocID))).Scan(&updated)
+		projectID, source.compiler, stringPointer(mapping.root(source.rootDocID)),
+		stringPointer(source.imageName), source.spellCheckLanguage, source.referenceFormat,
+		source.png2pdf, stringPointer(mapping.root(source.mainBibliographyDocID))).Scan(&updated)
 	if err != nil {
 		return clonedProject{}, err
 	}
@@ -170,8 +174,8 @@ func (m projectCloneEntries) insert(ctx context.Context, tx *sql.Tx, source, tar
 	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO syntrofic_tex.project_attachments
-		    (project_id, entry_id, git_hash, content_type, content, image_object_id)
-		SELECT $2, new_id, a.git_hash, a.content_type, a.content, a.image_object_id
+		    (project_id, entry_id, git_hash, content_type, content, image_object_id, byte_size)
+		SELECT $2, new_id, a.git_hash, a.content_type, a.content, a.image_object_id, a.byte_size
 		  FROM unnest($3::text[], $4::text[]) map(old_id, new_id)
 		  JOIN syntrofic_tex.project_attachments a ON a.project_id = $1 AND a.entry_id = old_id`,
 		source, target, m.from, m.to)

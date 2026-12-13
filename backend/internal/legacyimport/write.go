@@ -228,8 +228,13 @@ func (w *projectWriter) write(ctx context.Context, source string, fingerprint []
 			continue
 		}
 		attachment := w.assets[assetKey(e)]
-		if _, err := w.tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_attachments(project_id,entry_id,git_hash,content_type,content,image_object_id)
-		VALUES ($1,$2,$3,$4,$5,NULLIF($6,''))`, p.ID, e.ID, e.Hash, attachment.ContentType, attachment.Content, attachment.ImageObject); err != nil {
+		var byteSize *int
+		if len(attachment.Content) > 0 {
+			size := len(attachment.Content)
+			byteSize = &size
+		}
+		if _, err := w.tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_attachments(project_id,entry_id,git_hash,content_type,content,image_object_id,byte_size)
+		VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),$7)`, p.ID, e.ID, e.Hash, attachment.ContentType, attachment.Content, attachment.ImageObject, byteSize); err != nil {
 			return err
 		}
 	}

@@ -89,7 +89,7 @@ func (s *Service) importConfiguredZIP(ctx context.Context, userID, filename stri
 	}
 	defer tx.Rollback()
 	var owner string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.users WHERE id = $1 FOR UPDATE`, userID).Scan(&owner)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.users WHERE id = $1 AND NOT suspended FOR UPDATE`, userID).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrForbidden
 	}
@@ -314,11 +314,14 @@ func planArchive(archive io.ReaderAt, size int64) ([]archiveEntry, error) {
 	for _, file := range r.File {
 		isFolder := file.Mode().Type() == fs.ModeDir
 		parts, err := archivePath(file.Name, isFolder)
-		if err != nil || (!isFolder && !file.Mode().IsRegular()) {
+		if err != nil {
 			return nil, errInvalidZIP
 		}
 		if ignoreEntry(parts) {
 			continue
+		}
+		if !isFolder && !file.Mode().IsRegular() {
+			return nil, errInvalidZIP
 		}
 		name := strings.Join(parts, "/")
 		previous, exists := names[name]

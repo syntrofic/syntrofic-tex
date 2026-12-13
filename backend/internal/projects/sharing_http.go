@@ -280,10 +280,8 @@ func (s *Service) resolveAccessRequestHTTP(grant bool) endpoint {
 			Role   string `json:"privilegeLevel"`
 			Notify bool   `json:"notify"`
 		}
-		if r.ContentLength != 0 {
-			if err := readJSON(w, r, &input); err != nil {
-				return err
-			}
+		if err := readOptionalJSON(w, r, &input); err != nil {
+			return err
 		}
 		if grant && input.Role == "" || !grant && input.Role != "" {
 			return ErrInvalid

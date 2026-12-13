@@ -138,7 +138,9 @@ func (s *Service) publish(ctx context.Context, userID, projectID string, form pu
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO syntrofic_tex.project_image_retirements(object_id)
 			SELECT image_object_id FROM syntrofic_tex.template_image_refs WHERE template_id=$1
-			ON CONFLICT DO NOTHING`, templateID); err != nil {
+			UNION
+			SELECT unnest(ARRAY[$2::text, $3::text])
+			ON CONFLICT DO NOTHING`, templateID, priorPreview, priorThumbnail); err != nil {
 			return "", err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.template_image_refs WHERE template_id=$1`, templateID); err != nil {
@@ -161,12 +163,15 @@ func (s *Service) publish(ctx context.Context, userID, projectID string, form pu
 	if err := postgres.RecordAudit(ctx, tx, "project", projectID, "publish-template", userID, actor.Email, ip, info); err != nil {
 		return "", err
 	}
+	if err := postgres.RecordAudit(ctx, tx, "template", templateID, "publish-template", userID, actor.Email, ip, info); err != nil {
+		return "", err
+	}
 	commitStarted = true
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
 	if priorPreview != "" {
-		s.projects.DiscardTemplatePreviews(priorPreview, priorThumbnail)
+		s.projects.RetireTemplatePreviews(ctx, priorPreview, priorThumbnail)
 	}
 	return templateID, nil
 }
@@ -246,6 +251,11 @@ func (s *Service) removeTemplate(ctx context.Context, templateID, version string
 	if err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO syntrofic_tex.project_image_retirements(object_id)
+		VALUES ($1), ($2) ON CONFLICT DO NOTHING`, preview, thumbnail); err != nil {
+		return err
+	}
 	if audit != nil {
 		if err := audit(tx, name); err != nil {
 			return err
@@ -254,7 +264,7 @@ func (s *Service) removeTemplate(ctx context.Context, templateID, version string
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.projects.DiscardTemplatePreviews(preview, thumbnail)
+	s.projects.RetireTemplatePreviews(ctx, preview, thumbnail)
 	return nil
 }
 

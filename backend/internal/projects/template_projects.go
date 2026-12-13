@@ -9,6 +9,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 )
 
 func snapshotFolders(rootID string, children map[string][]entry) []string {
@@ -63,11 +64,20 @@ func (s *Service) WriteSnapshotZIP(ctx context.Context, destination io.Writer, s
 // CreateFromTemplate copies a server-validated published project snapshot into
 // a new private project, with a new entry and owner membership for each copy.
 func (s *Service) CreateFromTemplate(ctx context.Context, userID, name, language string, snapshot Snapshot) (string, error) {
+	return s.CreateFromTemplateLoader(ctx, userID, func(*sql.Tx) (string, string, Snapshot, error) {
+		return name, language, snapshot, nil
+	})
+}
+
+// CreateFromTemplateLoader creates a new private project from a template loaded
+// inside the same PostgreSQL transaction (allowing FOR SHARE locks on templates
+// so concurrent retirement cannot delete shared image objects mid-copy).
+func (s *Service) CreateFromTemplateLoader(
+	ctx context.Context,
+	userID string,
+	load func(*sql.Tx) (name, language string, snapshot Snapshot, err error),
+) (string, error) {
 	if err := invalidOwner(userID); err != nil {
-		return "", err
-	}
-	name, err := projectName(name)
-	if err != nil {
 		return "", err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -76,10 +86,18 @@ func (s *Service) CreateFromTemplate(ctx context.Context, userID, name, language
 	}
 	defer tx.Rollback()
 	var owner string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.users WHERE id=$1 FOR UPDATE`, userID).Scan(&owner)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.users WHERE id=$1 AND NOT suspended FOR UPDATE`, userID).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrForbidden
 	}
+	if err != nil {
+		return "", err
+	}
+	name, language, snapshot, err := load(tx)
+	if err != nil {
+		return "", err
+	}
+	name, err = projectName(name)
 	if err != nil {
 		return "", err
 	}
@@ -187,8 +205,8 @@ func (s *Service) copyTemplateAttachment(ctx context.Context, tx *sql.Tx, projec
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO syntrofic_tex.project_attachments (project_id,entry_id,git_hash,content_type,content,image_object_id)
-		VALUES ($1,$2,$3,$4,$5,$6)`, projectID, entryID, GitBlobHash(data), contentType, raw, stringPointer(objectID))
+		INSERT INTO syntrofic_tex.project_attachments (project_id,entry_id,git_hash,content_type,content,image_object_id,byte_size)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)`, projectID, entryID, GitBlobHash(data), contentType, raw, stringPointer(objectID), len(data))
 	return err
 }
 
@@ -210,4 +228,20 @@ func (s *Service) ReadTemplatePreview(ctx context.Context, objectID string) ([]b
 
 func (s *Service) DiscardTemplatePreviews(objectIDs ...string) {
 	s.discardStagedImages(objectIDs)
+}
+
+// RetireTemplatePreviews drains specific queued retirement entries immediately
+// after template overwrite or deletion commits, leaving any failed removals in
+// project_image_retirements for background retry.
+func (s *Service) RetireTemplatePreviews(ctx context.Context, objectIDs ...string) {
+	if s.images == nil || s.db == nil {
+		return
+	}
+	retireCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	for _, id := range objectIDs {
+		if id != "" {
+			_, _ = s.retireQueuedImage(retireCtx, id)
+		}
+	}
 }

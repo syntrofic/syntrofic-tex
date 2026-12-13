@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"net/mail"
 	"strings"
@@ -154,6 +155,9 @@ func (s *Service) writeInvite(ctx context.Context, userID, projectID, previousID
 		if strings.EqualFold(email, ownerEmail) {
 			return errInviteSelf
 		}
+		if err := s.checkCollaboratorLimit(ctx, tx, projectID, "", email, role, true); err != nil {
+			return err
+		}
 		if s.sharing.mail == nil {
 			return errInvitationDelivery
 		}
@@ -186,8 +190,8 @@ func (s *Service) writeInvite(ctx context.Context, userID, projectID, previousID
 		var recipientID string
 		if err := s.db.QueryRowContext(ctx, `
 			SELECT id FROM syntrofic_tex.users
-			 WHERE lower(email) = lower($1) AND issuer <> 'guest'
-			 ORDER BY last_logged_in DESC NULLS LAST, id LIMIT 1`, email).Scan(&recipientID); err == nil && recipientID != "" {
+			 WHERE lower(email) = lower($1) AND email_verified AND NOT suspended AND issuer <> $2
+			 ORDER BY last_logged_in DESC NULLS LAST, id LIMIT 1`, email, guestIssuer).Scan(&recipientID); err == nil && recipientID != "" {
 			_ = s.notify(ctx, recipientID, "project-invite:"+projectID, "notification_project_invite", map[string]any{
 				"projectId": projectID, "projectName": oneLine(projectName), "token": token,
 			})
@@ -268,6 +272,13 @@ func (s *Service) acceptInvite(ctx context.Context, userID, projectID, token str
 	}
 	var role, inviteID string
 	if reusable {
+		var legacyEnabled bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_links WHERE project_id=$1 AND enabled)`, projectID).Scan(&legacyEnabled); err != nil {
+			return err
+		}
+		if legacyEnabled {
+			return ErrNotFound
+		}
 		link, err := s.loadSharingLink(ctx, tx, projectID)
 		if err != nil {
 			return err
@@ -291,7 +302,12 @@ func (s *Service) acceptInvite(ctx context.Context, userID, projectID, token str
 		return err
 	}
 	change := MembershipChange{Invites: !reusable}
-	if roleRank(role) >= roleRank(currentRole) && currentRole == "readOnly" {
+	if role != "readOnly" {
+		if err := s.checkCollaboratorLimit(ctx, tx, projectID, userID, "", role, false); err != nil {
+			return err
+		}
+	}
+	if roleRank(role) >= roleRank(currentRole) {
 		converted, err := makeLegacyMemberDirect(ctx, tx, projectID, userID)
 		if err != nil {
 			return err
@@ -331,6 +347,57 @@ func (s *Service) acceptInvite(ctx context.Context, userID, projectID, token str
 	}
 	if change.Members || change.Invites {
 		s.publishMembership(projectID, change)
+	}
+	return nil
+}
+
+func (s *Service) checkCollaboratorLimit(ctx context.Context, tx *sql.Tx, projectID, targetUserID, replacingEmail, role string, includeInvites bool) error {
+	if role == "readOnly" || role == "owner" || role == "" {
+		return nil
+	}
+	features, err := accountfeatures.ForProject(ctx, tx, projectID, s.compile.CompileTimeoutSeconds())
+	if err != nil {
+		return notFound(err)
+	}
+	if features.Collaborators < 0 {
+		return nil
+	}
+	if targetUserID != "" {
+		var alreadyEditor bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM syntrofic_tex.project_members m
+				 WHERE m.project_id=$1 AND m.user_id=$2 AND m.role NOT IN ('owner','readOnly')
+				   AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE l.project_id=m.project_id AND l.user_id=m.user_id)
+				   AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_guest_grants g WHERE g.project_id=m.project_id AND g.user_id=m.user_id)
+			)`, projectID, targetUserID).Scan(&alreadyEditor); err != nil {
+			return err
+		}
+		if alreadyEditor {
+			return nil
+		}
+	}
+	var activeEditors int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT count(*) FROM syntrofic_tex.project_members m
+		 WHERE m.project_id=$1 AND m.role NOT IN ('owner','readOnly')
+		   AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE l.project_id=m.project_id AND l.user_id=m.user_id)
+		   AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_guest_grants g WHERE g.project_id=m.project_id AND g.user_id=m.user_id)`,
+		projectID).Scan(&activeEditors); err != nil {
+		return err
+	}
+	pendingInvites := 0
+	if includeInvites {
+		if err := tx.QueryRowContext(ctx, `
+			SELECT count(*) FROM syntrofic_tex.project_invites
+			 WHERE project_id=$1 AND role<>'readOnly' AND expires_at > CURRENT_TIMESTAMP
+			   AND ($2 = '' OR email <> lower($2))`,
+			projectID, strings.TrimSpace(replacingEmail)).Scan(&pendingInvites); err != nil {
+			return err
+		}
+	}
+	if activeEditors+pendingInvites >= features.Collaborators {
+		return ErrForbidden
 	}
 	return nil
 }

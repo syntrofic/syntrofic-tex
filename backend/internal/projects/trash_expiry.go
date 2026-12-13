@@ -145,16 +145,29 @@ func (s *Service) drainRetiredProjectImages(ctx context.Context) error {
 }
 
 func (s *Service) retireProjectImage(ctx context.Context) (bool, error) {
+	return s.retireQueuedImage(ctx, "")
+}
+
+func (s *Service) retireQueuedImage(ctx context.Context, targetID string) (bool, error) {
+	if s.images == nil {
+		return false, nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
 	var id string
-	err = tx.QueryRowContext(ctx, `
-		SELECT object_id FROM syntrofic_tex.project_image_retirements
-		 WHERE next_attempt_at <= CURRENT_TIMESTAMP
-		 ORDER BY next_attempt_at,object_id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&id)
+	if targetID != "" {
+		err = tx.QueryRowContext(ctx, `
+			SELECT object_id FROM syntrofic_tex.project_image_retirements
+			 WHERE object_id = $1 FOR UPDATE SKIP LOCKED`, targetID).Scan(&id)
+	} else {
+		err = tx.QueryRowContext(ctx, `
+			SELECT object_id FROM syntrofic_tex.project_image_retirements
+			 WHERE next_attempt_at <= CURRENT_TIMESTAMP
+			 ORDER BY next_attempt_at,object_id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&id)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

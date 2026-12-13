@@ -62,6 +62,7 @@ func (s *Service) AdminTransferAllProjects(
 		if strings.TrimSpace(accounts[fromUserID].email) == "" {
 			tagName = "transferred-from-" + fromUserID
 		}
+		tagName = truncateUTF16(tagName, 50)
 		var tagID string
 		err := tx.QueryRowContext(ctx, `
 			INSERT INTO syntrofic_tex.project_tags (id, user_id, name)
@@ -110,28 +111,40 @@ func (s *Service) AdminTransferProject(
 		return ErrInvalid
 	}
 	defer s.lockTree(projectID)()
+
+	var previousOwner string
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT owner_id FROM syntrofic_tex.projects
+		 WHERE id = $1 AND deleted_at IS NULL`, projectID).Scan(&previousOwner); err != nil {
+		return notFound(err)
+	}
+	if previousOwner == toUserID {
+		return ErrInvalid
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	var previousOwner string
-	err = tx.QueryRowContext(ctx, `
-		SELECT owner_id FROM syntrofic_tex.projects
-		 WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, projectID).Scan(&previousOwner)
-	if err != nil {
-		return notFound(err)
-	}
-	if previousOwner == toUserID {
-		return ErrInvalid
-	}
+	// Lock users before projects to match AdminTransferAllProjects and prevent AB-BA deadlocks.
 	accounts, err := lockTransferAccounts(ctx, tx, previousOwner, toUserID)
 	if err != nil {
 		return err
 	}
 	if accounts[toUserID].suspended {
 		return ErrForbidden
+	}
+	var currentOwner string
+	err = tx.QueryRowContext(ctx, `
+		SELECT owner_id FROM syntrofic_tex.projects
+		 WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, projectID).Scan(&currentOwner)
+	if err != nil {
+		return notFound(err)
+	}
+	if currentOwner != previousOwner {
+		return ErrConflict
 	}
 	if err := reassignProjectOwner(ctx, tx, projectID, previousOwner, toUserID); err != nil {
 		return err
@@ -213,6 +226,19 @@ func reassignProjectOwner(ctx context.Context, tx *sql.Tx, projectID, fromUserID
 		projectID, toUserID); err != nil {
 		return err
 	}
+	if _, err := makeLegacyMemberDirect(ctx, tx, projectID, toUserID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM syntrofic_tex.project_guest_grants
+		 WHERE project_id = $1 AND user_id = $2`, projectID, toUserID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM syntrofic_tex.project_invites i USING syntrofic_tex.users u
+		 WHERE i.project_id = $1 AND u.id = $2 AND u.email_verified AND i.email = lower(u.email)`, projectID, toUserID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM syntrofic_tex.project_access_requests
 		 WHERE project_id = $1 AND user_id = $2`, projectID, toUserID); err != nil {
@@ -220,4 +246,19 @@ func reassignProjectOwner(ctx context.Context, tx *sql.Tx, projectID, fromUserID
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE syntrofic_tex.projects SET owner_id = $2 WHERE id = $1`, projectID, toUserID)
 	return err
+}
+
+func truncateUTF16(value string, maxUnits int) string {
+	units := 0
+	for idx, r := range value {
+		width := 1
+		if r > 0xffff {
+			width = 2
+		}
+		if units+width > maxUnits {
+			return value[:idx]
+		}
+		units += width
+	}
+	return value
 }

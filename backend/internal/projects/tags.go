@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
@@ -30,7 +31,8 @@ type tagRequest struct {
 }
 
 func validTag(in tagRequest) bool {
-	return in.Name != "" && utf16Length(in.Name) <= 50 && strings.IndexByte(in.Name, 0) < 0 &&
+	return strings.TrimSpace(in.Name) != "" && utf16Length(in.Name) <= 50 &&
+		strings.IndexFunc(in.Name, unicode.IsControl) < 0 &&
 		(in.Color == nil || tagColor.MatchString(*in.Color))
 }
 

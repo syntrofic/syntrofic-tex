@@ -133,3 +133,34 @@ func TestClientAddressAndFormLimit(t *testing.T) {
 		t.Fatalf("trusted proxy clientAddress = %q, want 203.0.113.9", got)
 	}
 }
+
+func TestDisambiguatesCollidingSnipBasenamesAndProxyProto(t *testing.T) {
+	s, err := New(nil, nil, Config{
+		Fetch: func(_ context.Context, raw string, _ int64) ([]byte, error) {
+			return []byte("from:" + raw), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, _, err := s.projectArchive(t.Context(), params{
+		Files: []sourceFile{
+			{URL: "https://host.example/a/fig.tex"},
+			{URL: "https://host.example/b/fig.tex"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("projectArchive with duplicate basenames failed: %v", err)
+	}
+	files := archiveFiles(t, archive)
+	if files["fig.tex"] == "" || files["fig-2.tex"] == "" {
+		t.Fatalf("expected disambiguated fig.tex and fig-2.tex, got %v", files)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "http://tex.example.com/docs", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	t.Setenv("SYNTROFIC_TEX_TRUST_PROXY", "true")
+	if got := s.PublicOrigin(req); got != "https://tex.example.com" {
+		t.Fatalf("PublicOrigin behind TLS proxy = %q, want https://tex.example.com", got)
+	}
+}

@@ -15,12 +15,26 @@ import (
 	"unicode"
 )
 
+const (
+	maxBatchZIPProjects          = 50
+	maxBatchZIPUncompressedBytes = 1 << 30
+)
+
 func (s *Service) downloadProjectsZIP(w http.ResponseWriter, r *http.Request, userID string) error {
-	ids := strings.Split(r.URL.Query().Get("project_ids"), ",")
-	for _, projectID := range ids {
+	rawIDs := strings.Split(r.URL.Query().Get("project_ids"), ",")
+	seen := make(map[string]bool, len(rawIDs))
+	ids := make([]string, 0, len(rawIDs))
+	for _, projectID := range rawIDs {
 		if !objectid.Valid(projectID) {
 			return ErrInvalid
 		}
+		if !seen[projectID] {
+			seen[projectID] = true
+			ids = append(ids, projectID)
+		}
+	}
+	if len(ids) == 0 || len(ids) > maxBatchZIPProjects {
+		return ErrLimit
 	}
 
 	// Resolve the entire batch before preparing any files. A single missing or
@@ -37,10 +51,17 @@ func (s *Service) downloadProjectsZIP(w http.ResponseWriter, r *http.Request, us
 	defer archive.Close()
 	writer := zip.NewWriter(archive)
 	names := map[string]bool{}
+	var cumulativeBytes int64
 	for _, projectID := range ids {
 		snapshot, err := s.Snapshot(ctx, userID, projectID)
 		if err != nil {
 			return err
+		}
+		for _, file := range snapshot.Files {
+			cumulativeBytes += int64(file.Size())
+			if cumulativeBytes > maxBatchZIPUncompressedBytes {
+				return ErrLimit
+			}
 		}
 		entry, err := writer.CreateHeader(&zip.FileHeader{
 			Name: batchZIPFilename(snapshot.Name, names), Method: zip.Store,

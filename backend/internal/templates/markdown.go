@@ -63,7 +63,7 @@ func markdown(source string, style presentation) string {
 			if token.Data == "a" && kind == nethtml.StartTagToken {
 				attrs := token.Attr[:0]
 				for _, attr := range token.Attr {
-					if attr.Key == "href" {
+					if attr.Key == "href" && safeTemplateLink(attr.Val) {
 						attrs = append(attrs, attr)
 					}
 				}
@@ -74,4 +74,16 @@ func markdown(source string, style presentation) string {
 			output.WriteString(token.String())
 		}
 	}
+}
+
+func safeTemplateLink(href string) bool {
+	trimmed := strings.TrimSpace(href)
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "mailto:") {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "#") {
+		return true
+	}
+	return strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") && !strings.Contains(trimmed, "\\")
 }

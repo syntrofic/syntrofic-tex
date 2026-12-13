@@ -69,8 +69,8 @@ func (s *Service) insertImportedAttachment(ctx context.Context, tx *sql.Tx, proj
 		return objectID, err
 	}
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO syntrofic_tex.project_attachments (project_id,entry_id,git_hash,content_type,content,image_object_id)
-		VALUES ($1,$2,$3,$4,$5,$6)`, projectID, entryID, GitBlobHash(data), contentType, raw, stringPointer(objectID))
+		INSERT INTO syntrofic_tex.project_attachments (project_id,entry_id,git_hash,content_type,content,image_object_id,byte_size)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)`, projectID, entryID, GitBlobHash(data), contentType, raw, stringPointer(objectID), len(data))
 	return objectID, err
 }
 

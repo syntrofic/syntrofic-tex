@@ -126,6 +126,9 @@ func (s *Service) resolveAccessRequest(ctx context.Context, owner, projectID, re
 			return notFound(err)
 		}
 		if role != "" {
+			if err := s.checkCollaboratorLimit(ctx, tx, projectID, requester, "", role, true); err != nil {
+				return err
+			}
 			if err := changeMemberRole(ctx, tx, projectID, requester, role, true); err != nil {
 				return err
 			}
@@ -238,6 +241,9 @@ func (s *Service) setMemberRole(ctx context.Context, owner, projectID, member, r
 		return ErrInvalid
 	}
 	err := s.modify(ctx, owner, projectID, ownerRole, func(tx *sql.Tx) error {
+		if err := s.checkCollaboratorLimit(ctx, tx, projectID, member, "", role, true); err != nil {
+			return err
+		}
 		return changeMemberRole(ctx, tx, projectID, member, role, false)
 	})
 	if err == nil {
@@ -277,11 +283,12 @@ func (s *Service) transferOwnership(ctx context.Context, owner, projectID, membe
 	}
 	err := s.modify(ctx, owner, projectID, ownerRole, func(tx *sql.Tx) error {
 		var collaborator string
-		err := tx.QueryRowContext(ctx, `SELECT user_id FROM syntrofic_tex.project_members
-			WHERE project_id=$1 AND user_id=$2 AND role<>'owner'
+		err := tx.QueryRowContext(ctx, `SELECT m.user_id FROM syntrofic_tex.project_members m
+			JOIN syntrofic_tex.users u ON u.id = m.user_id
+			WHERE m.project_id=$1 AND m.user_id=$2 AND m.role<>'owner' AND NOT u.suspended
 			AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members WHERE project_id=$1 AND user_id=$2)
 			AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_guest_grants WHERE project_id=$1 AND user_id=$2)
-			FOR UPDATE`, projectID, member).Scan(&collaborator)
+			FOR UPDATE OF m`, projectID, member).Scan(&collaborator)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrForbidden
 		}

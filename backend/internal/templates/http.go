@@ -284,24 +284,24 @@ func (s *Service) copyHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	var encoded []byte
-	var name, language string
-	err := s.db.QueryRowContext(ctx, `SELECT source_snapshot,name,language FROM syntrofic_tex.templates
-		WHERE id=$1 AND version::text=$2`, id, version).Scan(&encoded, &name, &language)
-	if errors.Is(err, sql.ErrNoRows) {
+	projectID, err := s.projects.CreateFromTemplateLoader(ctx, userID, func(tx *sql.Tx) (string, string, projects.Snapshot, error) {
+		var encoded []byte
+		var name, language string
+		err := tx.QueryRowContext(ctx, `SELECT source_snapshot,name,language FROM syntrofic_tex.templates
+			WHERE id=$1 AND version::text=$2 FOR SHARE`, id, version).Scan(&encoded, &name, &language)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", projects.Snapshot{}, projects.ErrNotFound
+		}
+		if err != nil {
+			return "", "", projects.Snapshot{}, err
+		}
+		snapshot, err := decodeSnapshot(encoded)
+		return name, language, snapshot, err
+	})
+	if errors.Is(err, projects.ErrNotFound) {
 		http.NotFound(w, r)
 		return
 	}
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	snapshot, err := decodeSnapshot(encoded)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	projectID, err := s.projects.CreateFromTemplate(ctx, userID, name, language, snapshot)
 	if err != nil {
 		respondError(w, err)
 		return

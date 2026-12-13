@@ -118,6 +118,7 @@ func (s *Service) projectArchive(ctx context.Context, p params) ([]byte, bool, e
 	}
 	files := make([]projectFile, 0, len(p.Files))
 	remaining := int64(projects.MaxArchiveBytes)
+	usedNames := make(map[string]int, len(p.Files))
 	for i, source := range p.Files {
 		data, err := s.fetchFile(ctx, source.URL, remaining)
 		if err != nil {
@@ -141,10 +142,29 @@ func (s *Service) projectArchive(ctx context.Context, p params) ([]byte, bool, e
 				return nil, false, err
 			}
 		}
+		name = uniqueArchiveName(name, usedNames)
 		files = append(files, projectFile{Name: name, Data: data})
 	}
 	data, err := buildZIP(files)
 	return data, false, err
+}
+
+func uniqueArchiveName(name string, seen map[string]int) string {
+	key := strings.ToLower(name)
+	seen[key]++
+	if seen[key] == 1 {
+		return name
+	}
+	ext := path.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	for n := seen[key]; ; n++ {
+		candidate := fmt.Sprintf("%s-%d%s", stem, n, ext)
+		candKey := strings.ToLower(candidate)
+		if seen[candKey] == 0 {
+			seen[candKey] = 1
+			return candidate
+		}
+	}
 }
 
 func snippetArchive(text string) ([]byte, error) {

@@ -119,14 +119,19 @@ func (s *Service) refreshDocumentMetadata(w http.ResponseWriter, r *http.Request
 	var input struct {
 		Broadcast *bool `json:"broadcast"`
 	}
-	if r.ContentLength != 0 {
-		if err := readJSON(w, r, &input); err != nil {
-			return err
-		}
+	if err := readOptionalJSON(w, r, &input); err != nil {
+		return err
 	}
 	projectID, docID := r.PathValue("projectID"), r.PathValue("entityID")
 	broadcast := input.Broadcast == nil || *input.Broadcast
 	if broadcast {
+		role, _, err := s.ProjectRole(r.Context(), userID, projectID)
+		if err != nil {
+			return err
+		}
+		if role != "owner" && role != "readAndWrite" && role != "review" {
+			return ErrForbidden
+		}
 		defer s.lockTree(projectID)()
 	}
 	meta, err := s.documentMetadata(r.Context(), userID, projectID, docID)

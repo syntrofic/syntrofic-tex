@@ -134,6 +134,13 @@ func (s *Service) validateSharingLink(ctx context.Context, userID, projectID, to
 		return linkValidation{}, err
 	}
 	defer tx.Rollback()
+	var legacyEnabled bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_links WHERE project_id=$1 AND enabled)`, projectID).Scan(&legacyEnabled); err != nil {
+		return linkValidation{}, err
+	}
+	if legacyEnabled {
+		return linkValidation{}, nil
+	}
 	link, err := s.loadSharingLink(ctx, tx, projectID)
 	if errors.Is(err, ErrNotFound) {
 		return linkValidation{}, nil
@@ -145,15 +152,18 @@ func (s *Service) validateSharingLink(ctx context.Context, userID, projectID, to
 		return linkValidation{}, nil
 	}
 	var role, name string
-	err = tx.QueryRowContext(ctx, `SELECT p.name, coalesce(m.role,'') FROM syntrofic_tex.projects p
-		LEFT JOIN syntrofic_tex.project_members m ON m.project_id=p.id AND m.user_id=$2 WHERE p.id=$1 AND p.deleted_at IS NULL`, projectID, userID).Scan(&name, &role)
+	var isLegacy bool
+	err = tx.QueryRowContext(ctx, `SELECT p.name, coalesce(m.role,''),
+		EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE l.project_id=p.id AND l.user_id=$2)
+		FROM syntrofic_tex.projects p
+		LEFT JOIN syntrofic_tex.project_members m ON m.project_id=p.id AND m.user_id=$2 WHERE p.id=$1 AND p.deleted_at IS NULL`, projectID, userID).Scan(&name, &role, &isLegacy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return linkValidation{}, nil
 	}
 	if err != nil {
 		return linkValidation{}, err
 	}
-	if role != "" && roleRank(role) >= roleRank(link.role) {
+	if !isLegacy && role != "" && roleRank(role) >= roleRank(link.role) {
 		return linkValidation{Valid: true, Redirect: true}, tx.Commit()
 	}
 	if link.role == "" {

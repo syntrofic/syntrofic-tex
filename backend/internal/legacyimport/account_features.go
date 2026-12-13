@@ -14,7 +14,10 @@ import (
 func (i *Importer) readFeatureOverrides(ctx context.Context, source string) (accountfeatures.Overrides, error) {
 	id, _ := bson.ObjectIDFromHex(source)
 	fields := []string{"featuresOverrides.note"}
-	for _, key := range []string{"compileTimeout", "versioning", "trackChanges"} {
+	for _, key := range []string{
+		"compileTimeout", "collaborators", "versioning", "trackChanges",
+		"symbolPalette", "gitBridge", "dropbox", "github", "gitlab", "gitea", "zotero", "mendeley", "references",
+	} {
 		fields = append(fields, "features."+key, "featuresOverrides.features."+key)
 	}
 	var record bson.Raw
@@ -55,11 +58,32 @@ func readFeatures(record bson.Raw, target *accountfeatures.Overrides) {
 			target.CompileTimeout = &value
 		}
 	}
-	if value, ok := record.Lookup("versioning").BooleanOK(); ok {
-		target.Versioning = &value
+	collaborators := record.Lookup("collaborators")
+	if count, ok := collaborators.AsInt64OK(); ok && (count == -1 || (count >= 1 && count <= accountfeatures.MaxCollaborators)) {
+		if raw, double := collaborators.DoubleOK(); !double || raw == float64(count) {
+			value := int(count)
+			target.Collaborators = &value
+		}
 	}
-	if value, ok := record.Lookup("trackChanges").BooleanOK(); ok {
-		target.TrackChanges = &value
+	for _, pair := range []struct {
+		key string
+		dst **bool
+	}{
+		{"versioning", &target.Versioning},
+		{"trackChanges", &target.TrackChanges},
+		{"symbolPalette", &target.SymbolPalette},
+		{"gitBridge", &target.GitBridge},
+		{"dropbox", &target.Dropbox},
+		{"github", &target.GitHub},
+		{"gitlab", &target.GitLab},
+		{"gitea", &target.Gitea},
+		{"zotero", &target.Zotero},
+		{"mendeley", &target.Mendeley},
+	} {
+		if value, ok := record.Lookup(pair.key).BooleanOK(); ok {
+			v := value
+			*pair.dst = &v
+		}
 	}
 }
 

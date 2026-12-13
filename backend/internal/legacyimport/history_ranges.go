@@ -167,6 +167,7 @@ func (f *replayFile) applyComment(op historyEdit) error {
 		if err := validateComment(comment, utf16.Encode([]rune(f.Body))); err != nil {
 			return err
 		}
+		comment.Ranges = mergeSpans(comment.Ranges)
 		comments[op.Comment] = comment
 	case op.Resolved != nil:
 		if comment, ok := comments[op.Comment]; ok {
@@ -323,6 +324,9 @@ func (f replayFile) editorEntry() (entry, error) {
 		mark.Op.Thread, mark.Op.Resolved = id, c.Resolved
 		if len(c.Ranges) > 0 {
 			from, to := starts[c.Ranges[0].Pos], starts[c.Ranges[len(c.Ranges)-1].end()]
+			if from > to {
+				from, to = to, from
+			}
 			mark.Op.Position, mark.Op.Text = from, string(utf16.Decode(edited[from:to]))
 		}
 		e.Ranges.Comments = append(e.Ranges.Comments, mark)

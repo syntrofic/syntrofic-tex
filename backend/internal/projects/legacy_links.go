@@ -217,7 +217,7 @@ func (s *Service) setLegacySharing(ctx context.Context, owner, projectID, access
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.project_members m USING syntrofic_tex.project_legacy_members l
-			WHERE l.project_id=$1 AND m.project_id=l.project_id AND m.user_id=l.user_id`, projectID)
+			WHERE l.project_id=$1 AND m.project_id=l.project_id AND m.user_id=l.user_id AND m.role<>'owner'`, projectID)
 		if err != nil {
 			return err
 		}
@@ -286,6 +286,9 @@ func (s *Service) grantLegacy(ctx context.Context, userID, token string, readOnl
 	}
 	if !confirm {
 		return legacyGrant{RequireAccept: &legacyRequireAccept{ProjectName: projectName}}, tx.Commit()
+	}
+	if err := s.checkCollaboratorLimit(ctx, tx, projectID, userID, "", role, false); err != nil {
+		return legacyGrant{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_members (project_id,user_id,role) VALUES ($1,$2,$3)
 		ON CONFLICT (project_id,user_id) DO UPDATE SET role=EXCLUDED.role`, projectID, userID, role); err != nil {

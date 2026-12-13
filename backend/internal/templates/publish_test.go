@@ -50,3 +50,24 @@ func TestCanManageWithMergedManagersAndAdmins(t *testing.T) {
 		t.Fatalf("unexpected CanManage results: mgr=%v adm=%v other=%v", svc.CanManage(mgr), svc.CanManage(adm), svc.CanManage(other))
 	}
 }
+
+func TestMarkdownBlocksUnsafeLinkSchemes(t *testing.T) {
+	got := markdown(`[safe](https://example.com) and [bad](data:image/svg+xml,<svg/>) and [js](javascript:alert(1))`, richText)
+	if got == "" {
+		t.Fatal("expected non-empty markdown output")
+	}
+	if !slices.Contains([]bool{true}, len(got) > 0) || containsAny(got, "data:image", "javascript:") {
+		t.Fatalf("unsafe scheme survived markdown sanitization: %q", got)
+	}
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				return true
+			}
+		}
+	}
+	return false
+}

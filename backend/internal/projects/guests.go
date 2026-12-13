@@ -179,7 +179,7 @@ func (s *Service) issueGuest(w http.ResponseWriter, r *http.Request, projectID, 
 	}
 	defer tx.Rollback()
 	var parent string
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, projectID).Scan(&parent); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id=$1 AND deleted_at IS NULL FOR KEY SHARE`, projectID).Scan(&parent); err != nil {
 		return notFound(err)
 	}
 	if err := validate(tx); err != nil {
@@ -247,6 +247,6 @@ func (s *Service) pruneExpiredGuests(ctx context.Context) {
 
 func revokeGuestLinks(ctx context.Context, tx *sql.Tx, projectID string, kinds ...string) error {
 	_, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.project_members m USING syntrofic_tex.project_guest_grants g
-		WHERE g.project_id=$1 AND g.link_kind=ANY($2::text[]) AND (m.project_id,m.user_id)=(g.project_id,g.user_id)`, projectID, kinds)
+		WHERE g.project_id=$1 AND g.link_kind=ANY($2::text[]) AND (m.project_id,m.user_id)=(g.project_id,g.user_id) AND m.role<>'owner'`, projectID, kinds)
 	return err
 }

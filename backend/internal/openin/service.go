@@ -11,17 +11,18 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
+
+const maxStashedPayloadBytes = 4 << 20
 
 type Config struct {
 	PublicURL string
@@ -48,24 +49,7 @@ func New(db *sql.DB, projects *projects.Service, config Config) (*Service, error
 }
 
 func clientAddress(r *http.Request) string {
-	if os.Getenv("SYNTROFIC_TEX_TRUST_PROXY") == "true" {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first, _, _ := strings.Cut(xff, ",")
-			if addr, err := netip.ParseAddr(strings.TrimSpace(first)); err == nil {
-				return addr.String()
-			}
-		}
-		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
-			if addr, err := netip.ParseAddr(realIP); err == nil {
-				return addr.String()
-			}
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return httpapp.ClientIP(r)
 }
 
 func validOrigin(u *url.URL) bool {
@@ -78,7 +62,7 @@ func (s *Service) PublicOrigin(r *http.Request) string {
 		return s.origin
 	}
 	scheme := "http"
-	if r.TLS != nil {
+	if r.TLS != nil || (os.Getenv("SYNTROFIC_TEX_TRUST_PROXY") == "true" && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")) {
 		scheme = "https"
 	}
 	u, err := url.Parse(scheme + "://" + r.Host)
@@ -125,17 +109,19 @@ func (s *Service) open(w http.ResponseWriter, r *http.Request) {
 		s.problem(w, r, http.StatusUnprocessableEntity, err, "")
 		return
 	}
-	externalPost := r.Method == http.MethodPost && s.externalRequest(r)
-	if !signedIn || externalPost {
-		resume, err := s.stash(ctx, p, externalPost)
+	external := s.externalRequest(r)
+	if !signedIn || external {
+		resume, err := s.stash(ctx, p, external)
+		if errors.Is(err, projects.ErrUploadTooLarge) {
+			s.problem(w, r, http.StatusUnprocessableEntity, err, "")
+			return
+		}
 		if err != nil {
 			s.problem(w, r, http.StatusServiceUnavailable, err, "")
 			return
 		}
 		target := "/docs?resume=" + resume
-		// A POST can be cross-site and legitimately omit its SameSite=Lax
-		// cookie. A same-origin GET can recover the existing session first.
-		if r.Method == http.MethodPost {
+		if r.Method == http.MethodPost || signedIn {
 			http.Redirect(w, r, target, http.StatusSeeOther)
 			return
 		}
@@ -251,6 +237,9 @@ func (s *Service) stash(ctx context.Context, p params, confirm bool) (string, er
 	payload, err := json.Marshal(p)
 	if err != nil {
 		return "", err
+	}
+	if len(payload) > maxStashedPayloadBytes {
+		return "", projects.ErrUploadTooLarge
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO syntrofic_tex.open_in_resumes (token_hash,request,needs_confirmation)
 		VALUES ($1,$2,$3)`, hash[:], payload, confirm)

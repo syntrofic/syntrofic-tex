@@ -151,7 +151,7 @@ func (s *Service) Create(ctx context.Context, userID, name, template string) (Cr
 
 	var owner UserRef
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, email, first_name, last_name FROM syntrofic_tex.users WHERE id = $1`, userID).
+		SELECT id, email, first_name, last_name FROM syntrofic_tex.users WHERE id = $1 AND NOT suspended`, userID).
 		Scan(&owner.ID, &owner.Email, &owner.FirstName, &owner.LastName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CreatedProject{}, ErrForbidden
@@ -289,8 +289,18 @@ func (s *Service) OpenProject(ctx context.Context, userID, projectID string) (Pr
 		Owner: owner, Members: members, Invites: invites, PrivilegeLevel: p.role,
 		EditAccessRequests: accessRequests, MyAccessRequest: myRequest, SharingLinksEnabled: s.sharing.linkKey != nil,
 		RestrictedTokenMember: p.legacyMember,
-		Features: ProjectFeatures{Collaborators: -1, Versioning: features.Versioning && !p.legacyMember,
-			CompileTimeout: features.CompileTimeout, CompileGroup: "standard", TrackChanges: features.TrackChanges && !p.legacyMember},
+		Features: ProjectFeatures{
+			Collaborators:    features.Collaborators,
+			Versioning:       features.Versioning && !p.legacyMember,
+			Dropbox:          features.Dropbox,
+			CompileTimeout:   features.CompileTimeout,
+			CompileGroup:     "standard",
+			References:       features.Zotero || features.Mendeley,
+			ReferencesSearch: features.Zotero || features.Mendeley,
+			Mendeley:         features.Mendeley,
+			TrackChanges:     features.TrackChanges && !p.legacyMember,
+			SymbolPalette:    features.SymbolPalette,
+		},
 	}, tx.Commit()
 }
 

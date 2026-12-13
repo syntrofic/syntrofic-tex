@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -310,6 +311,6 @@ func decodeSnapshot(data []byte) (projects.Snapshot, error) {
 		return snapshot, err
 	}
 	defer reader.Close()
-	err = json.NewDecoder(reader).Decode(&snapshot)
+	err = json.NewDecoder(io.LimitReader(reader, 64<<20)).Decode(&snapshot)
 	return snapshot, err
 }

@@ -29,6 +29,7 @@ func TestProjectExpiryRetiresOnlyUnreferencedImagesWithRetry(t *testing.T) {
 	if err := postgres.Migrate(ctx, db, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
+	_, _ = db.ExecContext(ctx, `DELETE FROM syntrofic_tex.project_image_retirements`)
 	var random [16]byte
 	rand.Read(random[:])
 	imageID := fmt.Sprintf("%x-%x-%x-%x-%x", random[:4], random[4:6], random[6:8], random[8:10], random[10:])

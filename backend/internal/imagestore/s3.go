@@ -68,15 +68,15 @@ func newS3Backend(cfg S3Config) (*s3Backend, error) {
 	}
 	return &s3Backend{
 		endpoint:  base.Scheme + "://" + base.Host,
-		basePath:  strings.TrimRight(base.EscapedPath(), "/"),
+		basePath:  s3PathEscape(strings.TrimRight(base.Path, "/")),
 		host:      base.Host,
 		region:    region,
-		bucket:    bucket,
+		bucket:    s3PathEscape(bucket),
 		prefix:    prefix,
 		accessKey: access,
 		secretKey: secret,
 		client: &http.Client{
-			Timeout:       20 * time.Second,
+			Timeout:       60 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		now: func() time.Time { return time.Now().UTC() },
@@ -108,6 +108,7 @@ func (s *s3Backend) put(ctx context.Context, id string, data []byte) error {
 		s.logFailure(ctx, http.MethodPut, res, nil)
 		return ErrUnavailable
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 	return nil
 }
 
@@ -141,6 +142,7 @@ func (s *s3Backend) delete(ctx context.Context, id string) error {
 		s.logFailure(ctx, http.MethodDelete, res, nil)
 		return ErrUnavailable
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 	return nil
 }
 

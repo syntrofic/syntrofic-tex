@@ -241,7 +241,10 @@ func (account accountSettings) write(ctx context.Context, tx *sql.Tx, user strin
 		}
 		// Current editor values, dictionary, and locale are authoritative.
 		_, err = tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.user_preferences AS p (user_id,settings,learned_words)
-			VALUES ($1,$2::jsonb,$3::jsonb) ON CONFLICT (user_id) DO UPDATE SET settings=EXCLUDED.settings || p.settings`, user, settings, words)
+			VALUES ($1,$2::jsonb,$3::jsonb)
+			ON CONFLICT (user_id) DO UPDATE SET
+			    settings = EXCLUDED.settings || p.settings,
+			    learned_words = CASE WHEN p.learned_words = '[]'::jsonb THEN EXCLUDED.learned_words ELSE p.learned_words END`, user, settings, words)
 		if err != nil {
 			return err
 		}

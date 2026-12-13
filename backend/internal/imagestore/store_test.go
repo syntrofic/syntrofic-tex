@@ -223,6 +223,15 @@ func TestFromEnv(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, id)); err != nil {
 		t.Fatal(err)
 	}
+	if got, err := store.ReadPrivate(t.Context(), id); err != nil || string(got) != "x" {
+		t.Fatalf("directory ReadPrivate = (%q, %v)", got, err)
+	}
+	if err := store.Remove(t.Context(), id); err != nil {
+		t.Fatalf("directory Remove = %v", err)
+	}
+	if _, err := store.ReadPrivate(t.Context(), id); err == nil {
+		t.Fatal("expected ReadPrivate after Remove to fail")
+	}
 
 	keyFile := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(keyFile, []byte("file-secret\n"), 0o600); err != nil {
