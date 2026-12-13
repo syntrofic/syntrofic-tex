@@ -40,9 +40,9 @@ export SYNTROFIC_TEX_FRONTEND_DIR=/srv/syntrofic-tex/current/frontend
 
 ## 迁移并启动
 
-准备一个独立的 PostgreSQL 数据库，并把连接串写入 `SYNTROFIC_TEX_DATABASE_URL`。`migrate`、`serve` 和 `worker` 都使用这个变量。登录、分享和编译用的其他变量见 [本机启动产品路由](../backend/README.md#本机启动产品路由)。
+准备一个独立的 PostgreSQL 数据库，并把连接串写入 `SYNTROFIC_TEX_DATABASE_URL`。`migrate`、`serve`、`worker` 和 `all` 都使用这个变量。登录、分享和编译用的其他变量见 [本机启动产品路由](../backend/README.md#本机启动产品路由)。
 
-若目标机器上已有本产品的进程，先停止 `serve` 和 `worker`。两个进程在收到 SIGINT 或 SIGTERM 后退出。`serve` 最多用 10 秒关闭已经接受的 HTTP 连接。
+若目标机器上已有本产品的进程，先停止 `serve` / `worker`（或单进程 `all`）。进程在收到 SIGINT 或 SIGTERM 后退出。`serve` / `all` 最多用 10 秒关闭已经接受的 HTTP 连接，并在同一生命周期内等待内嵌 River worker 优雅停机。
 
 停止之后再执行迁移。`migrate` 先应用尚未执行的 Goose 向上迁移，再按顺序应用 River 向上迁移。没有向下迁移。运行超过 5 分钟会超时失败。迁移角色要能创建 schema 和 Goose 版本表。
 
@@ -50,16 +50,25 @@ export SYNTROFIC_TEX_FRONTEND_DIR=/srv/syntrofic-tex/current/frontend
 ./syntrofic-tex migrate
 ```
 
-`migrate` 以退出码 0 结束后，启动 `serve` 和 `worker`。这是两个进程。
+`migrate` 以退出码 0 结束后，可按以下两种模式之一启动：
+
+1. **双进程拆分模式**（适合独立扩展 Web 与编译调度节点）：
 
 ```sh
 ./syntrofic-tex serve
 ./syntrofic-tex worker
 ```
 
-`serve` 默认监听 `127.0.0.1:8080`。`SYNTROFIC_TEX_ADDR` 可改监听地址。`worker` 连接本机 Docker。未设置 `SYNTROFIC_TEX_DOCKER_SOCKET` 时使用 `/var/run/docker.sock`。若设置该变量，值必须是绝对路径。
+2. **单进程合并模式**（适合轻量 VPS / 1–2 GB 内存部署，减少一个 Go 运行时与数据库连接池开销，并启用进程内 `<1ms` 编译/工具/Python 唤醒）：
 
-使用 systemd 时安装 `deploy/systemd/` 下的两个单元。特别注意：`worker` 单元**不能**开启 `PrivateTmp`——worker 把编译输入暂存在临时目录并 bind mount 进 Docker 沙箱，私有 `/tmp` 命名空间会让 Docker 守护进程看不到这些文件，表现为每次编译都报 `compile executor temporarily unavailable`。
+```sh
+./syntrofic-tex all
+# 或在 serve 上设置 SYNTROFIC_TEX_EMBED_WORKER=true ./syntrofic-tex serve
+```
+
+`serve` 与 `all` 默认监听 `127.0.0.1:8080`。`SYNTROFIC_TEX_ADDR` 可改监听地址。`worker` 与 `all` 连接本机 Docker。未设置 `SYNTROFIC_TEX_DOCKER_SOCKET` 时使用 `/var/run/docker.sock`。若设置该变量，值必须是绝对路径。可通过 `SYNTROFIC_TEX_DB_MAX_OPEN_CONNS`（默认 `16`）和 `SYNTROFIC_TEX_DB_MAX_IDLE_CONNS`（默认 `4`）调节 PostgreSQL 连接池上限，并可选配置 `GOMEMLIMIT`（例如 `GOMEMLIMIT=384MiB`）约束小内存主机上的 Go 堆峰值。
+
+使用 systemd 时可安装 `deploy/systemd/syntrofic-tex.service` + `deploy/systemd/syntrofic-tex-worker.service`（双进程），或安装 `deploy/systemd/syntrofic-tex-all.service`（单进程合并模式）。特别注意：`worker` 与 `all` 单元**不能**开启 `PrivateTmp`——compile worker 把编译输入暂存在临时目录并 bind mount 进 Docker 沙箱，私有 `/tmp` 命名空间会让 Docker 守护进程看不到这些文件，表现为每次编译都报 `compile executor temporarily unavailable`。
 
 Poppler 和 PNG 转换镜像在部署机器上本地构建。`manifest.json` 不记录这两份镜像的摘要。
 

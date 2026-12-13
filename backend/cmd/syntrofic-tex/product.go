@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -102,6 +103,14 @@ func newProductWithReferencesClient(ctx context.Context, db *sql.DB, referenceCl
 }
 
 func newProductWithClients(ctx context.Context, db *sql.DB, clients productIntegrationClients) (http.Handler, error) {
+	return buildProduct(ctx, db, clients, false, nil)
+}
+
+func newProductWithWorker(ctx context.Context, db *sql.DB, embedWorker bool, logger *slog.Logger) (http.Handler, error) {
+	return buildProduct(ctx, db, productIntegrationClients{}, embedWorker, logger)
+}
+
+func buildProduct(ctx context.Context, db *sql.DB, clients productIntegrationClients, embedWorker bool, logger *slog.Logger) (http.Handler, error) {
 	authConfig := auth.Config{
 		Issuer:       os.Getenv("SYNTROFIC_TEX_OIDC_ISSUER"),
 		ClientID:     os.Getenv("SYNTROFIC_TEX_OIDC_CLIENT_ID"),
@@ -154,6 +163,11 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	}
 	if err := app.startBackgroundWorkers(); err != nil {
 		return nil, err
+	}
+	if embedWorker {
+		if err := app.startEmbeddedWorker(logger); err != nil {
+			return nil, err
+		}
 	}
 	started = true
 	return productHandler{Handler: app.buildHandler(), close: app.Close}, nil
@@ -470,6 +484,30 @@ func (a *productApp) startBackgroundWorkers() error {
 	}()
 	a.liveEditor.ConfigureMaintenance(a.siteOperations)
 	a.liveEditor.ConfigureCluster(a.db, os.Getenv("SYNTROFIC_TEX_DATABASE_URL"))
+	return nil
+}
+
+func (a *productApp) startEmbeddedWorker(logger *slog.Logger) error {
+	if pandocConversionsEnabled() {
+		a.compilations.EnableDocumentConversions()
+	}
+	if pythonRunsEnabled() {
+		a.compilations.EnablePython()
+	}
+	selectedExecutor, concurrency, err := openWorkerExecutor(a.workerCtx, a.projectService)
+	if err != nil {
+		return err
+	}
+	if logger != nil {
+		logger.Info("Go embedded compile worker starting", "concurrency", concurrency)
+	}
+	a.workerWG.Add(1)
+	go func() {
+		defer a.workerWG.Done()
+		if err := a.compilations.RunWorker(a.workerCtx, selectedExecutor, concurrency); err != nil && a.workerCtx.Err() == nil && logger != nil {
+			logger.Error("embedded compile worker failed", "error", err)
+		}
+	}()
 	return nil
 }
 

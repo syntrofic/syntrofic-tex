@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/buildinfo"
@@ -41,5 +42,22 @@ func TestVersionPrintsRevisionWithoutDatabase(t *testing.T) {
 	}
 	if output.String() != "dev\n" {
 		t.Fatalf("version output = %q", output.String())
+	}
+}
+
+func TestUsageAndAllModeRequireDatabase(t *testing.T) {
+	t.Setenv("SYNTROFIC_TEX_DATABASE_URL", "")
+	t.Setenv("SYNTROFIC_TEX_EMBED_WORKER", "")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	if !strings.Contains(usage, "|all|") {
+		t.Fatalf("usage %q missing all subcommand", usage)
+	}
+	if err := run(context.Background(), []string{"all"}, logger); err == nil || !strings.Contains(err.Error(), "SYNTROFIC_TEX_DATABASE_URL") {
+		t.Fatalf("all without DB got err=%v", err)
+	}
+	t.Setenv("SYNTROFIC_TEX_EMBED_WORKER", "true")
+	if err := run(context.Background(), []string{"serve"}, logger); err == nil || !strings.Contains(err.Error(), "SYNTROFIC_TEX_DATABASE_URL") {
+		t.Fatalf("serve with embed worker without DB got err=%v", err)
 	}
 }

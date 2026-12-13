@@ -20,7 +20,7 @@ flowchart TD
     end
 
     subgraph Entrypoints["组合根与进程入口"]
-        MainSrv["cmd/syntrofic-tex (productApp 分阶段装配 + River Worker)"]
+        MainSrv["cmd/syntrofic-tex (serve / all 单进程合并 / worker / migrate)"]
         Importer["cmd/syntrofic-tex-import (MongoDB/历史迁移 CLI)"]
         Wasm["cmd/editor-wasm (前端 Ygo CRDT 编译目标)"]
     end
@@ -36,7 +36,7 @@ flowchart TD
     end
 
     subgraph Infra["持久化与外部依赖"]
-        PG["PostgreSQL 17 (49 Migrations + River Queue + LISTEN/NOTIFY + Outbox)"]
+        PG["PostgreSQL 17 (50 Migrations + River Queue + LISTEN/NOTIFY + Outbox + 有界连接池)"]
         S3["S3 / s3lite (私有项目原图与模板图片)"]
         OIDC["Casdoor OIDC IdP"]
         Sandbox["gVisor Docker (TeX Live / Pandoc / Python)"]
@@ -220,15 +220,15 @@ sequenceDiagram
 
     UI->>CJ: POST /project/{id}/compile
     CJ->>Prj: SnapshotForCompile(userID, projectID)
-    Prj-->>CJ: 源码 + 图像引用 (ObjectID, Size, SHA-256)
+    Prj-->>CJ: 源码 + 缓存图像引用 (ObjectID, Size, content_sha256，零 S3/磁盘读)
     CJ->>River: 插入 compileJob 事务队列 (状态 queuing)
     River->>Exec: Execute(BuildPlan, AuxiliaryFiles)
     Exec->>Prj: imagestore.ReadPrivate(objectID)
     Prj-->>Exec: S3 SigV4 GET 原始图片字节 + SHA-256 校验
     Exec->>Exec: 挂载输入与辅助缓存目录运行 gVisor latexmk (-norc -no-shell-escape)
     Exec-->>CJ: 回传 output.pdf / log / .idx / .gls / .bcf 等白名单产物
-    CJ->>River: finish 写回 compile_builds & compile_artifacts
-    UI->>CJ: GET /project/{id}/output/cached/output.overleaf.json 或 artifact
+    CJ->>River: finish 写回 compile_builds / artifacts（按用户保留最近 3 次 + 1 次最新成功）并进程内唤醒 wait()
+    UI->>CJ: GET /project/{id}/build/{id}/output/output.pdf (If-None-Match 命中零字节直返 304)
 ```
 
 ---
@@ -290,4 +290,5 @@ flowchart LR
 | Cycle 2 | `205f0b1aae` | 抽取零内部依赖存储包 `internal/imagestore`（S3 SigV4 / 目录 / 内存实现及环境变量装载，497 行），`internal/projects` 通过兼容别名保持接口无损并拆分 `projects.go`（743→326 行）为 `projects.go` + `tree.go`（289 行）+ `snapshot.go`（143 行）；43 包，7,423 行 | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
 | Cycle 3 | `932b3c1343` | 收口 `webpages.Service` 的 12 个 `Set*` 为单结构体 `Configure(webpages.Options)` 并以 `webpages.DropboxFlash` 移除 `webpages → dropboxsync` 依赖；在 `accountfeatures` 提供默认编译超时常量，裁剪 `admin` / `gitaccess` / `history` / `messages` 的 4 条冗余 `texprofiles` 边（内部边降至 162） | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
 | Cycle 4 | `5367c12159` | 将 `cmd/syntrofic-tex/product.go` 367 行单体函数重构为 `productApp` 分阶段装配结构（`initCore` / `initIntegrations` / `initEditorAndCompile` / `initAdminAndTemplates` / `initWebPages` / `startBackgroundWorkers` / `buildHandler`），完成全量单元测试、竞态检测及 PostgreSQL 17.2 + Chrome 集成验收 | `go vet` / `go build` / `go test -race` + 15 个 PG17/Chrome 集成包全绿 |
-| Cycle 5 | `4ecd011480`+ | 全量代码与测试深度审查修复（5 批次）：新增 `00049` 迁移（封禁用户鉴权拦截、附件 `byte_size`、集群 `realtime_cluster_events` Outbox 补放）、Yjs CRDT 结构清洗与因果时钟同步、24h 历史记录后端强约束、gVisor 容器同步清理、Git/Dropbox/RemoteSync/References/Workbench 配额与特性门禁闭环、进程后台协程优雅收尾及备份脚本加固 | 本地 43 包 `-race -cover` + PG17.2 + Chrome 全绿；Contabo gVisor `texexec.test` + 10 项在线 E2E 全绿 |
+| Cycle 5 | `c190c5c595` | 全量代码与测试深度审查修复（5 批次）：新增 `00049` 迁移（封禁用户鉴权拦截、附件 `byte_size`、集群 `realtime_cluster_events` Outbox 补放）、Yjs CRDT 结构清洗与因果时钟同步、24h 历史记录后端强约束、gVisor 容器同步清理、Git/Dropbox/RemoteSync/References/Workbench 配额与特性门禁闭环、进程后台协程优雅收尾及备份脚本加固 | 本地 43 包 `-race -cover` + PG17.2 + Chrome 全绿；Contabo gVisor `texexec.test` + 10 项在线 E2E 全绿 |
+| Cycle 6 | 本次优化 | 内存与性能深度优化（7 项）：①`webpages` 按语言懒加载与负缓存（消除启动千余 `.gohtml` 解析常驻堆）；②`00050` 缓存 `project_attachments/history_entries.content_sha256`、`SnapshotForCompile` 零 S3/零哈希读取与 `readEntries` 四模式按需裁剪 TOAST；③`CommitEditorUpdate` 单次 Yjs CRDT 应用；④`compile_artifacts` `If-None-Match`/`HEAD` 零字节 `304`/`200` 与 `compile_builds` 有界保留（最近 3 次终端构建 + 最新 1 次成功）；⑤`realtime.watchEditorMaintenance` 零在线连接挂起；⑥`compilejobs` 进程内事件通知 + 指数退避轮询；⑦PostgreSQL 有界连接池与单进程 `syntrofic-tex all`（`deploy/systemd/syntrofic-tex-all.service` + `GOMEMLIMIT`） | 见本次验收结果 |

@@ -11,7 +11,7 @@ go test ./...
 go run ./cmd/syntrofic-tex serve
 ```
 
-默认监听 `127.0.0.1:8080`。通过 `SYNTROFIC_TEX_ADDR` 修改监听地址，通过 `SYNTROFIC_TEX_DATABASE_URL` 从运行环境注入 PostgreSQL 连接串。
+默认监听 `127.0.0.1:8080`。通过 `SYNTROFIC_TEX_ADDR` 修改监听地址，通过 `SYNTROFIC_TEX_DATABASE_URL` 从运行环境注入 PostgreSQL 连接串（连接池默认上限 `SYNTROFIC_TEX_DB_MAX_OPEN_CONNS=16`、`SYNTROFIC_TEX_DB_MAX_IDLE_CONNS=4`）。使用 `go run ./cmd/syntrofic-tex all`（或设置 `SYNTROFIC_TEX_EMBED_WORKER=true`）可在单进程内同时运行 HTTP 服务与编译 worker，消除双进程内存冗余并开启进程内事件通知。
 
 | 接口 | 返回 |
 | --- | --- |
@@ -216,7 +216,7 @@ Python 在断网的 gVisor 沙箱执行。编辑器显示实时输出和错误�
 
 在仓库根目录运行 `scripts/build-release.sh`。脚本编译 `syntrofic-tex`，调用 `backend/frontend/build.sh` 构建前端，并把结果写入 `dist/release`。`SYNTROFIC_TEX_RELEASE_DIR` 可改输出目录。
 
-目录里有四个文件。`syntrofic-tex` 的子命令是 `serve`、`migrate` 和 `worker`。`frontend.tar.gz` 打包前端构建目录。`source.tar.gz` 是这一修订的对应源码。Syntrofic TeX 是 Ayakaleaf Pro `pro-v6.3.4` 的修改版本，许可证为 AGPL-3.0。`manifest.json` 记录 git HEAD、工作区是否有未提交改动、Go 版本、Node 版本、每个产物的 SHA-256，以及源码中固定的 TeX Live 2026.1、Pandoc 3.9 和 Jupyter SciPy 镜像引用。
+目录里有四个文件。`syntrofic-tex` 的子命令是 `serve`、`all`、`migrate`、`worker` 和 `version`。`frontend.tar.gz` 打包前端构建目录。`source.tar.gz` 是这一修订的对应源码。Syntrofic TeX 是 Ayakaleaf Pro `pro-v6.3.4` 的修改版本，许可证为 AGPL-3.0。`manifest.json` 记录 git HEAD、工作区是否有未提交改动、Go 版本、Node 版本、每个产物的 SHA-256，以及源码中固定的 TeX Live 2026.1、Pandoc 3.9 和 Jupyter SciPy 镜像引用。
 
 ```sh
 ./scripts/build-release.sh

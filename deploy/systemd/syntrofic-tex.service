@@ -9,6 +9,8 @@ User=syntrofic-tex
 Group=syntrofic-tex
 WorkingDirectory=/opt/syntrofic-tex/current
 EnvironmentFile=/etc/syntrofic-tex/tex.env
+# Optional soft memory cap for small hosts:
+# Environment=GOMEMLIMIT=256MiB
 ExecStart=/opt/syntrofic-tex/current/syntrofic-tex serve
 PrivateTmp=yes
 ProtectHome=yes

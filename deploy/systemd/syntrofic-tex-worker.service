@@ -10,6 +10,8 @@ User=syntrofic-tex
 Group=syntrofic-tex
 WorkingDirectory=/opt/syntrofic-tex/current
 EnvironmentFile=/etc/syntrofic-tex/tex.env
+# Optional soft memory cap for small hosts:
+# Environment=GOMEMLIMIT=192MiB
 ExecStart=/opt/syntrofic-tex/current/syntrofic-tex worker
 # Do NOT enable PrivateTmp here: the worker stages compile inputs in a
 # temporary directory and bind-mounts it into Docker sandboxes. A private

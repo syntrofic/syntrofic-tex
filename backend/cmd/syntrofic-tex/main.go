@@ -21,7 +21,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/sourceoffer"
 )
 
-const usage = "usage: syntrofic-tex [serve|migrate|worker|version]"
+const usage = "usage: syntrofic-tex [serve|all|migrate|worker|version]"
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -50,14 +50,18 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	case "version", "--version":
 		fmt.Println(buildinfo.Revision)
 		return nil
-	case "serve", "migrate", "worker":
+	case "serve", "all", "migrate", "worker":
 	default:
 		return errors.New(usage)
 	}
 
+	embedWorker := command == "all" || (command == "serve" && os.Getenv("SYNTROFIC_TEX_EMBED_WORKER") == "true")
 	databaseURL := os.Getenv("SYNTROFIC_TEX_DATABASE_URL")
 	if command != "serve" && databaseURL == "" {
 		return fmt.Errorf("%s requires SYNTROFIC_TEX_DATABASE_URL", command)
+	}
+	if command == "serve" && embedWorker && databaseURL == "" {
+		return errors.New("SYNTROFIC_TEX_EMBED_WORKER requires SYNTROFIC_TEX_DATABASE_URL")
 	}
 
 	var db *sql.DB
@@ -91,12 +95,18 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 		ping = db.PingContext
 	}
 	ctx = connstats.WithTracker(ctx, connstats.New())
-	application, err := newProduct(ctx, db)
+	application, err := newProductWithWorker(ctx, db, embedWorker, logger)
 	if err != nil {
 		return err
 	}
 	if closer, ok := application.(io.Closer); ok {
 		defer closer.Close()
+	} else if embedWorker {
+		stopWorker, err := startStandaloneWorker(ctx, db, logger)
+		if err != nil {
+			return err
+		}
+		defer stopWorker()
 	}
 	source, err := correspondingSource(buildinfo.Revision)
 	if err != nil {
