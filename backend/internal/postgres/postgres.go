@@ -1,19 +1,14 @@
 package postgres
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"database/sql"
 	"embed"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"os"
-	"regexp"
 	"strconv"
 	"time"
 
@@ -30,8 +25,6 @@ const (
 	defaultConnMaxIdleTime = 2 * time.Minute
 	defaultConnMaxLifetime = 30 * time.Minute
 )
-
-var snapshotImageUUID = regexp.MustCompile(`^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64})$`)
 
 //go:embed migrations/*.sql
 var migrations embed.FS
@@ -99,9 +92,6 @@ func Migrate(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 		}
 		return errors.New("PostgreSQL migration failed. Verify database connectivity and migration privileges")
 	}
-	if err := backfillTemplateImageRefs(ctx, db); err != nil {
-		return fmt.Errorf("backfill template image references: %w", err)
-	}
 	logger.Info("PostgreSQL migrations complete", "applied", len(applied))
 	return nil
 }
@@ -143,92 +133,4 @@ func normalizeBaselineVersionTable(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	return tx.Commit()
-}
-
-func backfillTemplateImageRefs(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `SELECT id, source_snapshot FROM syntrofic_tex.templates`)
-	if err != nil {
-		return err
-	}
-	type ref struct {
-		templateID string
-		objectIDs  []string
-	}
-	var refs []ref
-	for rows.Next() {
-		var id string
-		var snapshot []byte
-		if err := rows.Scan(&id, &snapshot); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		ids, err := extractSnapshotImageIDs(snapshot)
-		if err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("template %s: %w", id, err)
-		}
-		if len(ids) > 0 {
-			refs = append(refs, ref{templateID: id, objectIDs: ids})
-		}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if len(refs) == 0 {
-		return nil
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, entry := range refs {
-		for _, objectID := range entry.objectIDs {
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO syntrofic_tex.template_image_refs(template_id, image_object_id)
-				SELECT t.id, $2 FROM syntrofic_tex.templates t WHERE t.id = $1
-				ON CONFLICT DO NOTHING`, entry.templateID, objectID); err != nil {
-				return err
-			}
-		}
-	}
-	return tx.Commit()
-}
-
-func extractSnapshotImageIDs(data []byte) ([]string, error) {
-	if len(data) == 0 {
-		return nil, nil
-	}
-	reader, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	defer reader.Close()
-	var snapshot struct {
-		Files []struct {
-			Image *struct {
-				ObjectID string `json:"object_id"`
-			} `json:"image"`
-		} `json:"Files"`
-	}
-	if err := json.NewDecoder(io.LimitReader(reader, 64<<20)).Decode(&snapshot); err != nil {
-		return nil, err
-	}
-	seen := make(map[string]struct{})
-	var ids []string
-	for _, file := range snapshot.Files {
-		if file.Image == nil || !snapshotImageUUID.MatchString(file.Image.ObjectID) {
-			continue
-		}
-		if _, ok := seen[file.Image.ObjectID]; ok {
-			continue
-		}
-		seen[file.Image.ObjectID] = struct{}{}
-		ids = append(ids, file.Image.ObjectID)
-	}
-	return ids, nil
 }

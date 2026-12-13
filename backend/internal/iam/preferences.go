@@ -7,7 +7,20 @@ import (
 	"errors"
 	"maps"
 	"slices"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
+
+// PreferredSpellCheckLanguage returns the configured spell-check language for userID or 'en_US'.
+func PreferredSpellCheckLanguage(ctx context.Context, q postgres.DBTX, userID string) (string, error) {
+	var lang string
+	err := q.QueryRowContext(ctx, `
+		SELECT coalesce(
+			(SELECT settings->>'spellCheckLanguage' FROM syntrofic_tex.user_preferences WHERE user_id=$1),
+			'en_US'
+		)`, userID).Scan(&lang)
+	return lang, err
+}
 
 type PreferencesService struct {
 	db *sql.DB

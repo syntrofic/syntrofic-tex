@@ -3,14 +3,66 @@ package history
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
+
+type AdminDeletedDoc struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	DeletedAt time.Time `json:"deletedAt"`
+}
+
+// FirstRevisionTime returns the timestamp of the earliest recorded history revision for projectID.
+func FirstRevisionTime(ctx context.Context, q postgres.DBTX, projectID string) (*time.Time, error) {
+	var changedAt time.Time
+	err := q.QueryRowContext(ctx, `
+		SELECT changed_at FROM syntrofic_tex.history_revisions
+		 WHERE project_id = $1 ORDER BY version LIMIT 1`, projectID).Scan(&changedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &changedAt, nil
+}
+
+// ListDeletedDocs returns retained historical documents not present in liveEntryIDs.
+func ListDeletedDocs(ctx context.Context, q postgres.DBTX, projectID string, liveEntryIDs map[string]bool) ([]AdminDeletedDoc, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT e.entry_id, e.name, r.changed_at
+		  FROM (
+		      SELECT DISTINCT ON (h.entry_id) h.entry_id, h.name, h.until_version
+		        FROM syntrofic_tex.history_entries h
+		       WHERE h.project_id = $1 AND h.kind = 'doc' AND h.until_version IS NOT NULL
+		       ORDER BY h.entry_id, h.until_version DESC
+		  ) e
+		  JOIN syntrofic_tex.history_revisions r ON r.project_id = $1 AND r.version = e.until_version
+		 ORDER BY r.changed_at DESC, e.entry_id`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []AdminDeletedDoc{}
+	for rows.Next() {
+		var item AdminDeletedDoc
+		if err := rows.Scan(&item.ID, &item.Name, &item.DeletedAt); err != nil {
+			return nil, err
+		}
+		if !liveEntryIDs[item.ID] {
+			result = append(result, item)
+		}
+	}
+	return result, rows.Err()
+}
 
 type RestoredDocument struct {
 	ID   string `json:"id"`
@@ -33,10 +85,16 @@ func (s *Service) RestoreDeletedDocument(ctx context.Context, projectID, documen
 	defer tx.Rollback()
 
 	access := projectAccess{id: projectID, userID: actorID}
-	err = tx.QueryRowContext(ctx, `SELECT revision,name FROM syntrofic_tex.projects
-		WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, projectID).Scan(&access.version, &access.name)
+	access.version, access.name, err = projects.LockProjectMetaTx(ctx, tx, projectID)
 	if err != nil {
-		return RestoredDocument{}, normalizeMissing(err)
+		return RestoredDocument{}, err
+	}
+	live, err := projects.HasEntry(ctx, tx, projectID, documentID)
+	if err != nil {
+		return RestoredDocument{}, err
+	}
+	if live {
+		return RestoredDocument{}, projects.ErrNotFound
 	}
 	var version int64
 	err = tx.QueryRowContext(ctx, `
@@ -45,8 +103,6 @@ func (s *Service) RestoreDeletedDocument(ctx context.Context, projectID, documen
 		  JOIN syntrofic_tex.history_revisions r ON r.project_id=h.project_id
 		   AND r.version>=h.since_version AND r.version<h.until_version
 		 WHERE h.project_id=$1 AND h.entry_id=$2 AND h.kind='doc' AND h.until_version IS NOT NULL
-		   AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_entries live
-		                    WHERE live.project_id=h.project_id AND live.id=h.entry_id)
 		 ORDER BY h.until_version DESC,r.version DESC LIMIT 1`, projectID, documentID).Scan(&version)
 	if err != nil {
 		return RestoredDocument{}, normalizeMissing(err)

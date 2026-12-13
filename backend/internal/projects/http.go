@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
@@ -123,23 +124,14 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, out any) error {
-	return decodeJSONBody(w, r, out, false)
+	if err := httpapp.ReadJSONStrict(w, r, maxJSONBody, out); err != nil {
+		return ErrInvalid
+	}
+	return nil
 }
 
 func readOptionalJSON(w http.ResponseWriter, r *http.Request, out any) error {
-	return decodeJSONBody(w, r, out, true)
-}
-
-func decodeJSONBody(w http.ResponseWriter, r *http.Request, out any, allowEmpty bool) error {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody))
-	d.DisallowUnknownFields()
-	if err := d.Decode(out); err != nil {
-		if allowEmpty && errors.Is(err, io.EOF) {
-			return nil
-		}
-		return ErrInvalid
-	}
-	if err := d.Decode(new(any)); !errors.Is(err, io.EOF) {
+	if err := httpapp.ReadOptionalJSONStrict(w, r, maxJSONBody, out); err != nil {
 		return ErrInvalid
 	}
 	return nil

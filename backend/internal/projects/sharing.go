@@ -12,8 +12,10 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
@@ -473,28 +475,48 @@ type contact struct {
 }
 
 func (s *Service) contactsHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
-	rows, err := s.db.QueryContext(r.Context(), `SELECT DISTINCT u.id,u.email,u.first_name,u.last_name
+	rows, err := s.db.QueryContext(r.Context(), `SELECT DISTINCT other.user_id
 		FROM syntrofic_tex.project_members own
 		JOIN syntrofic_tex.project_members other ON other.project_id=own.project_id AND other.user_id<>$1
-		JOIN syntrofic_tex.users u ON u.id=other.user_id
-		WHERE own.user_id=$1 AND u.email<>''
+		WHERE own.user_id=$1
 		AND syntrofic_tex.project_membership_active(own.project_id,own.user_id)
-		AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE l.project_id=own.project_id AND l.user_id IN (own.user_id,other.user_id))
-		ORDER BY u.email,u.id LIMIT 100`, userID)
+		AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE l.project_id=own.project_id AND l.user_id IN (own.user_id,other.user_id))`, userID)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	contacts := []contact{}
+	var otherIDs []string
 	for rows.Next() {
-		person := contact{Type: "user"}
-		if err := rows.Scan(&person.ID, &person.Email, &person.FirstName, &person.LastName); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
 			return err
 		}
-		contacts = append(contacts, person)
+		otherIDs = append(otherIDs, id)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return err
+	}
+	_ = rows.Close()
+	profiles, err := iam.LookupProfiles(r.Context(), s.db, otherIDs)
+	if err != nil {
+		return err
+	}
+	contacts := make([]contact, 0, len(profiles))
+	for _, p := range profiles {
+		if p.Email == "" {
+			continue
+		}
+		contacts = append(contacts, contact{ID: p.ID, Email: p.Email, FirstName: p.FirstName, LastName: p.LastName, Type: "user"})
+	}
+	sort.Slice(contacts, func(i, j int) bool {
+		if contacts[i].Email != contacts[j].Email {
+			return contacts[i].Email < contacts[j].Email
+		}
+		return contacts[i].ID < contacts[j].ID
+	})
+	if len(contacts) > 100 {
+		contacts = contacts[:100]
 	}
 	return writeJSON(w, struct {
 		Contacts []contact `json:"contacts"`
@@ -794,14 +816,19 @@ func (s *Service) grantLegacy(ctx context.Context, userID, token string, readOnl
 		if _, err := makeLegacyMemberDirect(ctx, tx, projectID, userID); err != nil {
 			return legacyGrant{}, err
 		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.project_invites i USING syntrofic_tex.users u
-			WHERE i.project_id=$1 AND u.id=$2 AND u.email_verified AND i.email=lower(u.email)`, projectID, userID)
-		if err != nil {
+		var removed int64
+		if prof, ok, err := iam.LookupProfile(ctx, tx, userID); err != nil {
 			return legacyGrant{}, err
-		}
-		removed, err := result.RowsAffected()
-		if err != nil {
-			return legacyGrant{}, err
+		} else if ok && prof.EmailVerified && prof.Email != "" {
+			result, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.project_invites
+				WHERE project_id=$1 AND email=lower($2)`, projectID, prof.Email)
+			if err != nil {
+				return legacyGrant{}, err
+			}
+			removed, err = result.RowsAffected()
+			if err != nil {
+				return legacyGrant{}, err
+			}
 		}
 		change.Invites = removed > 0
 		if currentRole != "" {

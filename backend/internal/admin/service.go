@@ -92,8 +92,14 @@ func (s *Service) queryUser(ctx context.Context, target string) error {
 	if !kernel.ValidObjectID(target) {
 		return ErrNotFound
 	}
-	var id string
-	return missingRecord(s.db.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.users WHERE id=$1 AND issuer<>$2`, target, guestIssuer).Scan(&id))
+	exists, err := iam.NonGuestUserExists(ctx, s.db, target)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func missingRecord(err error) error {

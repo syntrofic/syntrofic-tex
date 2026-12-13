@@ -13,6 +13,8 @@ import (
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/responses"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 const (
@@ -152,13 +154,59 @@ func (s *Service) Access(ctx context.Context, userID string) (Access, error) {
 	if s == nil || !s.config.Enabled || userID == "" {
 		return access, nil
 	}
-	err := s.db.QueryRowContext(ctx, `SELECT coalesce(a.enabled,true) FROM syntrofic_tex.users u
-		LEFT JOIN syntrofic_tex.user_ai_access a ON a.user_id=u.id WHERE u.id=$1`, userID).Scan(&access.Allowed)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Access{}, nil
+	exists, err := iam.UserExists(ctx, s.db, userID)
+	if err != nil || !exists {
+		return Access{}, err
 	}
-	access.ErrorAssistant = access.Allowed
-	return access, err
+	allowed, err := ReadUserAccess(ctx, s.db, userID)
+	if err != nil {
+		return Access{}, err
+	}
+	access.Allowed = allowed
+	access.ErrorAssistant = allowed
+	return access, nil
+}
+
+// ReadUserAccess returns whether AI workbench access is enabled for userID (default true).
+func ReadUserAccess(ctx context.Context, q postgres.DBTX, userID string) (bool, error) {
+	var enabled bool
+	err := q.QueryRowContext(ctx, `SELECT coalesce((SELECT enabled FROM syntrofic_tex.user_ai_access WHERE user_id=$1), true)`, userID).Scan(&enabled)
+	return enabled, err
+}
+
+// SetUserAccessTx updates user_ai_access inside tx and reports whether the setting changed.
+func SetUserAccessTx(ctx context.Context, tx *sql.Tx, userID string, enabled bool) (bool, error) {
+	previous, err := ReadUserAccess(ctx, tx, userID)
+	if err != nil {
+		return false, err
+	}
+	if previous == enabled {
+		return false, nil
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO syntrofic_tex.user_ai_access(user_id, enabled)
+		VALUES ($1, $2) ON CONFLICT (user_id) DO UPDATE SET enabled = excluded.enabled`, userID, enabled)
+	return err == nil, err
+}
+
+// ReadUserUsage returns recorded AI token consumption for userID in the quota window.
+func ReadUserUsage(ctx context.Context, q postgres.DBTX, userID, period string, startsOn time.Time) (int64, error) {
+	var used int64
+	err := q.QueryRowContext(ctx, `
+		SELECT tokens FROM syntrofic_tex.user_ai_usage
+		 WHERE user_id=$1 AND period=$2 AND starts_on=$3`, userID, period, startsOn.Format(time.DateOnly)).Scan(&used)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return used, err
+}
+
+// ResetUserUsageTx deletes the token usage record for userID in the specified quota window.
+func ResetUserUsageTx(ctx context.Context, tx *sql.Tx, userID, period string, startsOn time.Time) error {
+	_, err := tx.ExecContext(ctx, `
+		DELETE FROM syntrofic_tex.user_ai_usage
+		 WHERE user_id=$1 AND period=$2 AND starts_on=$3`, userID, period, startsOn.Format(time.DateOnly))
+	return err
 }
 
 func (s *Service) Remaining(ctx context.Context, userID string) (remaining int64, reset int, enabled bool, err error) {

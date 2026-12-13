@@ -17,6 +17,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 )
 
 const usage = "usage: syntrofic-tex [serve|all|migrate|worker|version]"
@@ -77,6 +78,9 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 		defer cancel()
 		if err := postgres.Migrate(ctx, db, logger); err != nil {
 			return err
+		}
+		if err := templates.BackfillImageRefs(ctx, db); err != nil {
+			return fmt.Errorf("backfill template image references: %w", err)
 		}
 		return compilejobs.Migrate(ctx, db)
 	}

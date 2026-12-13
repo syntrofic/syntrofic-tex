@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
@@ -60,25 +59,47 @@ func (b *GitProjectBackend) Snapshot(ctx context.Context, projectID, userID stri
 	if err != nil {
 		return gitbridge.Snapshot{}, err
 	}
-	var first, last string
+	var ownerID string
+	var updatedByID sql.NullString
 	if err := tx.QueryRowContext(ctx, `
-		SELECT p.last_updated, coalesce(a.first_name, o.first_name), coalesce(a.last_name, o.last_name),
-		       coalesce(a.email, o.email)
-		  FROM syntrofic_tex.projects p JOIN syntrofic_tex.users o ON o.id = p.owner_id
-		  LEFT JOIN syntrofic_tex.users a ON a.id = p.last_updated_by
-		 WHERE p.id = $1`, projectID).Scan(&out.Updated, &first, &last, &out.AuthorEmail); err != nil {
+		SELECT p.last_updated, p.owner_id, p.last_updated_by
+		  FROM syntrofic_tex.projects p
+		 WHERE p.id = $1`, projectID).Scan(&out.Updated, &ownerID, &updatedByID); err != nil {
 		return gitbridge.Snapshot{}, err
 	}
-	out.AuthorName = strings.TrimSpace(first + " " + last)
+	authorID := ownerID
+	if updatedByID.Valid && updatedByID.String != "" {
+		authorID = updatedByID.String
+	}
+	author, ok, err := iam.LookupProfile(ctx, tx, authorID)
+	if err != nil {
+		return gitbridge.Snapshot{}, err
+	}
+	if !ok && authorID != ownerID {
+		author, ok, err = iam.LookupProfile(ctx, tx, ownerID)
+		if err != nil {
+			return gitbridge.Snapshot{}, err
+		}
+	}
+	if !ok {
+		return gitbridge.Snapshot{}, sql.ErrNoRows
+	}
+	out.AuthorName = strings.TrimSpace(author.FirstName + " " + author.LastName)
+	out.AuthorEmail = author.Email
 	rootID, children, err := readEntries(ctx, tx, projectID, readEntriesFull)
 	if err != nil {
 		return gitbridge.Snapshot{}, err
 	}
-	var historySnapshots []rawHistorySnapshot
+	var historySnapshots []GitHistorySnapshot
 	if out.State.Head == "" && out.Revision > 1 {
-		historySnapshots, err = readGitHistorySnapshots(ctx, tx, projectID, out.Revision, features.Versioning)
-		if err != nil {
-			return gitbridge.Snapshot{}, err
+		b.service.hooksMu.RLock()
+		readHistory := b.service.gitHistoryRead
+		b.service.hooksMu.RUnlock()
+		if readHistory != nil {
+			historySnapshots, err = readHistory(ctx, tx, projectID, out.Revision, features.Versioning)
+			if err != nil {
+				return gitbridge.Snapshot{}, err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -104,12 +125,12 @@ func (b *GitProjectBackend) Snapshot(ctx context.Context, projectID, userID stri
 	if len(historySnapshots) > 0 {
 		out.History = make([]gitbridge.HistoryCommit, 0, len(historySnapshots))
 		for _, snap := range historySnapshots {
-			files := make([]gitbridge.File, 0, len(snap.entries))
+			files := make([]gitbridge.File, 0, len(snap.Entries))
 			skipped := false
-			for _, item := range snap.entries {
-				data := []byte(item.body)
-				if item.kind == "file" {
-					data, err = b.service.ResolveHistoricalAttachment(ctx, item.asset, item.gitHash, item.imageObject, item.content)
+			for _, item := range snap.Entries {
+				data := []byte(item.Body)
+				if item.Kind == "file" {
+					data, err = b.service.ResolveHistoricalAttachment(ctx, item.Asset, item.GitHash, item.ImageObject, item.Content)
 					if err != nil {
 						skipped = true
 						break
@@ -120,110 +141,22 @@ func (b *GitProjectBackend) Snapshot(ctx context.Context, projectID, userID stri
 					break
 				}
 				remaining -= len(data)
-				files = append(files, gitbridge.File{Path: item.path, Content: data})
+				files = append(files, gitbridge.File{Path: item.Path, Content: data})
 			}
 			if skipped {
 				break
 			}
 			out.History = append(out.History, gitbridge.HistoryCommit{
-				Revision:    snap.version,
-				Label:       snap.label,
+				Revision:    snap.Version,
+				Label:       snap.Label,
 				Files:       files,
-				Updated:     snap.updated,
-				AuthorName:  snap.authorName,
-				AuthorEmail: snap.authorEmail,
+				Updated:     snap.Updated,
+				AuthorName:  snap.AuthorName,
+				AuthorEmail: snap.AuthorEmail,
 			})
 		}
 	}
 	return out, nil
-}
-
-type rawHistoryEntry struct {
-	path        string
-	kind        string
-	body        string
-	asset       string
-	gitHash     string
-	imageObject string
-	content     []byte
-}
-
-type rawHistorySnapshot struct {
-	version     int64
-	label       string
-	updated     time.Time
-	authorName  string
-	authorEmail string
-	entries     []rawHistoryEntry
-}
-
-func readGitHistorySnapshots(ctx context.Context, tx *sql.Tx, projectID string, beforeRevision int64, fullVersioning bool) ([]rawHistorySnapshot, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT DISTINCT ON (l.version)
-		       l.version, l.comment, r.changed_at,
-		       coalesce(u.first_name, ''), coalesce(u.last_name, ''), coalesce(u.email, '')
-		  FROM syntrofic_tex.history_labels l
-		  JOIN syntrofic_tex.history_revisions r ON (r.project_id, r.version) = (l.project_id, l.version)
-		  LEFT JOIN syntrofic_tex.users u ON u.id = l.user_id
-		 WHERE l.project_id = $1 AND l.version > 0 AND l.version < $2
-		   AND ($3::boolean OR r.changed_at >= CURRENT_TIMESTAMP - interval '24 hours')
-		 ORDER BY l.version ASC, l.created_at ASC, l.id ASC
-		 LIMIT 50`, projectID, beforeRevision, fullVersioning)
-	if err != nil {
-		return nil, err
-	}
-	var snaps []rawHistorySnapshot
-	for rows.Next() {
-		var snap rawHistorySnapshot
-		var first, last string
-		if err := rows.Scan(&snap.version, &snap.label, &snap.updated, &first, &last, &snap.authorEmail); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		snap.authorName = strings.TrimSpace(first + " " + last)
-		snaps = append(snaps, snap)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return nil, err
-	}
-	_ = rows.Close()
-
-	for i := range snaps {
-		entryRows, err := tx.QueryContext(ctx, `
-			WITH RECURSIVE active AS (
-			    SELECT entry_id, parent_id, kind, name, body, asset, git_hash, image_object_id, content
-			      FROM syntrofic_tex.history_entries
-			     WHERE project_id = $1 AND since_version <= $2 AND (until_version IS NULL OR until_version > $2)
-			), tree AS (
-			    SELECT active.*, ''::text AS pathname FROM active WHERE parent_id IS NULL
-			    UNION ALL
-			    SELECT child.*, CASE WHEN tree.pathname = '' THEN child.name ELSE tree.pathname || '/' || child.name END
-			      FROM tree JOIN active child ON child.parent_id = tree.entry_id
-			)
-			SELECT pathname, kind, coalesce(body, ''), coalesce(asset, ''), coalesce(git_hash, ''),
-			       coalesce(image_object_id, ''), CASE WHEN kind = 'file' THEN content ELSE NULL END
-			  FROM tree
-			 WHERE kind IN ('doc', 'file') AND pathname <> ''
-			 ORDER BY pathname`, projectID, snaps[i].version)
-		if err != nil {
-			return nil, err
-		}
-		for entryRows.Next() {
-			var item rawHistoryEntry
-			if err := entryRows.Scan(&item.path, &item.kind, &item.body, &item.asset, &item.gitHash, &item.imageObject, &item.content); err != nil {
-				_ = entryRows.Close()
-				return nil, err
-			}
-			snaps[i].entries = append(snaps[i].entries, item)
-		}
-		if err := entryRows.Err(); err != nil {
-			_ = entryRows.Close()
-			return nil, err
-		}
-		_ = entryRows.Close()
-	}
-	return snaps, nil
 }
 
 func isLegacyMemberTx(ctx context.Context, tx *sql.Tx, projectID, userID string) (bool, error) {
@@ -595,8 +528,19 @@ func (b *GitProjectBackend) RemoteSyncOwner(ctx context.Context, projectID, user
 	if record.role == "owner" {
 		return true, "", nil
 	}
-	err = tx.QueryRowContext(ctx, `SELECT u.email FROM syntrofic_tex.projects p JOIN syntrofic_tex.users u ON u.id=p.owner_id WHERE p.id=$1`, projectID).Scan(&email)
-	return false, email, err
+	var ownerID string
+	err = tx.QueryRowContext(ctx, `SELECT owner_id FROM syntrofic_tex.projects WHERE id=$1`, projectID).Scan(&ownerID)
+	if err != nil {
+		return false, "", err
+	}
+	ownerProf, ok, err := iam.LookupProfile(ctx, tx, ownerID)
+	if err != nil {
+		return false, "", err
+	}
+	if !ok {
+		return false, "", sql.ErrNoRows
+	}
+	return false, ownerProf.Email, nil
 }
 
 // SyncTree applies provider changes and calls update in the same transaction.

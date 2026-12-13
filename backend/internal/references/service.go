@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -147,4 +149,44 @@ func (s *Service) Linked(ctx context.Context, user string) (map[string]bool, err
 		}
 	}
 	return linked, rows.Err()
+}
+
+// ListLinkedProviders returns the reference provider names linked by userID.
+func ListLinkedProviders(ctx context.Context, q postgres.DBTX, userID string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT provider FROM syntrofic_tex.reference_accounts WHERE user_id=$1`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var providers []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		providers = append(providers, p)
+	}
+	return providers, rows.Err()
+}
+
+// RevokeUserCredentialsTx removes reference provider credentials on suspension or feature disable.
+func RevokeUserCredentialsTx(ctx context.Context, tx *sql.Tx, userID string, patch iam.FeatureOverrides, fullSuspend bool) error {
+	if fullSuspend {
+		_, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.reference_accounts WHERE user_id=$1`, userID)
+		return err
+	}
+	for _, ref := range []struct {
+		flag     *bool
+		provider string
+	}{
+		{patch.Zotero, Zotero},
+		{patch.Mendeley, Mendeley},
+	} {
+		if ref.flag != nil && !*ref.flag {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.reference_accounts WHERE user_id=$1 AND provider=$2`, userID, ref.provider); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

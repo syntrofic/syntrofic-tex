@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
@@ -118,7 +119,7 @@ func readRecord(ctx context.Context, tx postgres.DBTX, userID, projectID string)
 	err := tx.QueryRowContext(ctx, `
 		SELECT p.id, p.name, coalesce(p.root_doc_id, ''), coalesce(p.main_bibliography_doc_id, ''),
 		       p.compiler, p.image_name, p.spell_check_language, p.reference_format, p.png2pdf, p.revision,
-		       coalesce(m.role, ''), u.id, u.email, u.first_name, u.last_name,
+		       coalesce(m.role, ''), p.owner_id,
 		       coalesce(l.enabled,false), (lm.user_id IS NOT NULL OR g.user_id IS NOT NULL)
 		  FROM syntrofic_tex.projects p
 		  LEFT JOIN syntrofic_tex.project_members m ON m.project_id = p.id AND m.user_id = $2
@@ -126,10 +127,9 @@ func readRecord(ctx context.Context, tx postgres.DBTX, userID, projectID string)
 		  LEFT JOIN syntrofic_tex.project_legacy_links l ON l.project_id=p.id
 		  LEFT JOIN syntrofic_tex.project_legacy_members lm ON lm.project_id=p.id AND lm.user_id=$2
 		  LEFT JOIN syntrofic_tex.project_guest_grants g ON g.project_id=p.id AND g.user_id=m.user_id
-		  JOIN syntrofic_tex.users u ON u.id = p.owner_id
 		 WHERE p.id = $1 AND p.deleted_at IS NULL`, projectID, userID).Scan(
 		&p.id, &p.name, &p.rootDocID, &p.mainBibliographyDocID, &p.compiler, &p.imageName, &p.spellCheckLanguage,
-		&p.referenceFormat, &p.png2pdf, &p.revision, &p.role, &p.owner.ID, &p.owner.Email, &p.owner.FirstName, &p.owner.LastName,
+		&p.referenceFormat, &p.png2pdf, &p.revision, &p.role, &p.owner.ID,
 		&p.legacyLinkEnabled, &p.legacyMember,
 	)
 	if err != nil {
@@ -138,6 +138,14 @@ func readRecord(ctx context.Context, tx postgres.DBTX, userID, projectID string)
 	if p.role == "" {
 		return projectRecord{}, ErrForbidden
 	}
+	owner, ok, err := iam.LookupProfile(ctx, tx, p.owner.ID)
+	if err != nil {
+		return projectRecord{}, err
+	}
+	if !ok {
+		return projectRecord{}, ErrNotFound
+	}
+	p.owner = UserRef{ID: owner.ID, Email: owner.Email, FirstName: owner.FirstName, LastName: owner.LastName}
 	return p, nil
 }
 

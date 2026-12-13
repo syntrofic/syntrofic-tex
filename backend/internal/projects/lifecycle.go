@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
@@ -85,10 +86,20 @@ func (s *Service) purgeProject(ctx context.Context, projectID string, before *ti
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO syntrofic_tex.project_image_retirements(object_id)
 			SELECT image_object_id FROM syntrofic_tex.project_attachments WHERE project_id=$1 AND image_object_id IS NOT NULL
-			UNION
-			SELECT image_object_id FROM syntrofic_tex.history_entries WHERE project_id=$1 AND image_object_id IS NOT NULL
 			ON CONFLICT DO NOTHING`, projectID); err != nil {
 			return err
+		}
+		s.hooksMu.RLock()
+		collectors := slices.Clone(s.purgeImages)
+		s.hooksMu.RUnlock()
+		for _, collect := range collectors {
+			extraIDs, err := collect(ctx, tx, projectID)
+			if err != nil {
+				return err
+			}
+			if err := QueueImageRetirementsTx(ctx, tx, extraIDs...); err != nil {
+				return err
+			}
 		}
 		if err := postgres.DeleteAuditEntries(ctx, tx, "project", projectID); err != nil {
 			return err
@@ -198,7 +209,7 @@ func (s *Service) gcOneOrphanBlob(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	inUse, err := isBlobReferenced(ctx, tx, digest)
+	inUse, err := s.isBlobReferenced(ctx, tx, digest)
 	if err != nil {
 		return false, err
 	}
@@ -264,7 +275,7 @@ func (s *Service) retireQueuedImage(ctx context.Context, targetID string) (bool,
 	if err != nil {
 		return false, err
 	}
-	inUse, err := isBlobReferenced(ctx, tx, id)
+	inUse, err := s.isBlobReferenced(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
@@ -547,17 +558,14 @@ func lockTransferAccounts(ctx context.Context, tx *sql.Tx, a, b string) (map[str
 	slices.Sort(ids)
 	accounts := make(map[string]transferAccount, 2)
 	for _, userID := range ids {
-		var acct transferAccount
-		err := tx.QueryRowContext(ctx, `
-			SELECT email, suspended FROM syntrofic_tex.users
-			 WHERE id = $1 AND issuer <> $2 FOR UPDATE`, userID, guestIssuer).Scan(&acct.email, &acct.suspended)
+		prof, err := iam.LockNonGuestAccountTx(ctx, tx, userID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		if err != nil {
 			return nil, err
 		}
-		accounts[userID] = acct
+		accounts[userID] = transferAccount{email: prof.Email, suspended: prof.Suspended}
 	}
 	return accounts, nil
 }
@@ -583,17 +591,23 @@ func reassignProjectOwner(ctx context.Context, tx *sql.Tx, projectID, fromUserID
 		 WHERE project_id = $1 AND user_id = $2`, projectID, toUserID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM syntrofic_tex.project_invites i USING syntrofic_tex.users u
-		 WHERE i.project_id = $1 AND u.id = $2 AND u.email_verified AND i.email = lower(u.email)`, projectID, toUserID); err != nil {
+	target, ok, err := iam.LookupProfile(ctx, tx, toUserID)
+	if err != nil {
 		return err
+	}
+	if ok && target.EmailVerified && target.Email != "" {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM syntrofic_tex.project_invites
+			 WHERE project_id = $1 AND email = lower($2)`, projectID, target.Email); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM syntrofic_tex.project_access_requests
 		 WHERE project_id = $1 AND user_id = $2`, projectID, toUserID); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE syntrofic_tex.projects SET owner_id = $2 WHERE id = $1`, projectID, toUserID)
+	_, err = tx.ExecContext(ctx, `UPDATE syntrofic_tex.projects SET owner_id = $2 WHERE id = $1`, projectID, toUserID)
 	return err
 }
 

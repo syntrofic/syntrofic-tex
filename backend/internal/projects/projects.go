@@ -43,6 +43,112 @@ type Service struct {
 	sharing sharingSettings
 	tree    treeEvents
 	compile texprofiles.Catalog
+
+	hooksMu        sync.RWMutex
+	blobCheckers   []BlobReferenceChecker
+	purgeImages    []PurgeImageCollector
+	gitHistoryRead GitHistoryReader
+}
+
+// BlobReferenceChecker reports whether objectID is referenced outside projects.
+type BlobReferenceChecker func(ctx context.Context, q postgres.DBTX, objectID string) (bool, error)
+
+// PurgeImageCollector returns external image object IDs retained for a purged project.
+type PurgeImageCollector func(ctx context.Context, tx *sql.Tx, projectID string) ([]string, error)
+
+// GitHistoryEntry is a file or document in a historical snapshot exported over Git.
+type GitHistoryEntry struct {
+	Path        string
+	Kind        string
+	Body        string
+	Asset       string
+	GitHash     string
+	ImageObject string
+	Content     []byte
+}
+
+// GitHistorySnapshot describes a labeled historical snapshot exported over Git.
+type GitHistorySnapshot struct {
+	Version     int64
+	Label       string
+	Updated     time.Time
+	AuthorName  string
+	AuthorEmail string
+	Entries     []GitHistoryEntry
+}
+
+// GitHistoryReader loads labeled historical snapshots for Git bridge clones.
+type GitHistoryReader func(ctx context.Context, tx *sql.Tx, projectID string, beforeRevision int64, fullVersioning bool) ([]GitHistorySnapshot, error)
+
+// RegisterBlobReferenceChecker registers an external blob reference predicate.
+func (s *Service) RegisterBlobReferenceChecker(fn BlobReferenceChecker) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.hooksMu.Lock()
+	s.blobCheckers = append(s.blobCheckers, fn)
+	s.hooksMu.Unlock()
+}
+
+// RegisterPurgeImageCollector registers a collector invoked when purging a project.
+func (s *Service) RegisterPurgeImageCollector(fn PurgeImageCollector) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.hooksMu.Lock()
+	s.purgeImages = append(s.purgeImages, fn)
+	s.hooksMu.Unlock()
+}
+
+// RegisterGitHistoryReader registers the labeled history reader used by Git exports.
+func (s *Service) RegisterGitHistoryReader(fn GitHistoryReader) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.hooksMu.Lock()
+	s.gitHistoryRead = fn
+	s.hooksMu.Unlock()
+}
+
+// IsActiveMember reports whether userID has active access to projectID.
+func IsActiveMember(ctx context.Context, q postgres.DBTX, projectID, userID string) (bool, error) {
+	var active bool
+	err := q.QueryRowContext(ctx, `SELECT syntrofic_tex.project_membership_active($1, $2)`, projectID, userID).Scan(&active)
+	return active, err
+}
+
+// ActiveProjectID returns &projectID if the project exists and is not deleted.
+func ActiveProjectID(ctx context.Context, q postgres.DBTX, projectID string) (*string, error) {
+	if projectID == "" {
+		return nil, nil
+	}
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id=$1 AND deleted_at IS NULL`, projectID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
+// QueueImageRetirementsTx records objectIDs in project_image_retirements for background cleanup.
+func QueueImageRetirementsTx(ctx context.Context, tx *sql.Tx, objectIDs ...string) error {
+	filtered := make([]string, 0, len(objectIDs))
+	for _, id := range objectIDs {
+		if id != "" {
+			filtered = append(filtered, id)
+		}
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO syntrofic_tex.project_image_retirements(object_id)
+		SELECT DISTINCT unnest($1::text[])
+		ON CONFLICT DO NOTHING`, filtered)
+	return err
 }
 
 func New(db *sql.DB) *Service {
@@ -155,16 +261,14 @@ func (s *Service) Create(ctx context.Context, userID, name, template string) (Cr
 	}
 	defer tx.Rollback()
 
-	var owner UserRef
-	err = tx.QueryRowContext(ctx, `
-		SELECT id, email, first_name, last_name FROM syntrofic_tex.users WHERE id = $1 AND NOT suspended`, userID).
-		Scan(&owner.ID, &owner.Email, &owner.FirstName, &owner.LastName)
+	prof, err := iam.LookupActiveProfile(ctx, tx, userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CreatedProject{}, ErrForbidden
 	}
 	if err != nil {
 		return CreatedProject{}, err
 	}
+	owner := UserRef{ID: prof.ID, Email: prof.Email, FirstName: prof.FirstName, LastName: prof.LastName}
 	projectID, folderID, docID := id(), id(), id()
 	if err := s.createEmptyTree(ctx, tx, userID, name, projectID, folderID); err != nil {
 		return CreatedProject{}, err
@@ -312,26 +416,46 @@ func (s *Service) OpenProject(ctx context.Context, userID, projectID string) (Pr
 
 func readMembers(ctx context.Context, tx *sql.Tx, projectID string) ([]EditorUser, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT u.id, u.email, u.first_name, u.last_name, m.role
+		SELECT m.user_id, m.role
 		  FROM syntrofic_tex.project_members m
-		  JOIN syntrofic_tex.users u ON u.id = m.user_id
 		 WHERE m.project_id = $1 AND m.role <> 'owner'
 		   AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE l.project_id=m.project_id AND l.user_id=m.user_id)
 		   AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_guest_grants g WHERE g.project_id=m.project_id AND g.user_id=m.user_id)
-		 ORDER BY u.id`, projectID)
+		 ORDER BY m.user_id`, projectID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	members := []EditorUser{}
+	userIDs := make([]string, 0)
 	for rows.Next() {
 		var member EditorUser
-		if err := rows.Scan(&member.ID, &member.Email, &member.FirstName, &member.LastName, &member.Privileges); err != nil {
+		if err := rows.Scan(&member.ID, &member.Privileges); err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
+		userIDs = append(userIDs, member.ID)
 		members = append(members, member)
 	}
-	return members, rows.Err()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	if len(userIDs) == 0 {
+		return members, nil
+	}
+	profiles, err := iam.LookupProfiles(ctx, tx, userIDs)
+	if err != nil {
+		return nil, err
+	}
+	filtered := members[:0]
+	for _, member := range members {
+		if p, ok := profiles[member.ID]; ok {
+			member.Email, member.FirstName, member.LastName = p.Email, p.FirstName, p.LastName
+			filtered = append(filtered, member)
+		}
+	}
+	return filtered, nil
 }
 
 func notFound(err error) error {
@@ -384,13 +508,9 @@ func (s *Service) dashboard(ctx context.Context, userID string, q dashboardQuery
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT p.id, p.name, p.last_updated, m.role, m.archived, m.trashed,
-		       o.id, o.email, o.first_name, o.last_name,
-		       u.id, coalesce(u.email, ''), coalesce(u.first_name, ''), coalesce(u.last_name, ''),
-		       l.user_id IS NOT NULL
+		       p.owner_id, p.last_updated_by, l.user_id IS NOT NULL
 		  FROM syntrofic_tex.project_members m
 		  JOIN syntrofic_tex.projects p ON p.id = m.project_id
-		  JOIN syntrofic_tex.users o ON o.id = p.owner_id
-		  LEFT JOIN syntrofic_tex.users u ON u.id = p.last_updated_by
 		  LEFT JOIN syntrofic_tex.project_legacy_members l ON l.project_id=p.id AND l.user_id=m.user_id
 		 WHERE m.user_id = $1 AND p.deleted_at IS NULL
 		   AND ($2='' OR EXISTS (
@@ -402,28 +522,27 @@ func (s *Service) dashboard(ctx context.Context, userID string, q dashboardQuery
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
-	projects := []DashboardProject{}
+	type rawDash struct {
+		project       DashboardProject
+		ownerID       string
+		lastUpdatedBy sql.NullString
+		legacyMember  bool
+	}
+	var rawRows []rawDash
+	userSet := map[string]struct{}{}
 	search := strings.ToLower(q.Filters.Search)
 	for rows.Next() {
-		var p DashboardProject
-		var updatedBy UserRef
-		var updateID sql.NullString
+		var row rawDash
 		var updated time.Time
-		var legacyMember bool
 		if err := rows.Scan(
-			&p.ID, &p.Name, &updated, &p.AccessLevel, &p.Archived, &p.Trashed,
-			&p.Owner.ID, &p.Owner.Email, &p.Owner.FirstName, &p.Owner.LastName,
-			&updateID, &updatedBy.Email, &updatedBy.FirstName, &updatedBy.LastName,
-			&legacyMember,
+			&row.project.ID, &row.project.Name, &updated, &row.project.AccessLevel, &row.project.Archived, &row.project.Trashed,
+			&row.ownerID, &row.lastUpdatedBy, &row.legacyMember,
 		); err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
-		if updateID.Valid {
-			updatedBy.ID = updateID.String
-			p.LastUpdatedBy = &updatedBy
-		}
+		p := &row.project
 		p.LastUpdated = upstreamTimestamp(updated)
 		p.Trashed = p.Trashed && !p.Archived
 		p.Source = "invite"
@@ -433,20 +552,53 @@ func (s *Service) dashboard(ctx context.Context, userID string, q dashboardQuery
 		case "readAndWrite":
 			p.AccessLevel = "readWrite"
 		}
-		if legacyMember {
+		if row.legacyMember {
 			p.Source = "token"
-			p.Owner = UserRef{}
-			p.LastUpdatedBy = nil
 		}
 		if q.Filters.OwnedByUser && p.AccessLevel != "owner" || q.Filters.SharedWithUser && p.AccessLevel == "owner" ||
 			q.Filters.Archived && !p.Archived || q.Filters.Trashed && !p.Trashed ||
 			search != "" && !strings.Contains(strings.ToLower(p.Name), search) {
 			continue
 		}
-		projects = append(projects, p)
+		if !row.legacyMember {
+			userSet[row.ownerID] = struct{}{}
+			if row.lastUpdatedBy.Valid {
+				userSet[row.lastUpdatedBy.String] = struct{}{}
+			}
+		}
+		rawRows = append(rawRows, row)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, err
+	}
+	_ = rows.Close()
+
+	var profiles map[string]iam.UserProfile
+	if len(userSet) > 0 {
+		ids := make([]string, 0, len(userSet))
+		for id := range userSet {
+			ids = append(ids, id)
+		}
+		profiles, err = iam.LookupProfiles(ctx, s.db, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
+	projects := make([]DashboardProject, 0, len(rawRows))
+	for _, row := range rawRows {
+		p := row.project
+		if !row.legacyMember {
+			if op, ok := profiles[row.ownerID]; ok {
+				p.Owner = UserRef{ID: op.ID, Email: op.Email, FirstName: op.FirstName, LastName: op.LastName}
+			}
+			if row.lastUpdatedBy.Valid {
+				if up, ok := profiles[row.lastUpdatedBy.String]; ok {
+					p.LastUpdatedBy = &UserRef{ID: up.ID, Email: up.Email, FirstName: up.FirstName, LastName: up.LastName}
+				}
+			}
+		}
+		projects = append(projects, p)
 	}
 	slices.SortStableFunc(projects, func(a, b DashboardProject) int {
 		var order int

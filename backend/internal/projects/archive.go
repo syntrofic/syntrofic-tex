@@ -225,19 +225,20 @@ func (s *Service) importConfiguredZIP(ctx context.Context, userID, filename stri
 }
 
 func (s *Service) createEmptyTree(ctx context.Context, tx *sql.Tx, userID, name, projectID, rootID string) error {
+	spellLang, err := iam.PreferredSpellCheckLanguage(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO syntrofic_tex.projects (id,owner_id,name,last_updated_by,image_name,spell_check_language)
-		VALUES ($1,$2,$3,$2,$4,coalesce(
-		    (SELECT settings->>'spellCheckLanguage' FROM syntrofic_tex.user_preferences WHERE user_id=$2),
-		    'en_US'
-		))`, projectID, userID, name, s.compile.Default().Name); err != nil {
+		VALUES ($1,$2,$3,$2,$4,$5)`, projectID, userID, name, s.compile.Default().Name, spellLang); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO syntrofic_tex.project_members (project_id,user_id,role) VALUES ($1,$2,'owner')`, projectID, userID); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO syntrofic_tex.project_entries (project_id,id,kind,name)
 		VALUES ($1,$2,'folder','rootFolder')`, projectID, rootID)
 	return err

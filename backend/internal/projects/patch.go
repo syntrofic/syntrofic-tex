@@ -7,30 +7,35 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 type treeEntryRow struct {
-	id       string
-	parentID string
-	kind     string
-	name     string
-	hasBody  bool
-	body     string
-	hasAsset bool
-	asset    string
+	id        string
+	parentID  string
+	kind      string
+	name      string
+	hasBody   bool
+	body      string
+	hasAsset  bool
+	asset     string
+	hasLinked bool
+	linked    []byte
 }
 
 type treeAttachmentRow struct {
-	entryID     string
-	gitHash     string
-	contentType string
-	hasContent  bool
-	content     []byte
-	hasObjectID bool
-	objectID    string
-	byteSize    int64
-	sha256      string
+	entryID      string
+	gitHash      string
+	contentType  string
+	hasContent   bool
+	content      []byte
+	hasObjectID  bool
+	objectID     string
+	byteSize     int64
+	omitByteSize bool
+	sha256       string
 }
 
 type treeBlobRow struct {
@@ -69,6 +74,8 @@ func applyTreePatchTx(ctx context.Context, tx *sql.Tx, projectID string, patch t
 		bodies := make([]string, n)
 		hasAssets := make([]bool, n)
 		assets := make([]string, n)
+		hasLinkeds := make([]bool, n)
+		linkeds := make([]string, n)
 		for i, row := range patch.entries {
 			ids[i] = row.id
 			parents[i] = row.parentID
@@ -78,17 +85,22 @@ func applyTreePatchTx(ctx context.Context, tx *sql.Tx, projectID string, patch t
 			bodies[i] = row.body
 			hasAssets[i] = row.hasAsset
 			assets[i] = row.asset
+			if row.hasLinked && len(row.linked) > 0 {
+				hasLinkeds[i] = true
+				linkeds[i] = string(row.linked)
+			}
 		}
 		rows, err := tx.QueryContext(ctx, `
 			INSERT INTO syntrofic_tex.project_entries
-			    (project_id, id, parent_id, kind, name, body, asset)
-			SELECT $1, t.id, t.parent_id, t.kind, t.name,
+			    (project_id, id, parent_id, kind, name, body, asset, linked_reference)
+			SELECT $1, t.id, nullif(t.parent_id, ''), t.kind, t.name,
 			       CASE WHEN t.has_body THEN t.body ELSE NULL END,
-			       CASE WHEN t.has_asset THEN t.asset ELSE NULL END
-			  FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::boolean[], $7::text[], $8::boolean[], $9::text[])
-			       AS t(id, parent_id, kind, name, has_body, body, has_asset, asset)
+			       CASE WHEN t.has_asset THEN t.asset ELSE NULL END,
+			       CASE WHEN t.has_linked THEN t.linked::jsonb ELSE NULL END
+			  FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::boolean[], $7::text[], $8::boolean[], $9::text[], $10::boolean[], $11::text[])
+			       AS t(id, parent_id, kind, name, has_body, body, has_asset, asset, has_linked, linked)
 			RETURNING id, created_at`,
-			projectID, ids, parents, kinds, names, hasBodies, bodies, hasAssets, assets)
+			projectID, ids, parents, kinds, names, hasBodies, bodies, hasAssets, assets, hasLinkeds, linkeds)
 		if err != nil {
 			return nil, err
 		}
@@ -133,6 +145,7 @@ func applyTreePatchTx(ctx context.Context, tx *sql.Tx, projectID string, patch t
 		contents := make([][]byte, n)
 		hasObjectIDs := make([]bool, n)
 		objectIDs := make([]string, n)
+		hasSizes := make([]bool, n)
 		sizes := make([]int64, n)
 		digests := make([]string, n)
 		for i, a := range patch.attachments {
@@ -147,6 +160,7 @@ func applyTreePatchTx(ctx context.Context, tx *sql.Tx, projectID string, patch t
 			}
 			hasObjectIDs[i] = a.hasObjectID
 			objectIDs[i] = a.objectID
+			hasSizes[i] = !a.omitByteSize
 			sizes[i] = a.byteSize
 			digests[i] = a.sha256
 		}
@@ -156,10 +170,11 @@ func applyTreePatchTx(ctx context.Context, tx *sql.Tx, projectID string, patch t
 			SELECT $1, a.entry_id, a.git_hash, a.content_type,
 			       CASE WHEN a.has_content THEN a.content ELSE NULL END,
 			       CASE WHEN a.has_obj THEN a.object_id ELSE NULL END,
-			       a.byte_size, a.content_sha256
-			  FROM unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::bytea[], $7::boolean[], $8::text[], $9::bigint[], $10::text[])
-			       AS a(entry_id, git_hash, content_type, has_content, content, has_obj, object_id, byte_size, content_sha256)`,
-			projectID, entryIDs, hashes, contentTypes, hasContents, contents, hasObjectIDs, objectIDs, sizes, digests); err != nil {
+			       CASE WHEN a.has_size THEN a.byte_size ELSE NULL END,
+			       nullif(a.content_sha256, '')
+			  FROM unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::bytea[], $7::boolean[], $8::text[], $9::boolean[], $10::bigint[], $11::text[])
+			       AS a(entry_id, git_hash, content_type, has_content, content, has_obj, object_id, has_size, byte_size, content_sha256)`,
+			projectID, entryIDs, hashes, contentTypes, hasContents, contents, hasObjectIDs, objectIDs, hasSizes, sizes, digests); err != nil {
 			return nil, err
 		}
 	}
@@ -227,16 +242,14 @@ func (s *Service) cloneProject(ctx context.Context, userID, sourceID, name strin
 	if err != nil {
 		return clonedProject{}, notFound(err)
 	}
-	var owner EditorUser
-	err = tx.QueryRowContext(ctx, `
-		SELECT id, email, first_name, last_name FROM syntrofic_tex.users WHERE id = $1 AND NOT suspended`, userID).
-		Scan(&owner.ID, &owner.Email, &owner.FirstName, &owner.LastName)
+	prof, err := iam.LookupActiveProfile(ctx, tx, userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return clonedProject{}, ErrForbidden
 	}
 	if err != nil {
 		return clonedProject{}, err
 	}
+	owner := EditorUser{ID: prof.ID, Email: prof.Email, FirstName: prof.FirstName, LastName: prof.LastName}
 	sourceRoot, children, err := readEntries(ctx, tx, source.id, readEntriesMeta)
 	if err != nil {
 		return clonedProject{}, err
@@ -337,5 +350,98 @@ func (m projectCloneEntries) insert(ctx context.Context, tx *sql.Tx, source, tar
 		  FROM unnest($3::text[], $4::text[]) map(old_id, new_id)
 		  JOIN syntrofic_tex.project_attachments a ON a.project_id = $1 AND a.entry_id = old_id`,
 		source, target, m.from, m.to)
+	return err
+}
+
+// RestoredEntry describes a live project tree row reconstructed during history restoration.
+type RestoredEntry struct {
+	ID       string
+	ParentID string
+	Kind     string
+	Name     string
+	HasBody  bool
+	Body     string
+	HasAsset bool
+	Asset    string
+	Linked   []byte
+}
+
+// RestoredAttachment describes attachment bytes/object metadata copied from history.
+type RestoredAttachment struct {
+	EntryID       string
+	GitHash       string
+	ContentType   string
+	Content       []byte
+	ImageObjectID string
+	ByteSize      sql.NullInt64
+	ContentSHA256 string
+}
+
+// DeleteEntryTx deletes a single live entry before recreating a restored item.
+func DeleteEntryTx(ctx context.Context, tx *sql.Tx, projectID, entryID string) error {
+	_, err := tx.ExecContext(ctx, `
+		DELETE FROM syntrofic_tex.project_entries WHERE project_id = $1 AND id = $2`,
+		projectID, entryID)
+	return err
+}
+
+// InsertRestoredEntryTx inserts one restored entry (and optional attachment) using
+// applyTreePatchTx and returns its database creation timestamp.
+func InsertRestoredEntryTx(ctx context.Context, tx *sql.Tx, projectID string, item RestoredEntry, attachment *RestoredAttachment) (time.Time, error) {
+	patch := treePatch{
+		entries: []treeEntryRow{{
+			id:        item.ID,
+			parentID:  item.ParentID,
+			kind:      item.Kind,
+			name:      item.Name,
+			hasBody:   item.HasBody,
+			body:      item.Body,
+			hasAsset:  item.HasAsset,
+			asset:     item.Asset,
+			hasLinked: len(item.Linked) > 0,
+			linked:    item.Linked,
+		}},
+	}
+	if attachment != nil {
+		patch.attachments = []treeAttachmentRow{{
+			entryID:      attachment.EntryID,
+			gitHash:      attachment.GitHash,
+			contentType:  attachment.ContentType,
+			hasContent:   attachment.Content != nil,
+			content:      attachment.Content,
+			hasObjectID:  attachment.ImageObjectID != "",
+			objectID:     attachment.ImageObjectID,
+			byteSize:     attachment.ByteSize.Int64,
+			omitByteSize: !attachment.ByteSize.Valid,
+			sha256:       attachment.ContentSHA256,
+		}}
+	}
+	createdAt, err := applyTreePatchTx(ctx, tx, projectID, patch)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return createdAt[item.ID], nil
+}
+
+// LockProjectMetaTx acquires a FOR UPDATE lock on an active project row for admin restore.
+func LockProjectMetaTx(ctx context.Context, tx *sql.Tx, projectID string) (revision int64, name string, err error) {
+	err = tx.QueryRowContext(ctx, `
+		SELECT revision, name FROM syntrofic_tex.projects
+		 WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, projectID).Scan(&revision, &name)
+	return revision, name, notFound(err)
+}
+
+// CommitTreeRestoreTx records syntrofic_tex.history_origin in tx and bumps project revision/root docs.
+// Callers must run any doc/review writes prior to this call because AFTER UPDATE OF revision triggers
+// snapshot both project_entries and review tables.
+func CommitTreeRestoreTx(ctx context.Context, tx *sql.Tx, projectID, actorID, historyOriginJSON, rootDocID, mainBibDocID string) error {
+	if err := postgres.SetLocal(ctx, tx, "syntrofic_tex.history_origin", historyOriginJSON); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		UPDATE syntrofic_tex.projects
+		   SET revision = revision + 1, last_updated = CURRENT_TIMESTAMP, last_updated_by = $2,
+		       root_doc_id = NULLIF($3, ''), main_bibliography_doc_id = NULLIF($4, '')
+		 WHERE id = $1`, projectID, actorID, rootDocID, mainBibDocID)
 	return err
 }

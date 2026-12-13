@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 const (
@@ -101,6 +103,47 @@ func (s *Service) URL(name string) string {
 		return strings.TrimSuffix(p.web.String(), "/")
 	}
 	return ""
+}
+
+// ListLinkedProviders returns the remote Git provider names currently linked by userID.
+func ListLinkedProviders(ctx context.Context, q postgres.DBTX, userID string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT provider FROM syntrofic_tex.remote_git_credentials WHERE user_id=$1`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var providers []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		providers = append(providers, p)
+	}
+	return providers, rows.Err()
+}
+
+// RevokeUserCredentialsTx removes remote Git credentials on user suspension or provider feature disable.
+func RevokeUserCredentialsTx(ctx context.Context, tx *sql.Tx, userID string, patch iam.FeatureOverrides, fullSuspend bool) error {
+	if fullSuspend {
+		_, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.remote_git_credentials WHERE user_id=$1`, userID)
+		return err
+	}
+	for _, remote := range []struct {
+		flag     *bool
+		provider string
+	}{
+		{patch.GitHub, GitHub},
+		{patch.GitLab, GitLab},
+		{patch.Gitea, Gitea},
+	} {
+		if remote.flag != nil && !*remote.flag {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.remote_git_credentials WHERE user_id=$1 AND provider=$2`, userID, remote.provider); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Service) client(p *provider) *http.Client {

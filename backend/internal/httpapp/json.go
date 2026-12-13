@@ -35,19 +35,31 @@ func WriteJSON(w http.ResponseWriter, status int, value any) error {
 
 // ReadJSON decodes a single JSON value bounded by maxBytes, rejecting trailing tokens.
 func ReadJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
-	return decodeJSONBody(w, r, maxBytes, false, dst)
+	return decodeJSONBody(w, r, maxBytes, false, false, dst)
 }
 
 // ReadJSONStrict decodes a single JSON value bounded by maxBytes, disallowing
 // unknown fields and trailing tokens.
 func ReadJSONStrict(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
-	return decodeJSONBody(w, r, maxBytes, true, dst)
+	return decodeJSONBody(w, r, maxBytes, true, false, dst)
+}
+
+// ReadOptionalJSON decodes a single optional JSON value bounded by maxBytes.
+// An empty request body returns nil without modifying dst.
+func ReadOptionalJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
+	return decodeJSONBody(w, r, maxBytes, false, true, dst)
+}
+
+// ReadOptionalJSONStrict decodes a single optional JSON value bounded by maxBytes,
+// disallowing unknown fields and trailing tokens when a body is present.
+func ReadOptionalJSONStrict(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
+	return decodeJSONBody(w, r, maxBytes, true, true, dst)
 }
 
 // DecodeJSON decodes a single bounded JSON value into T, rejecting trailing tokens.
 func DecodeJSON[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (T, error) {
 	var dst T
-	err := decodeJSONBody(w, r, maxBytes, false, &dst)
+	err := decodeJSONBody(w, r, maxBytes, false, false, &dst)
 	return dst, err
 }
 
@@ -55,11 +67,11 @@ func DecodeJSON[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (
 // unknown fields and trailing tokens.
 func DecodeJSONStrict[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (T, error) {
 	var dst T
-	err := decodeJSONBody(w, r, maxBytes, true, &dst)
+	err := decodeJSONBody(w, r, maxBytes, true, false, &dst)
 	return dst, err
 }
 
-func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, strict bool, dst any) error {
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, strict, allowEmpty bool, dst any) error {
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxJSONBytes
 	}
@@ -69,6 +81,9 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, stri
 		decoder.DisallowUnknownFields()
 	}
 	if err := decoder.Decode(dst); err != nil {
+		if allowEmpty && errors.Is(err, io.EOF) {
+			return nil
+		}
 		return err
 	}
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {

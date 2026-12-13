@@ -19,6 +19,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -108,6 +109,14 @@ func New(db *sql.DB, projectService *projects.Service, build Build, render Rende
 		}
 	}
 	s.links = append(s.links, Category{Name: "All templates", URL: "/templates/all"})
+	projectService.RegisterBlobReferenceChecker(func(ctx context.Context, q postgres.DBTX, objectID string) (bool, error) {
+		var inUse bool
+		err := q.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM syntrofic_tex.template_image_refs WHERE image_object_id=$1
+			UNION ALL SELECT 1 FROM syntrofic_tex.templates WHERE preview_object_id=$1 OR thumbnail_object_id=$1
+		)`, objectID).Scan(&inUse)
+		return inUse, err
+	})
 	return s, nil
 }
 
@@ -139,18 +148,25 @@ type scanner interface {
 
 const detailColumns = `id,version::text,name,category,language,license,author_markdown,description_markdown,
 	compiler,image_name,main_file,coalesce(owner_id,''),
-	(SELECT p.id FROM syntrofic_tex.projects p WHERE p.id=source_project_id AND p.deleted_at IS NULL),updated_at`
+	coalesce(source_project_id,''),updated_at`
 
-func readDetails(row scanner) (Details, error) {
+func (s *Service) readDetails(ctx context.Context, row scanner, includeProject bool) (Details, error) {
 	var detail Details
+	var sourceProjectID string
 	err := row.Scan(&detail.ID, &detail.Version, &detail.Name, &detail.Category, &detail.Language, &detail.License,
 		&detail.AuthorMD, &detail.DescMD, &detail.Compiler, &detail.ImageName, &detail.MainFile,
-		&detail.Owner, &detail.ProjectID, &detail.LastUpdated)
+		&detail.Owner, &sourceProjectID, &detail.LastUpdated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Details{}, projects.ErrNotFound
 	}
 	if err != nil {
 		return Details{}, err
+	}
+	if includeProject && sourceProjectID != "" {
+		detail.ProjectID, err = projects.ActiveProjectID(ctx, s.db, sourceProjectID)
+		if err != nil {
+			return Details{}, err
+		}
 	}
 	detail.Author = markdown(detail.AuthorMD, linksOnly)
 	detail.Description = markdown(detail.DescMD, richText)
@@ -175,12 +191,8 @@ func (s *Service) Detail(ctx context.Context, userID, key, value string) (Detail
 	default:
 		return Details{}, projects.ErrNotFound
 	}
-	template, err := readDetails(s.db.QueryRowContext(ctx, `SELECT `+detailColumns+
-		` FROM syntrofic_tex.templates WHERE `+column+`=$1`, value))
-	if !s.CanManage(userID) {
-		template.ProjectID = nil
-	}
-	return template, err
+	return s.readDetails(ctx, s.db.QueryRowContext(ctx, `SELECT `+detailColumns+
+		` FROM syntrofic_tex.templates WHERE `+column+`=$1`, value), s.CanManage(userID))
 }
 
 type listQuery struct {
@@ -229,6 +241,92 @@ func (s *Service) list(ctx context.Context, sort listQuery) (int, []ListItem, er
 		return 0, nil, err
 	}
 	return count, items, tx.Commit()
+}
+
+// AdminTemplateOwner holds owner metadata for admin template listings.
+type AdminTemplateOwner struct {
+	ID    string `json:"id"`
+	Email string `json:"email,omitempty"`
+	Name  string `json:"name,omitempty"`
+}
+
+// AdminTemplateRow represents one template row in the admin panel.
+type AdminTemplateRow struct {
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	Author      string             `json:"author"`
+	Owner       AdminTemplateOwner `json:"owner"`
+	LastUpdated time.Time          `json:"lastUpdated"`
+}
+
+// AdminTemplatePage is the paginated result of AdminListTemplatesTx.
+type AdminTemplatePage struct {
+	Total     int
+	Page      int
+	Templates []AdminTemplateRow
+}
+
+// AdminListTemplatesTx lists published templates for site administration inside tx.
+func AdminListTemplatesTx(ctx context.Context, tx *sql.Tx, search, sortField, sortOrder string, page, pageSize int) (AdminTemplatePage, error) {
+	orderBy := "t.updated_at"
+	if sortField == "name" {
+		orderBy = "lower(t.name)"
+	}
+	dir := "desc"
+	if sortOrder == "asc" {
+		dir = "asc"
+	}
+	result := AdminTemplatePage{Templates: []AdminTemplateRow{}}
+	const match = `WHERE $1='' OR strpos(lower(t.name),lower($1))>0
+	   OR strpos(lower(t.author_markdown),lower($1))>0 OR strpos(lower(t.description_markdown),lower($1))>0`
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM syntrofic_tex.templates t `+match, search).Scan(&result.Total); err != nil {
+		return result, err
+	}
+	pageSize = max(1, pageSize)
+	result.Page = min(max(1, page), max(1, (result.Total+pageSize-1)/pageSize))
+	offset := (result.Page - 1) * pageSize
+	rows, err := tx.QueryContext(ctx, `
+		SELECT t.id, t.name, t.author_markdown, t.updated_at, coalesce(t.owner_id, '')
+		  FROM syntrofic_tex.templates t `+match+
+		` ORDER BY `+orderBy+` `+dir+`, t.id LIMIT $2 OFFSET $3`, search, pageSize, offset)
+	if err != nil {
+		return result, err
+	}
+	ownerSet := map[string]struct{}{}
+	for rows.Next() {
+		var row AdminTemplateRow
+		if err := rows.Scan(&row.ID, &row.Name, &row.Author, &row.LastUpdated, &row.Owner.ID); err != nil {
+			_ = rows.Close()
+			return result, err
+		}
+		row.Author = PlainText(row.Author)
+		if row.Owner.ID != "" {
+			ownerSet[row.Owner.ID] = struct{}{}
+		}
+		result.Templates = append(result.Templates, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return result, err
+	}
+	_ = rows.Close()
+	if len(ownerSet) > 0 {
+		ids := make([]string, 0, len(ownerSet))
+		for id := range ownerSet {
+			ids = append(ids, id)
+		}
+		profiles, err := iam.LookupProfiles(ctx, tx, ids)
+		if err != nil {
+			return result, err
+		}
+		for i := range result.Templates {
+			if p, ok := profiles[result.Templates[i].Owner.ID]; ok {
+				result.Templates[i].Owner.Email = p.Email
+				result.Templates[i].Owner.Name = p.FullName()
+			}
+		}
+	}
+	return result, nil
 }
 
 func length(text string) int {

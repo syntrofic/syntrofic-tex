@@ -36,26 +36,44 @@ func ListDirectMemberRoles(ctx context.Context, q postgres.DBTX, projectID strin
 	rows, err := q.QueryContext(ctx, `
 		SELECT m.user_id, m.role
 		  FROM syntrofic_tex.project_members m
-		  JOIN syntrofic_tex.users u ON u.id = m.user_id
 		 WHERE m.project_id = $1
-		   AND u.issuer <> $2
 		   AND NOT EXISTS (
 		       SELECT 1 FROM syntrofic_tex.project_legacy_members l
 		        WHERE (l.project_id, l.user_id) = (m.project_id, m.user_id)
-		   )`, projectID, iam.GuestIssuer)
+		   )`, projectID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	roles := make(map[string]string)
+	raw := make(map[string]string)
+	userIDs := make([]string, 0)
 	for rows.Next() {
 		var uid, role string
 		if err := rows.Scan(&uid, &role); err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
-		roles[uid] = role
+		raw[uid] = role
+		userIDs = append(userIDs, uid)
 	}
-	return roles, rows.Err()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	if len(userIDs) == 0 {
+		return raw, nil
+	}
+	profiles, err := iam.LookupProfiles(ctx, q, userIDs)
+	if err != nil {
+		return nil, err
+	}
+	roles := make(map[string]string, len(raw))
+	for uid, role := range raw {
+		if p, ok := profiles[uid]; ok && p.Issuer != iam.GuestIssuer {
+			roles[uid] = role
+		}
+	}
+	return roles, nil
 }
 
 // LockDocEntryForWriteTx locks the project row then the doc entry row in canonical lock order.

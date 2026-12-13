@@ -3,12 +3,14 @@ package admin
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/workbench"
 )
 
 type AIUsage struct {
@@ -17,14 +19,12 @@ type AIUsage struct {
 }
 
 func (s *Service) aiUsage(ctx context.Context, id string) (AIUsage, error) {
+	if err := s.queryUser(ctx, id); err != nil {
+		return AIUsage{}, err
+	}
 	period, start, limit := s.config.Workbench.CurrentQuotaWindow(time.Now())
-	result := AIUsage{Limit: limit}
-	err := s.db.QueryRowContext(ctx, `
-		SELECT coalesce(usage.tokens,0)
-		  FROM syntrofic_tex.users u LEFT JOIN syntrofic_tex.user_ai_usage usage
-		    ON usage.user_id=u.id AND usage.period=$3 AND usage.starts_on=$4
-		 WHERE u.id=$1 AND u.issuer<>$2`, id, guestIssuer, period, start.Format(time.DateOnly)).Scan(&result.Used)
-	return result, missingRecord(err)
+	used, err := workbench.ReadUserUsage(ctx, s.db, id, period, start)
+	return AIUsage{Used: used, Limit: limit}, err
 }
 
 func (s *Service) changeUser(ctx context.Context, id string, mutate func(tx *sql.Tx) error) error {
@@ -37,9 +37,7 @@ func (s *Service) changeUser(ctx context.Context, id string, mutate func(tx *sql
 	}
 	defer tx.Rollback()
 	// Sign-in and clearing the account's own sessions also take this lock.
-	var locked string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.users WHERE id=$1 AND issuer<>$2 FOR UPDATE`, id, guestIssuer).Scan(&locked)
-	if err != nil {
+	if _, err := iam.LockNonGuestAccountTx(ctx, tx, id); err != nil {
 		return missingRecord(err)
 	}
 	if err := mutate(tx); err != nil {
@@ -54,8 +52,7 @@ func (s *Service) resetAIUsage(ctx context.Context, actor iam.User, id string) (
 	}
 	period, start, limit := s.config.Workbench.CurrentQuotaWindow(time.Now())
 	err := s.changeUser(ctx, id, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.user_ai_usage
-			WHERE user_id=$1 AND period=$2 AND starts_on=$3`, id, period, start.Format(time.DateOnly)); err != nil {
+		if err := workbench.ResetUserUsageTx(ctx, tx, id, period, start); err != nil {
 			return err
 		}
 		return auditAction(ctx, tx, actor, "user", id, "reset-ai-usage", nil)
@@ -68,15 +65,8 @@ type aiSetting struct {
 }
 
 func updateAI(ctx context.Context, tx *sql.Tx, actor iam.User, id string, enabled bool) error {
-	var previous bool
-	if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT enabled FROM syntrofic_tex.user_ai_access WHERE user_id=$1),true)`, id).Scan(&previous); err != nil {
-		return err
-	}
-	if previous == enabled {
-		return nil
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.user_ai_access(user_id,enabled)
-		VALUES ($1,$2) ON CONFLICT (user_id) DO UPDATE SET enabled=excluded.enabled`, id, enabled); err != nil {
+	changed, err := workbench.SetUserAccessTx(ctx, tx, id, enabled)
+	if err != nil || !changed {
 		return err
 	}
 	return auditAction(ctx, tx, actor, "user", id, "change-ai-features", map[string]any{"enabled": enabled})
@@ -92,41 +82,14 @@ func (s *Service) clearSessions(ctx context.Context, actor iam.User, id string) 
 	}
 	var current []BrowserSession
 	err := s.changeUser(ctx, id, func(tx *sql.Tx) error {
-		if preserve != nil {
-			var active bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM syntrofic_tex.sessions WHERE
-				user_id=$1 AND token_hash=$2 AND expires_at>CURRENT_TIMESTAMP)`, id, preserve).Scan(&active); err != nil {
-				return err
-			}
-			if !active {
-				return ErrUnauthorized
-			}
+		revoked, remaining, err := iam.AdminClearUserSessionsTx(ctx, tx, id, preserve)
+		if errors.Is(err, iam.ErrSessionUnauthorized) {
+			return ErrUnauthorized
 		}
-		rows, err := tx.QueryContext(ctx, `
-			DELETE FROM syntrofic_tex.sessions WHERE user_id=$1 AND ($2::bytea IS NULL OR token_hash<>$2)
-			RETURNING coalesce(ip_address,''), created_at, expires_at > CURRENT_TIMESTAMP`, id, preserve)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		revoked := []BrowserSession{}
-		for rows.Next() {
-			var session BrowserSession
-			var active bool
-			if err := rows.Scan(&session.IPAddress, &session.CreatedAt, &active); err != nil {
-				return err
-			}
-			if active {
-				revoked = append(revoked, session)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		current, err = userSessions(ctx, tx, id)
-		if err != nil {
-			return err
-		}
+		current = remaining
 		return auditAction(ctx, tx, actor, "user", id, "clear-sessions", map[string]any{"sessions": revoked})
 	})
 	return current, err

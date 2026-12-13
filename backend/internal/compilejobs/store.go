@@ -1,6 +1,9 @@
 package compilejobs
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -8,11 +11,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
+	"maps"
+	"path"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/riverqueue/river"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
 var (
@@ -327,8 +336,15 @@ func lockMembership(ctx context.Context, tx *sql.Tx, userID, projectID string) e
 }
 
 func (s *Service) get(ctx context.Context, userID, projectID, buildID string) (build, error) {
+	active, err := projects.IsActiveMember(ctx, s.db, projectID, userID)
+	if err != nil {
+		return build{}, err
+	}
+	if !active {
+		return build{}, sql.ErrNoRows
+	}
 	var current build
-	err := s.db.QueryRowContext(ctx, `
+	err = s.db.QueryRowContext(ctx, `
 		SELECT b.id, b.user_id, CASE
 			WHEN b.status IN ('queued', 'running') AND r.state = 'cancelled' THEN 'terminated'
 			WHEN b.status IN ('queued', 'running') AND r.state IN ('completed', 'discarded') THEN 'error'
@@ -336,8 +352,7 @@ func (s *Service) get(ctx context.Context, userID, projectID, buildID string) (b
 			b.revision, b.started_at, coalesce(b.finished_at, r.finalized_at)
 		FROM syntrofic_tex.compile_builds b
 		LEFT JOIN syntrofic_tex.river_job r ON r.id = b.river_job_id
-		WHERE b.id = $1 AND b.project_id = $2
-		  AND syntrofic_tex.project_membership_active(b.project_id, $3)`, buildID, projectID, userID).Scan(
+		WHERE b.id = $1 AND b.project_id = $2`, buildID, projectID).Scan(
 		&current.ID, &current.UserID, &current.Status, &current.Revision, &current.StartedAt, &current.FinishedAt)
 	return current, err
 }
@@ -354,13 +369,19 @@ func (s *Service) latestActiveForUser(ctx context.Context, userID, projectID str
 }
 
 func (s *Service) latestSuccessful(ctx context.Context, userID, projectID string) (build, error) {
+	active, err := projects.IsActiveMember(ctx, s.db, projectID, userID)
+	if err != nil {
+		return build{}, err
+	}
+	if !active {
+		return build{}, sql.ErrNoRows
+	}
 	var current build
-	err := s.db.QueryRowContext(ctx, `
+	err = s.db.QueryRowContext(ctx, `
 		SELECT b.id, b.user_id, b.status, b.revision, b.started_at, b.finished_at
 		FROM syntrofic_tex.compile_builds b
 		WHERE b.project_id = $1 AND b.status = 'success'
-		  AND syntrofic_tex.project_membership_active(b.project_id, $2)
-		ORDER BY b.finished_at DESC NULLS LAST, b.id DESC LIMIT 1`, projectID, userID).Scan(
+		ORDER BY b.finished_at DESC NULLS LAST, b.id DESC LIMIT 1`, projectID).Scan(
 		&current.ID, &current.UserID, &current.Status, &current.Revision, &current.StartedAt, &current.FinishedAt)
 	return current, err
 }
@@ -419,48 +440,62 @@ func (s *Service) cancel(ctx context.Context, userID, projectID string) error {
 }
 
 func (s *Service) claim(ctx context.Context, buildID string, attempt int) (Input, error) {
-	var input Input
-	var userID, auxKey, auxBlobSHA string
-	var data, legacyAux []byte
-	err := s.db.QueryRowContext(ctx, `
-		WITH updated AS (
-			UPDATE syntrofic_tex.compile_builds b
-			   SET status = 'running', attempt = $2, started_at = coalesce(started_at, CURRENT_TIMESTAMP)
-			 WHERE b.id = $1 AND b.status IN ('queued', 'running') AND b.attempt < $2
-			   AND syntrofic_tex.project_membership_active(b.project_id, b.user_id)
-			 RETURNING b.project_id, b.user_id, coalesce(b.auxiliary_key, '') AS aux_key, b.input
-		)
-		SELECT u.user_id, u.aux_key, u.input, coalesce(a.blob_sha256, ''), a.files
-		  FROM updated u
-		  LEFT JOIN syntrofic_tex.compile_auxiliaries a
-		    ON a.project_id = u.project_id AND a.user_id = u.user_id AND a.source_key = u.aux_key`,
-		buildID, attempt).Scan(&userID, &auxKey, &data, &auxBlobSHA, &legacyAux)
-	if err != nil {
-		return input, err
-	}
-	if err := json.Unmarshal(data, &input); err != nil {
-		return Input{}, errors.New("invalid stored compile input")
-	}
-	input.UserID = userID
-	input.AuxiliaryKey = auxKey
-	if !input.ColdCompile && input.Execution.Image != "" {
-		if auxBlobSHA != "" && s.blobs != nil {
-			if compressed, err := s.blobs.ReadCAS(ctx, auxBlobSHA); err == nil {
-				if files, err := unpackAuxTarGz(compressed); err == nil {
-					input.AuxiliaryFiles = files
+	return postgres.WithTx(ctx, s.db, func(tx *sql.Tx) (Input, error) {
+		var projectID, userID, auxKey, auxBlobSHA string
+		var data, legacyAux []byte
+		if err := tx.QueryRowContext(ctx, `
+			SELECT project_id, user_id
+			  FROM syntrofic_tex.compile_builds
+			 WHERE id = $1 AND status IN ('queued', 'running') AND attempt < $2
+			 FOR UPDATE`, buildID, attempt).Scan(&projectID, &userID); err != nil {
+			return Input{}, err
+		}
+		active, err := projects.IsActiveMember(ctx, tx, projectID, userID)
+		if err != nil {
+			return Input{}, err
+		}
+		if !active {
+			return Input{}, sql.ErrNoRows
+		}
+		if err := tx.QueryRowContext(ctx, `
+			WITH updated AS (
+				UPDATE syntrofic_tex.compile_builds
+				   SET status = 'running', attempt = $2, started_at = coalesce(started_at, CURRENT_TIMESTAMP)
+				 WHERE id = $1
+				 RETURNING project_id, user_id, coalesce(auxiliary_key, '') AS aux_key, input
+			)
+			SELECT u.aux_key, u.input, coalesce(a.blob_sha256, ''), a.files
+			  FROM updated u
+			  LEFT JOIN syntrofic_tex.compile_auxiliaries a
+			    ON a.project_id = u.project_id AND a.user_id = u.user_id AND a.source_key = u.aux_key`,
+			buildID, attempt).Scan(&auxKey, &data, &auxBlobSHA, &legacyAux); err != nil {
+			return Input{}, err
+		}
+		var input Input
+		if err := json.Unmarshal(data, &input); err != nil {
+			return Input{}, errors.New("invalid stored compile input")
+		}
+		input.UserID = userID
+		input.AuxiliaryKey = auxKey
+		if !input.ColdCompile && input.Execution.Image != "" {
+			if auxBlobSHA != "" && s.blobs != nil {
+				if compressed, err := s.blobs.ReadCAS(ctx, auxBlobSHA); err == nil {
+					if files, err := unpackAuxTarGz(compressed); err == nil {
+						input.AuxiliaryFiles = files
+					}
+				}
+			} else if len(legacyAux) != 0 {
+				if err := json.Unmarshal(legacyAux, &input.AuxiliaryFiles); err != nil || !validAuxiliaries(input.AuxiliaryFiles) {
+					input.AuxiliaryFiles = nil
 				}
 			}
-		} else if len(legacyAux) != 0 {
-			if err := json.Unmarshal(legacyAux, &input.AuxiliaryFiles); err != nil || !validAuxiliaries(input.AuxiliaryFiles) {
-				input.AuxiliaryFiles = nil
-			}
 		}
-	}
-	// Older rows also kept their build identifier inside the captured JSON.
-	if input.BuildID == "" {
-		input.BuildID = buildID
-	}
-	return input, nil
+		// Older rows also kept their build identifier inside the captured JSON.
+		if input.BuildID == "" {
+			input.BuildID = buildID
+		}
+		return input, nil
+	})
 }
 
 func (s *Service) finish(ctx context.Context, buildID string, attempt int, result Result) error {
@@ -587,9 +622,13 @@ func updateAuxiliariesBlob(ctx context.Context, tx *sql.Tx, projectID, userID, k
 			projectID, userID)
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `
+	active, err := projects.IsActiveMember(ctx, tx, projectID, userID)
+	if err != nil || !active {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO syntrofic_tex.compile_auxiliaries (project_id, user_id, source_key, files, blob_sha256, byte_size)
-		SELECT $1, $2, $3, NULL, $4, $5 WHERE syntrofic_tex.project_membership_active($1,$2)
+		VALUES ($1, $2, $3, NULL, $4, $5)
 		ON CONFLICT (project_id, user_id) DO UPDATE SET
 			source_key = excluded.source_key,
 			files = NULL,
@@ -597,4 +636,187 @@ func updateAuxiliariesBlob(ctx context.Context, tx *sql.Tx, projectID, userID, k
 			byte_size = excluded.byte_size`,
 		projectID, userID, key, blobSHA, byteSize)
 	return err
+}
+
+const MaxAuxiliaryBytes = 4 << 20
+
+func IsAuxiliaryFile(name string) bool {
+	switch name {
+	case "output.aux", "output.bbl", "output.toc", "output.out", "output.lof", "output.lot", "output.nav", "output.snm", "output.fdb_latexmk",
+		"output.idx", "output.ind", "output.gls", "output.glo", "output.bcf", "output.acn", "output.acr":
+		return true
+	default:
+		return false
+	}
+}
+
+func validAuxiliaries(files map[string][]byte) bool {
+	remaining := MaxAuxiliaryBytes
+	for name, content := range files {
+		if !IsAuxiliaryFile(name) || len(content) > remaining {
+			return false
+		}
+		remaining -= len(content)
+	}
+	return true
+}
+
+// Reuse auxiliaries across edits to TeX documents in the same tree. A
+// change of toolchain, compiler options, file paths, bib files, packages or
+// assets starts a clean build so earlier generated state cannot shadow them.
+func auxiliaryKey(input Input) (string, error) {
+	snapshot := input.Snapshot
+	files := slices.Clone(snapshot.Files)
+	slices.SortFunc(files, func(left, right projects.SnapshotFile) int {
+		return strings.Compare(left.Path, right.Path)
+	})
+	type sourceFile struct {
+		ID, Path, Kind string
+		Image          *projects.SnapshotImage
+		SHA256         string
+	}
+	// StopOnFirstError and FileLineErrors only change how the engine reports
+	// errors, not the auxiliary state it produces, so they stay out of the
+	// key: toggling them must not discard a warm auxiliary cache.
+	config := struct {
+		Compiler, Root, ImageName string
+		Execution                 texprofiles.Execution
+		Draft, Png2PDF            bool
+		Files                     []sourceFile
+	}{
+		Compiler: snapshot.Compiler, Root: snapshot.RootDocumentPath, ImageName: snapshot.ImageName,
+		Execution: input.Execution,
+		Draft:     input.Draft, Png2PDF: snapshot.Png2PDF,
+		Files: make([]sourceFile, 0, len(files)),
+	}
+	for _, file := range files {
+		source := sourceFile{ID: file.ID, Path: file.Path, Kind: file.Kind, Image: file.Image}
+		if file.Image == nil && (file.Kind != "doc" || !strings.EqualFold(path.Ext(file.Path), ".tex")) {
+			digest := sha256.Sum256(file.Content)
+			source.SHA256 = hex.EncodeToString(digest[:])
+		}
+		config.Files = append(config.Files, source)
+	}
+	hash := sha256.New()
+	hash.Write([]byte("tex-auxiliary-v3\x00"))
+	if err := json.NewEncoder(hash).Encode(config); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func docPathsFromSnapshot(snap projects.Snapshot) []string {
+	paths := make([]string, 0, len(snap.Files))
+	for _, file := range snap.Files {
+		if file.Kind == "doc" {
+			paths = append(paths, file.Path)
+		}
+	}
+	return paths
+}
+
+func compressGzip(raw []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if _, err := gw.Write(raw); err != nil {
+		return nil, err
+	}
+	if err := gw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func decompressGzip(compressed []byte, maxBytes int64) ([]byte, error) {
+	gr, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		return nil, err
+	}
+	defer gr.Close()
+	data, err := io.ReadAll(io.LimitReader(gr, maxBytes+1))
+	if err != nil || int64(len(data)) > maxBytes {
+		return nil, errors.New("compressed payload exceeds limit")
+	}
+	return data, nil
+}
+
+func packAuxTarGz(files map[string][]byte) ([]byte, error) {
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		content := files[name]
+		hdr := &tar.Header{
+			Name:    name,
+			Mode:    0o644,
+			Size:    int64(len(content)),
+			ModTime: time.Unix(0, 0).UTC(),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return nil, err
+		}
+		if _, err := tw.Write(content); err != nil {
+			return nil, err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	if err := gw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func unpackAuxTarGz(compressed []byte) (map[string][]byte, error) {
+	gr, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		return nil, err
+	}
+	defer gr.Close()
+	tr := tar.NewReader(io.LimitReader(gr, maxOutputSize+1))
+	files := make(map[string][]byte)
+	total := 0
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+			continue
+		}
+		if hdr.Size < 0 || hdr.Size > int64(maxOutputSize-total) {
+			return nil, errors.New("auxiliary archive exceeds size limit")
+		}
+		data, err := io.ReadAll(io.LimitReader(tr, hdr.Size+1))
+		if err != nil || int64(len(data)) != hdr.Size {
+			return nil, errors.New("corrupt auxiliary archive entry")
+		}
+		total += len(data)
+		files[hdr.Name] = data
+	}
+	if !validAuxiliaries(files) {
+		return nil, errors.New("invalid auxiliary archive")
+	}
+	return files, nil
+}
+
+func (s *Service) readArtifactBytes(ctx context.Context, sha256Hex string, inline []byte) ([]byte, error) {
+	if len(inline) > 0 {
+		return inline, nil
+	}
+	if sha256Hex == "" || s.blobs == nil {
+		return nil, errors.New("missing artifact content")
+	}
+	return s.blobs.ReadCAS(ctx, sha256Hex)
+}
+
+func (s *Service) openArtifactReadSeeker(ctx context.Context, sha256Hex string, hasInline bool) (io.ReadSeekCloser, int64, bool, error) {
+	if hasInline || sha256Hex == "" || s.blobs == nil {
+		return nil, 0, false, nil
+	}
+	return s.blobs.OpenReadSeeker(ctx, sha256Hex)
 }

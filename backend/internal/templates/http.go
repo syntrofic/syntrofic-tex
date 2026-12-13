@@ -3,9 +3,7 @@ package templates
 import (
 	"bytes"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -105,12 +103,7 @@ func (s *Service) detailHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, data any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-	decoder := json.NewDecoder(r.Body)
-	if err := decoder.Decode(data); err != nil {
-		return projects.ErrInvalid
-	}
-	if decoder.Decode(new(json.RawMessage)) != io.EOF {
+	if err := httpapp.ReadJSON(w, r, 64<<10, data); err != nil {
 		return projects.ErrInvalid
 	}
 	return nil

@@ -6,10 +6,8 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"html"
-	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -195,23 +193,15 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 	setAuthHeaders(w)
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	var target string
 	var err error
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mediaType == "application/json" {
 		var body struct{ Redirect string }
-		decoder := json.NewDecoder(r.Body)
-		err = decoder.Decode(&body)
-		if errors.Is(err, io.EOF) {
-			err = nil
-		} else if err == nil {
-			if tailErr := decoder.Decode(new(any)); !errors.Is(tailErr, io.EOF) {
-				err = errors.New("unexpected trailing JSON data")
-			}
-		}
+		err = httpapp.ReadOptionalJSON(w, r, 4096, &body)
 		target = body.Redirect
 	} else {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		err = r.ParseForm()
 		target = r.PostForm.Get("redirect")
 	}

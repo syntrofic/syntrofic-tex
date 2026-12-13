@@ -344,12 +344,12 @@ flowchart TD
 - [x] **4.2** 合并 `collaboration` + `annotations` + `collaboration/tracked` + `collaboration/reviewhistory` + `chat` 为高内聚的 **`internal/collab`**（8 个核心源码文件），消除 `SetReview` / `SetTrackedChanges` 双向注入及跨 3 包的 `document_updates` / `review_threads` / `review_changes` 读写。
 
 ### Phase 5：表归属清零收官与 `compilejobs` 文件收敛
-- [ ] **5.1** 重构 `internal/admin`（消除全仓最后的 22 表跨界直连 SQL）：
+- [x] **5.1** 重构 `internal/admin`（消除全仓最后的 22 表跨界直连 SQL）：
   - 用户列表/详情/封禁/改配额调用 `iam` 与 `projects` 聚合统计接口；
   - 项目列表/详情/文件树检查/操作调用 `projects` 只读/管理方法；
   - 模板/AI/外部集成状态通过各自服务暴露的只读汇总方法查询。
-- [ ] **5.2** 让 `history/restore.go` 通过 `projects.RestoreTreeTx` 恢复文档/文件树（复用 `applyTreePatchTx`），彻底消除 `history` 对 `project_entries`/`projects` 的直写。
-- [ ] **5.3** 整理 `internal/compilejobs` 的 19 个生产文件合并为 8 个高内聚文件，并用 `httpapp.DecodeJSONStrict` 收口剩余 HTTP 包的请求解码。
+- [x] **5.2** 让 `history/restore.go` 通过 `projects.RestoreTreeTx` 恢复文档/文件树（复用 `applyTreePatchTx`），彻底消除 `history` 对 `project_entries`/`projects` 的直写。
+- [x] **5.3** 整理 `internal/compilejobs` 的 19 个生产文件合并为 8 个高内聚文件，并用 `httpapp.DecodeJSONStrict` 收口剩余 HTTP 包的请求解码。
 
 ### Phase 6：装配瘦身、全量 `-race` 与架构文档同步
 - [ ] **6.1** 清理 `cmd/syntrofic-tex/product.go` 中冗余回调与函数闭包（保留纯粹初始化顺序与路由挂载）。

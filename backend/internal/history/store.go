@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -28,6 +30,33 @@ type Service struct {
 }
 
 func New(db *sql.DB, attachments attachmentResolver, publish Publish) *Service {
+	if ps, ok := attachments.(*projects.Service); ok && ps != nil {
+		ps.RegisterBlobReferenceChecker(func(ctx context.Context, q postgres.DBTX, objectID string) (bool, error) {
+			var referenced bool
+			err := q.QueryRowContext(ctx, `
+				SELECT EXISTS (SELECT 1 FROM syntrofic_tex.history_entries WHERE image_object_id=$1)`, objectID).Scan(&referenced)
+			return referenced, err
+		})
+		ps.RegisterPurgeImageCollector(func(ctx context.Context, tx *sql.Tx, projectID string) ([]string, error) {
+			rows, err := tx.QueryContext(ctx, `
+				SELECT DISTINCT image_object_id FROM syntrofic_tex.history_entries
+				 WHERE project_id=$1 AND image_object_id IS NOT NULL`, projectID)
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+			var ids []string
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					return nil, err
+				}
+				ids = append(ids, id)
+			}
+			return ids, rows.Err()
+		})
+		ps.RegisterGitHistoryReader(readGitHistorySnapshots)
+	}
 	return &Service{db: db, attachments: attachments, publish: publish}
 }
 
@@ -200,31 +229,59 @@ func (s *Service) fileBytes(ctx context.Context, tx *sql.Tx, project string, ite
 
 func readLabels(ctx context.Context, tx *sql.Tx, project string) ([]label, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT l.id, l.version, coalesce(l.user_id, ''), l.comment, l.created_at, r.changed_at,
-		       coalesce(nullif(trim(concat_ws(' ', u.first_name, u.last_name)), ''), nullif(u.email, ''), 'Anonymous'),
-		       coalesce(u.email,''),coalesce(u.first_name,''),coalesce(u.last_name,'')
+		SELECT l.id, l.version, coalesce(l.user_id, ''), l.comment, l.created_at, r.changed_at
 		  FROM syntrofic_tex.history_labels l
 		  JOIN syntrofic_tex.history_revisions r ON (r.project_id, r.version) = (l.project_id, l.version)
-		  LEFT JOIN syntrofic_tex.users u ON u.id = l.user_id
 		 WHERE l.project_id = $1 ORDER BY l.version DESC, l.created_at, l.id`, project)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	items := make([]label, 0)
+	userSet := map[string]struct{}{}
 	for rows.Next() {
 		var item label
 		var created, changed time.Time
-		var author user
-		if err := rows.Scan(&item.ID, &item.Version, &item.UserID, &item.Comment, &created, &changed, &item.UserName, &author.Email, &author.FirstName, &author.LastName); err != nil {
+		if err := rows.Scan(&item.ID, &item.Version, &item.UserID, &item.Comment, &created, &changed); err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
 		item.Created = timestamp(created)
 		item.ChangedAt = changed.UnixMilli()
-		item.savedBy = versionAuthor(&author)
+		if item.UserID != "" {
+			userSet[item.UserID] = struct{}{}
+		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	var profiles map[string]iam.UserProfile
+	if len(userSet) > 0 {
+		ids := make([]string, 0, len(userSet))
+		for id := range userSet {
+			ids = append(ids, id)
+		}
+		profiles, err = iam.LookupProfiles(ctx, tx, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for i := range items {
+		p := profiles[items[i].UserID]
+		author := user{Email: p.Email, FirstName: p.FirstName, LastName: p.LastName}
+		display := strings.TrimSpace(p.FirstName + " " + p.LastName)
+		if display == "" {
+			display = p.Email
+		}
+		if display == "" {
+			display = "Anonymous"
+		}
+		items[i].UserName = display
+		items[i].savedBy = versionAuthor(&author)
+	}
+	return items, nil
 }
 
 func timestamp(value time.Time) string {

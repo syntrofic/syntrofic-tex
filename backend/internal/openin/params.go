@@ -4,11 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 )
 
 const (
@@ -107,10 +108,8 @@ func postParameters(w http.ResponseWriter, r *http.Request) (url.Values, error) 
 		}
 		return knownParameters(r.PostForm), nil
 	case "application/json":
-		var source map[string]json.RawMessage
-		r.Body = http.MaxBytesReader(w, r.Body, maxJSONBytes)
-		decoder := json.NewDecoder(r.Body)
-		if err := decoder.Decode(&source); err != nil || decoder.Decode(new(any)) != io.EOF {
+		source, err := httpapp.DecodeJSON[map[string]json.RawMessage](w, r, maxJSONBytes)
+		if err != nil {
 			return nil, invalid("invalid or oversized Open in Overleaf request")
 		}
 		parsed := make(url.Values, len(supportedParams))

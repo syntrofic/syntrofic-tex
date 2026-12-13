@@ -21,6 +21,7 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 var (
@@ -150,11 +151,18 @@ func (s *Service) writeInvite(ctx context.Context, userID, projectID, previousID
 	hash := sha256.Sum256([]byte(token))
 	var projectName string
 	err := s.modify(ctx, userID, projectID, ownerRole, func(tx *sql.Tx) error {
-		var ownerEmail string
-		if err := tx.QueryRowContext(ctx, `SELECT p.name,u.email FROM syntrofic_tex.projects p
-			JOIN syntrofic_tex.users u ON u.id=p.owner_id WHERE p.id=$1`, projectID).Scan(&projectName, &ownerEmail); err != nil {
+		var ownerID string
+		if err := tx.QueryRowContext(ctx, `SELECT name, owner_id FROM syntrofic_tex.projects WHERE id=$1`, projectID).Scan(&projectName, &ownerID); err != nil {
 			return err
 		}
+		ownerProf, ok, err := iam.LookupProfile(ctx, tx, ownerID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return sql.ErrNoRows
+		}
+		ownerEmail := ownerProf.Email
 		if previousID != "" {
 			err := tx.QueryRowContext(ctx, `SELECT email, role FROM syntrofic_tex.project_invites
 				WHERE id=$1 AND project_id=$2 AND expires_at > CURRENT_TIMESTAMP`, previousID, projectID).Scan(&email, &role)
@@ -178,7 +186,7 @@ func (s *Service) writeInvite(ctx context.Context, userID, projectID, previousID
 			return err
 		}
 		invite = ProjectInvite{ID: id(), Email: email, Privileges: role}
-		_, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_invites
+		_, err = tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_invites
 			(id, project_id, email, role, token_hash, expires_at)
 			VALUES ($1,$2,$3,$4,$5,CURRENT_TIMESTAMP + INTERVAL '30 days')
 			ON CONFLICT (project_id,email) DO UPDATE SET id=EXCLUDED.id, role=EXCLUDED.role,
@@ -197,11 +205,7 @@ func (s *Service) writeInvite(ctx context.Context, userID, projectID, previousID
 		return ProjectInvite{}, errInvitationDelivery
 	}
 	if s.db != nil {
-		var recipientID string
-		if err := s.db.QueryRowContext(ctx, `
-			SELECT id FROM syntrofic_tex.users
-			 WHERE lower(email) = lower($1) AND email_verified AND NOT suspended AND issuer <> $2
-			 ORDER BY last_logged_in DESC NULLS LAST, id LIMIT 1`, email, guestIssuer).Scan(&recipientID); err == nil && recipientID != "" {
+		if recipientID, err := iam.FindVerifiedUserByEmail(ctx, s.db, email); err == nil && recipientID != "" {
 			_ = s.CreateNotification(ctx, recipientID, "project-invite:"+projectID, "notification_project_invite", map[string]any{
 				"projectId": projectID, "projectName": oneLine(projectName), "token": token,
 			})
@@ -259,11 +263,18 @@ func (s *Service) PreviewInvitation(ctx context.Context, userID, projectID, toke
 	if err != nil || view.Member {
 		return view, err
 	}
+	prof, ok, err := iam.LookupProfile(ctx, s.db, userID)
+	if err != nil {
+		return view, err
+	}
+	if !ok || !prof.EmailVerified || prof.Email == "" {
+		return view, ErrNotFound
+	}
 	hash := sha256.Sum256([]byte(token))
 	err = s.db.QueryRowContext(ctx, `SELECT p.name FROM syntrofic_tex.project_invites i
 		JOIN syntrofic_tex.projects p ON p.id=i.project_id
-		JOIN syntrofic_tex.users u ON u.id=$2 AND u.email_verified AND lower(u.email)=i.email
-		WHERE i.project_id=$1 AND i.token_hash=$3 AND i.expires_at > CURRENT_TIMESTAMP AND p.deleted_at IS NULL`, projectID, userID, hash[:]).Scan(&view.ProjectName)
+		WHERE i.project_id=$1 AND i.token_hash=$2 AND i.expires_at > CURRENT_TIMESTAMP AND p.deleted_at IS NULL AND i.email=lower($3)`,
+		projectID, hash[:], prof.Email).Scan(&view.ProjectName)
 	return view, notFound(err)
 }
 
@@ -298,10 +309,17 @@ func (s *Service) acceptInvite(ctx context.Context, userID, projectID, token str
 		}
 		role = link.role
 	} else {
+		prof, ok, err := iam.LookupProfile(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if !ok || !prof.EmailVerified || prof.Email == "" {
+			return ErrNotFound
+		}
 		hash := sha256.Sum256([]byte(token))
-		err := tx.QueryRowContext(ctx, `SELECT i.id, i.role FROM syntrofic_tex.project_invites i
-			JOIN syntrofic_tex.users u ON u.id=$2 AND u.email_verified AND lower(u.email)=i.email
-			WHERE i.project_id=$1 AND i.token_hash=$3 AND i.expires_at > CURRENT_TIMESTAMP`, projectID, userID, hash[:]).Scan(&inviteID, &role)
+		err = tx.QueryRowContext(ctx, `SELECT id, role FROM syntrofic_tex.project_invites
+			WHERE project_id=$1 AND token_hash=$2 AND expires_at > CURRENT_TIMESTAMP AND email=lower($3)`,
+			projectID, hash[:], prof.Email).Scan(&inviteID, &role)
 		if err != nil {
 			return notFound(err)
 		}
@@ -717,7 +735,7 @@ func (s *Service) issueGuest(w http.ResponseWriter, r *http.Request, projectID, 
 		}
 	}
 	userID, token := id(), newInviteToken()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.users (id,issuer,subject) VALUES ($1,$2,$1)`, userID, guestIssuer); err != nil {
+	if err := iam.CreateGuestUserTx(ctx, tx, userID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_members (project_id,user_id,role) VALUES ($1,$2,$3)`, projectID, userID, role); err != nil {
@@ -747,13 +765,39 @@ func (s *Service) pruneExpiredGuests(ctx context.Context) {
 		WHERE g.expires_at <= CURRENT_TIMESTAMP ORDER BY g.expires_at LIMIT 32 FOR UPDATE OF member SKIP LOCKED
 	)
 	DELETE FROM syntrofic_tex.project_members m USING expired e WHERE (m.project_id,m.user_id)=(e.project_id,e.user_id)`)
-	_, _ = s.db.ExecContext(ctx, `WITH old AS (
-		SELECT u.id FROM syntrofic_tex.users u WHERE u.issuer='syntrofic:project-guest'
-		AND u.created_at < CURRENT_TIMESTAMP-INTERVAL '2 days'
-		AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_guest_grants WHERE user_id=u.id)
-		ORDER BY u.created_at LIMIT 16 FOR UPDATE OF u SKIP LOCKED
-	)
-	DELETE FROM syntrofic_tex.users u USING old WHERE u.id=old.id`)
+	_ = postgres.ExecTx(ctx, s.db, func(tx *sql.Tx) error {
+		candidates, err := iam.ListStaleGuestUserIDsTx(ctx, tx, 16)
+		if err != nil || len(candidates) == 0 {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `
+			SELECT DISTINCT user_id FROM syntrofic_tex.project_guest_grants
+			 WHERE user_id = ANY($1::text[])`, candidates)
+		if err != nil {
+			return err
+		}
+		inUse := map[string]bool{}
+		for rows.Next() {
+			var uid string
+			if err := rows.Scan(&uid); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			inUse[uid] = true
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+		var stale []string
+		for _, uid := range candidates {
+			if !inUse[uid] {
+				stale = append(stale, uid)
+			}
+		}
+		return iam.DeleteUsersByIDTx(ctx, tx, stale)
+	})
 }
 
 func revokeGuestLinks(ctx context.Context, tx *sql.Tx, projectID string, kinds ...string) error {

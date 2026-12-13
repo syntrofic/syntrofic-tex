@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -108,9 +109,7 @@ func sendJSON(w http.ResponseWriter, data any) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, data any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 8192)
-	decoder := json.NewDecoder(r.Body)
-	if err := decoder.Decode(data); err != nil || decoder.Decode(new(any)) != io.EOF {
+	if err := httpapp.ReadJSON(w, r, 8192, data); err != nil {
 		return projects.ErrInvalid
 	}
 	return nil

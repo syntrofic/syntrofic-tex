@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -13,13 +15,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/riverqueue/river"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 const readableArtifacts = `
 	FROM syntrofic_tex.compile_artifacts a
 	JOIN syntrofic_tex.compile_builds b ON b.id = a.build_id
-	WHERE b.id = $1 AND b.project_id = $2
-	  AND syntrofic_tex.project_membership_active(b.project_id, $3)`
+	WHERE b.id = $1 AND b.project_id = $2`
 
 type outputFile struct {
 	Path      string      `json:"path"`
@@ -41,7 +45,16 @@ func (s *Service) writeResult(w http.ResponseWriter, r *http.Request, userID, pr
 		writeJSON(w, value)
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT a.name, coalesce(a.byte_size, octet_length(a.content), 0), a.sha256`+readableArtifacts+` ORDER BY a.name`, current.ID, projectID, userID)
+	active, err := projects.IsActiveMember(r.Context(), s.db, projectID, userID)
+	if err != nil {
+		writeHTTPError(w, err)
+		return
+	}
+	if !active {
+		writeHTTPError(w, projects.ErrNotFound)
+		return
+	}
+	rows, err := s.db.QueryContext(r.Context(), `SELECT a.name, coalesce(a.byte_size, octet_length(a.content), 0), a.sha256`+readableArtifacts+` ORDER BY a.name`, current.ID, projectID)
 	if err != nil {
 		writeHTTPError(w, err)
 		return
@@ -114,7 +127,7 @@ func (s *Service) serveArtifact(w http.ResponseWriter, r *http.Request, userID, 
 	err = s.db.QueryRowContext(r.Context(), `
 		SELECT a.sha256, coalesce(a.byte_size, octet_length(a.content), 0), a.content IS NOT NULL,
 		       CASE WHEN a.content IS NOT NULL AND right(a.name, 4) = '.pdf' THEN substring(a.content FROM 1 FOR 5) ELSE NULL END`+
-		readableArtifacts+` AND a.name = $4`, buildID, projectID, userID, filename).Scan(&hash, &size, &hasInline, &magic)
+		readableArtifacts+` AND a.name = $3`, buildID, projectID, filename).Scan(&hash, &size, &hasInline, &magic)
 	if err != nil {
 		writeHTTPError(w, err)
 		return
@@ -155,7 +168,7 @@ func (s *Service) serveArtifact(w http.ResponseWriter, r *http.Request, userID, 
 	}
 	var inline []byte
 	if hasInline {
-		err = s.db.QueryRowContext(r.Context(), `SELECT a.content`+readableArtifacts+` AND a.name = $4`, buildID, projectID, userID, filename).Scan(&inline)
+		err = s.db.QueryRowContext(r.Context(), `SELECT a.content`+readableArtifacts+` AND a.name = $3`, buildID, projectID, filename).Scan(&inline)
 		if err != nil {
 			writeHTTPError(w, err)
 			return
@@ -230,7 +243,16 @@ type archiveItem struct {
 }
 
 func (s *Service) serveArchive(w http.ResponseWriter, r *http.Request, userID, projectID, buildID string) {
-	rows, err := s.db.QueryContext(r.Context(), `SELECT a.name, a.sha256, a.content`+readableArtifacts+` ORDER BY a.name`, buildID, projectID, userID)
+	active, err := projects.IsActiveMember(r.Context(), s.db, projectID, userID)
+	if err != nil {
+		writeHTTPError(w, err)
+		return
+	}
+	if !active {
+		writeHTTPError(w, projects.ErrNotFound)
+		return
+	}
+	rows, err := s.db.QueryContext(r.Context(), `SELECT a.name, a.sha256, a.content`+readableArtifacts+` ORDER BY a.name`, buildID, projectID)
 	if err != nil {
 		writeHTTPError(w, err)
 		return
@@ -296,4 +318,282 @@ func setDownloadHeaders(w http.ResponseWriter, filename, contentType string, att
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": filename}))
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+}
+
+const templatePreviewQueue = "template_preview"
+
+// TemplateBuild reads a successful build and the immutable files used to
+// produce it. A publication can keep the same source and preview even when
+// the project is edited while templates are being prepared.
+func (s *Service) TemplateBuild(ctx context.Context, userID, projectID, buildID string) (projects.Snapshot, []byte, error) {
+	active, err := projects.IsActiveMember(ctx, s.db, projectID, userID)
+	if err != nil {
+		return projects.Snapshot{}, nil, err
+	}
+	if !active {
+		return projects.Snapshot{}, nil, projects.ErrNotFound
+	}
+	var input, pdfInline []byte
+	var inputSHA, pdfSHA string
+	err = s.db.QueryRowContext(ctx, `SELECT b.input, coalesce(b.input_sha256, ''), a.sha256, a.content`+readableArtifacts+
+		` AND b.status = 'success' AND a.name = 'output.pdf'`, buildID, projectID).
+		Scan(&input, &inputSHA, &pdfSHA, &pdfInline)
+	if errors.Is(err, sql.ErrNoRows) {
+		return projects.Snapshot{}, nil, projects.ErrNotFound
+	}
+	if err != nil {
+		return projects.Snapshot{}, nil, err
+	}
+	pdf, err := s.readArtifactBytes(ctx, pdfSHA, pdfInline)
+	if err != nil {
+		return projects.Snapshot{}, nil, err
+	}
+	if inputSHA != "" && len(input) <= 2 && s.blobs != nil {
+		compressed, err := s.blobs.ReadCAS(ctx, inputSHA)
+		if err != nil {
+			return projects.Snapshot{}, nil, err
+		}
+		input, err = decompressGzip(compressed, maxInputSize)
+		if err != nil {
+			return projects.Snapshot{}, nil, err
+		}
+	}
+	var captured Input
+	if err := json.Unmarshal(input, &captured); err != nil || captured.Snapshot.ProjectID != projectID ||
+		!bytes.HasPrefix(pdf, []byte("%PDF-")) {
+		return projects.Snapshot{}, nil, errors.New("invalid stored template build")
+	}
+	if err := resolveSnapshotImages(ctx, s.projects, &captured.Snapshot); err != nil {
+		return projects.Snapshot{}, nil, err
+	}
+	return captured.Snapshot, pdf, nil
+}
+
+type templatePreviewArgs struct {
+	ProjectID string `json:"project_id"`
+	UserID    string `json:"user_id"`
+	BuildID   string `json:"build_id"`
+}
+
+func (templatePreviewArgs) Kind() string { return "render_template_preview" }
+
+type templatePreviewExecutor interface {
+	RenderTemplatePreviews(context.Context, []byte) (preview, thumbnail []byte, err error)
+}
+
+type templatePreviewResult struct {
+	Preview   []byte `json:"preview"`
+	Thumbnail []byte `json:"thumbnail"`
+}
+
+type templatePreviewWorker struct {
+	river.WorkerDefaults[templatePreviewArgs]
+	service  *Service
+	executor templatePreviewExecutor
+}
+
+func (*templatePreviewWorker) Timeout(*river.Job[templatePreviewArgs]) time.Duration {
+	return 50 * time.Second
+}
+
+func (w *templatePreviewWorker) Work(ctx context.Context, job *river.Job[templatePreviewArgs]) error {
+	args := job.Args
+	preview, thumbnail, err := w.service.renderTemplatePreviewsWithExecutor(ctx, w.executor, args.UserID, args.ProjectID, args.BuildID)
+	if err != nil {
+		return err
+	}
+	return river.RecordOutput(ctx, templatePreviewResult{Preview: preview, Thumbnail: thumbnail})
+}
+
+func (s *Service) renderTemplatePreviewsWithExecutor(ctx context.Context, executor templatePreviewExecutor, userID, projectID, buildID string) ([]byte, []byte, error) {
+	active, err := projects.IsActiveMember(ctx, s.db, projectID, userID)
+	if err != nil || !active {
+		return nil, nil, errors.New("cannot read authorized template build")
+	}
+	var pdfSHA string
+	var pdfInline []byte
+	err = s.db.QueryRowContext(ctx, `SELECT a.sha256, a.content`+readableArtifacts+
+		` AND b.status = 'success' AND a.name = 'output.pdf'`, buildID, projectID).Scan(&pdfSHA, &pdfInline)
+	if err != nil {
+		return nil, nil, errors.New("cannot read authorized template build")
+	}
+	pdf, err := s.readArtifactBytes(ctx, pdfSHA, pdfInline)
+	if err != nil || !bytes.HasPrefix(pdf, []byte("%PDF-")) {
+		return nil, nil, errors.New("cannot read authorized template build")
+	}
+	preview, thumbnail, err := executor.RenderTemplatePreviews(ctx, pdf)
+	if err != nil || len(preview) == 0 || len(thumbnail) == 0 || len(preview)+len(thumbnail) > 8<<20 {
+		return nil, nil, errors.New("cannot render template preview")
+	}
+	return preview, thumbnail, nil
+}
+
+// RenderTemplatePreviews uses the same stored build as TemplateBuild. When an
+// in-process worker is active, it renders directly under the worker semaphore
+// without writing a River job row or polling PostgreSQL.
+func (s *Service) RenderTemplatePreviews(ctx context.Context, userID, projectID, buildID string) ([]byte, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if aw := s.attached.Load(); aw != nil {
+		if previewer, ok := aw.exec.(templatePreviewExecutor); ok {
+			release, err := aw.acquire(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			defer release()
+			return s.renderTemplatePreviewsWithExecutor(ctx, previewer, userID, projectID, buildID)
+		}
+	}
+	var output templatePreviewResult
+	err := s.runTool(ctx, templatePreviewQueue, templatePreviewArgs{
+		ProjectID: projectID, UserID: userID, BuildID: buildID,
+	}, &output)
+	return output.Preview, output.Thumbnail, err
+}
+
+// ProjectBuild describes a saved compilation and its available output names.
+type ProjectBuild struct {
+	Status      string   `json:"status"`
+	BuildID     string   `json:"buildId,omitempty"`
+	OutputFiles []string `json:"outputFiles"`
+}
+
+// CompileProject submits the saved revision through the same worker as the editor.
+func (s *Service) CompileProject(ctx context.Context, userID, projectID string) (ProjectBuild, error) {
+	return s.compileProject(ctx, userID, projectID, false)
+}
+
+// CompileProjectCached reuses an already-completed build for the current saved revision when available.
+func (s *Service) CompileProjectCached(ctx context.Context, userID, projectID string) (ProjectBuild, error) {
+	return s.compileProject(ctx, userID, projectID, true)
+}
+
+func (s *Service) compileProject(ctx context.Context, userID, projectID string, allowCached bool) (ProjectBuild, error) {
+	result := ProjectBuild{OutputFiles: []string{}}
+	snapshot, err := s.projects.SnapshotForCompile(ctx, userID, projectID)
+	if err != nil {
+		return result, err
+	}
+	input, err := prepareInput(snapshot, compileRequest{})
+	switch {
+	case errors.Is(err, errInvalidMainFile):
+		result.Status = "validation-problems"
+	case errors.Is(err, errLargeInput):
+		result.Status = "project-too-large"
+	case err != nil:
+		return result, err
+	}
+	if result.Status != "" {
+		return result, nil
+	}
+	current, err := s.submitAndWait(ctx, userID, input, allowCached)
+	switch {
+	case errors.Is(err, errUnsupportedImage):
+		result.Status = StatusError
+		return result, nil
+	case errors.Is(err, errBusy):
+		result.Status = "too-recently-compiled"
+		return result, nil
+	case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+		active, _ := s.latestActiveForUser(ctx, userID, projectID)
+		result.BuildID, result.Status = active.ID, StatusTimedOut
+		return result, nil
+	case err != nil:
+		return result, err
+	}
+	result.BuildID, result.Status = current.ID, current.Status
+	active, err := projects.IsActiveMember(ctx, s.db, projectID, userID)
+	if err != nil || !active {
+		return result, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT a.name`+readableArtifacts+`
+		AND b.user_id = $3 ORDER BY a.name`, current.ID, projectID, userID)
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return result, err
+		}
+		result.OutputFiles = append(result.OutputFiles, name)
+	}
+	return result, rows.Err()
+}
+
+// ProjectBuildArtifact loads one terminal artifact produced by this account.
+func (s *Service) ProjectBuildArtifact(ctx context.Context, userID, projectID, buildID, filename string) ([]byte, error) {
+	if !validRelativePath(filename) || strings.Contains(filename, "/") || filename == "output.zip" {
+		return nil, projects.ErrInvalid
+	}
+	active, err := projects.IsActiveMember(ctx, s.db, projectID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !active {
+		return nil, projects.ErrNotFound
+	}
+	var sha string
+	var inline []byte
+	err = s.db.QueryRowContext(ctx, `SELECT a.sha256, a.content`+readableArtifacts+`
+		AND b.user_id = $3 AND b.status NOT IN ('queued', 'running') AND a.name = $4`,
+		buildID, projectID, userID, filename).Scan(&sha, &inline)
+	if err != nil {
+		return nil, err
+	}
+	return s.readArtifactBytes(ctx, sha, inline)
+}
+
+// HasProjectBuildArtifact checks link eligibility without loading output bytes.
+func (s *Service) HasProjectBuildArtifact(ctx context.Context, userID, projectID, buildID, filename string) error {
+	if !validRelativePath(filename) || strings.Contains(filename, "/") {
+		return projects.ErrInvalid
+	}
+	active, err := projects.IsActiveMember(ctx, s.db, projectID, userID)
+	if err != nil {
+		return err
+	}
+	if !active {
+		return projects.ErrNotFound
+	}
+	var exists bool
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+readableArtifacts+`
+		AND b.user_id = $3 AND b.status NOT IN ('queued', 'running') AND ($4 = 'output.zip' OR a.name = $4))`,
+		buildID, projectID, userID, filename).Scan(&exists)
+	if err == nil && !exists {
+		return projects.ErrNotFound
+	}
+	return err
+}
+
+// DownloadProjectBuildArtifact serves an already authenticated or signed request
+// using the editor's range response and archive handling.
+func (s *Service) DownloadProjectBuildArtifact(w http.ResponseWriter, r *http.Request, userID, projectID, buildID, filename string) {
+	request := r.Clone(r.Context())
+	request.SetPathValue("projectID", projectID)
+	request.SetPathValue("buildID", buildID)
+	request.SetPathValue("compileUserID", userID)
+	s.serveArtifact(w, request, userID, filename, true)
+}
+
+// ProjectWordCount counts the requested saved document directly in Go from the confirmed snapshot.
+func (s *Service) ProjectWordCount(ctx context.Context, userID, projectID, file string) (WordCount, error) {
+	if file != "" && !validRelativePath(file) {
+		return WordCount{}, projects.ErrInvalid
+	}
+	snapshot, err := s.projects.SnapshotForWordCount(ctx, userID, projectID)
+	if err != nil {
+		return WordCount{}, err
+	}
+	input, err := prepareInput(snapshot, compileRequest{RootResourcePath: file})
+	switch {
+	case errors.Is(err, errInvalidMainFile):
+		return WordCount{}, projects.ErrNotFound
+	case errors.Is(err, errLargeInput):
+		return WordCount{}, errLargeInput
+	case err != nil:
+		return WordCount{}, errors.New("invalid word count source")
+	}
+	return EvalWordCount(input.Snapshot)
 }

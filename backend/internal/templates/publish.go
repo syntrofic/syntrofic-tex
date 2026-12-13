@@ -135,12 +135,26 @@ func (s *Service) publish(ctx context.Context, userID, projectID string, form pu
 		return "", uniqueConflict(err)
 	}
 	if priorPreview != "" {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO syntrofic_tex.project_image_retirements(object_id)
-			SELECT image_object_id FROM syntrofic_tex.template_image_refs WHERE template_id=$1
-			UNION
-			SELECT unnest(ARRAY[$2::text, $3::text])
-			ON CONFLICT DO NOTHING`, templateID, priorPreview, priorThumbnail); err != nil {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT image_object_id FROM syntrofic_tex.template_image_refs WHERE template_id=$1`, templateID)
+		if err != nil {
+			return "", err
+		}
+		retired := []string{priorPreview, priorThumbnail}
+		for rows.Next() {
+			var objectID string
+			if err := rows.Scan(&objectID); err != nil {
+				_ = rows.Close()
+				return "", err
+			}
+			retired = append(retired, objectID)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return "", err
+		}
+		_ = rows.Close()
+		if err := projects.QueueImageRetirementsTx(ctx, tx, retired...); err != nil {
 			return "", err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.template_image_refs WHERE template_id=$1`, templateID); err != nil {
@@ -186,12 +200,12 @@ func (s *Service) edit(ctx context.Context, userID, templateID string, form Form
 	if err := form.validate(); err != nil {
 		return Details{}, err
 	}
-	template, err := readDetails(s.db.QueryRowContext(ctx, `
+	template, err := s.readDetails(ctx, s.db.QueryRowContext(ctx, `
 		UPDATE syntrofic_tex.templates
 		   SET name=coalesce($2,name),category=coalesce($3,category),language=coalesce($4,language),
 		       license=coalesce($5,license),author_markdown=coalesce($6,author_markdown),
 		       description_markdown=coalesce($7,description_markdown),updated_at=now()
-		 WHERE id=$1 RETURNING `+detailColumns, templateID, form.Name, form.Category, form.Language, form.License, form.Author, form.Desc))
+		 WHERE id=$1 RETURNING `+detailColumns, templateID, form.Name, form.Category, form.Language, form.License, form.Author, form.Desc), true)
 	err = uniqueConflict(err)
 	if err == nil {
 		actor, _ := iam.CurrentUser(ctx)
@@ -232,15 +246,28 @@ func (s *Service) removeTemplate(ctx context.Context, templateID, version string
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO syntrofic_tex.project_image_retirements(object_id)
+	rows, err := tx.QueryContext(ctx, `
 		SELECT r.image_object_id
 		  FROM syntrofic_tex.template_image_refs r
 		  JOIN syntrofic_tex.templates t ON t.id = r.template_id
-		 WHERE t.id=$1 AND ($2='' OR t.version::text=$2)
-		ON CONFLICT DO NOTHING`, templateID, version); err != nil {
+		 WHERE t.id=$1 AND ($2='' OR t.version::text=$2)`, templateID, version)
+	if err != nil {
 		return err
 	}
+	var retired []string
+	for rows.Next() {
+		var objectID string
+		if err := rows.Scan(&objectID); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		retired = append(retired, objectID)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
 	var name, preview, thumbnail string
 	err = tx.QueryRowContext(ctx, `
 		DELETE FROM syntrofic_tex.templates WHERE id=$1 AND ($2='' OR version::text=$2)
@@ -251,9 +278,8 @@ func (s *Service) removeTemplate(ctx context.Context, templateID, version string
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO syntrofic_tex.project_image_retirements(object_id)
-		VALUES ($1), ($2) ON CONFLICT DO NOTHING`, preview, thumbnail); err != nil {
+	retired = append(retired, preview, thumbnail)
+	if err := projects.QueueImageRetirementsTx(ctx, tx, retired...); err != nil {
 		return err
 	}
 	if audit != nil {

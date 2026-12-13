@@ -5,9 +5,13 @@ import (
 	"database/sql"
 	"net/url"
 	"strings"
-	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/dropboxsync"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/references"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/remotesync"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/workbench"
 )
 
 type UsersOptions struct {
@@ -21,32 +25,14 @@ type UsersOptions struct {
 	CanPurgeProjects       bool            `json:"canPurgeProjects"`
 }
 
-type Provider struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-}
-
-type AuthMethod struct {
-	Type           string `json:"type"`
-	ProviderID     string `json:"providerId"`
-	Name           string `json:"name"`
-	ExternalUserID string `json:"externalUserId,omitempty"`
-}
-
-type UserRow struct {
-	ID           string       `json:"id"`
-	Email        string       `json:"email"`
-	FirstName    string       `json:"firstName,omitempty"`
-	LastName     string       `json:"lastName,omitempty"`
-	IsAdmin      bool         `json:"isAdmin"`
-	Suspended    bool         `json:"suspended"`
-	LoginCount   int64        `json:"loginCount"`
-	SignUpDate   time.Time    `json:"signUpDate"`
-	LastLoggedIn *time.Time   `json:"lastLoggedIn,omitempty"`
-	LastActive   *time.Time   `json:"lastActive,omitempty"`
-	AuthMethods  []AuthMethod `json:"authMethods"`
-	Deleted      bool         `json:"deleted"`
-}
+type (
+	Provider       = iam.AdminProvider
+	AuthMethod     = iam.AdminAuthMethod
+	UserRow        = iam.AdminUserRow
+	UserCounts     = iam.AdminUserCounts
+	GitToken       = iam.AdminPATSummary
+	BrowserSession = iam.AdminBrowserSession
+)
 
 type UsersQuery struct {
 	Paging
@@ -55,13 +41,6 @@ type UsersQuery struct {
 	Role   string `json:"role"`
 	Sort   string `json:"sort"`
 	Order  string `json:"order"`
-}
-
-type UserCounts struct {
-	Auth   map[string]int `json:"auth"`
-	Status map[string]int `json:"status"`
-	Role   map[string]int `json:"role"`
-	Users  int            `json:"users"`
 }
 
 type UsersResult struct {
@@ -90,22 +69,9 @@ type UserDetails struct {
 	AIEnabled   bool            `json:"aiEnabled"`
 }
 
-type GitToken struct {
-	ID         string     `json:"id"`
-	Prefix     string     `json:"prefix"`
-	CreatedAt  time.Time  `json:"createdAt"`
-	ExpiresAt  time.Time  `json:"expiresAt"`
-	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
-}
-
 type Integrations struct {
 	GitTokens []GitToken      `json:"gitTokens"`
 	Linked    map[string]bool `json:"linked"`
-}
-
-type BrowserSession struct {
-	IPAddress string    `json:"ip_address"`
-	CreatedAt time.Time `json:"session_created"`
 }
 
 type UserDetailsPage struct {
@@ -148,46 +114,6 @@ func readUsersQuery(values url.Values) UsersQuery {
 	return query
 }
 
-func usersOrder(query UsersQuery) string {
-	order := " " + query.Order + " NULLS LAST"
-	switch query.Sort {
-	case "name":
-		return "lower(last_name)" + order + ", lower(first_name)" + order + ", lower(email)" + order + ", id"
-	case "email":
-		return "lower(email)" + order + ", id"
-	case "lastLoggedIn":
-		return "last_logged_in" + order + ", id"
-	case "lastActive":
-		return "last_active" + order + ", id"
-	default:
-		return "created_at" + order + ", id"
-	}
-}
-
-const filteredUsers = `
-WITH inventory AS (
-	SELECT u.id, u.email, u.first_name, u.last_name, u.issuer, u.created_at,
-	       u.login_count, u.last_logged_in, u.last_active, u.suspended,
-	       CASE WHEN u.id = ANY($1::text[]) THEN 'admin' ELSE 'user' END AS role,
-	       CASE
-	         WHEN u.suspended THEN 'suspended'
-	         WHEN u.login_count = 0 THEN 'never_logged_in'
-	         WHEN greatest(u.last_logged_in,u.last_active) >= CURRENT_TIMESTAMP - interval '1 year' THEN 'active'
-	         ELSE 'inactive'
-	       END AS status,
-	       'oidc:' || u.issuer AS auth_method
-	  FROM syntrofic_tex.users u
-	 WHERE u.issuer <> $2
-), filtered AS (
-	SELECT *, ($4 = 'all' OR status=$4) AS status_match,
-	          ($5 = 'all' OR role=$5) AS role_match,
-	          ($6 = 'all' OR auth_method=$6) AS auth_match
-	FROM inventory
-	WHERE $3 = '' OR strpos(lower(concat_ws(' ', first_name,last_name)),lower($3)) > 0
-	   OR strpos(lower(concat_ws(' ', last_name,first_name)),lower($3)) > 0
-	   OR strpos(lower(email),lower($3)) > 0 OR lower(id)=lower($3)
-)`
-
 func (s *Service) UsersPage(ctx context.Context, values url.Values) (UsersResult, UsersOptions, error) {
 	var result UsersResult
 	actor, err := s.requireAdmin(ctx)
@@ -196,93 +122,35 @@ func (s *Service) UsersPage(ctx context.Context, values url.Values) (UsersResult
 	}
 	options := s.usersOptions(actor.ID)
 	query := readUsersQuery(values)
-	result = UsersResult{
-		Query: query, Users: []UserRow{}, Providers: []Provider{},
-		Counts: UserCounts{
-			Auth:   map[string]int{"all": 0, "local": 0, "ldap": 0, "saml": 0, "pending": 0},
-			Status: map[string]int{"all": 0, "active": 0, "suspended": 0, "never_logged_in": 0, "inactive": 0, "deleted": 0},
-			Role:   map[string]int{"all": 0, "admin": 0, "user": 0},
-		},
-	}
+	result = UsersResult{Query: query}
+
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return result, options, err
 	}
 	defer tx.Rollback()
-	args := []any{s.idList, guestIssuer, query.Search, query.Status, query.Role, query.Auth}
-	err = tx.QueryRowContext(ctx, filteredUsers+`
-		SELECT (SELECT count(*) FROM inventory),
-		       (SELECT count(*) FROM inventory WHERE status='active'),
-		       count(*) FILTER (WHERE status_match AND role_match AND auth_match)
-		  FROM filtered`, args...).Scan(&result.Counts.Users, &options.ActiveUsersCount, &result.Total)
-	if err != nil {
-		return result, options, err
-	}
-	if err := readUserCounts(ctx, tx, args, &result); err != nil {
-		return result, options, err
-	}
-	var offset int
-	result.Page, offset = pageOffset(query.Paging, result.Total)
-	result.Query.Page = result.Page
-	rows, err := tx.QueryContext(ctx, filteredUsers+`
-		SELECT id,email,first_name,last_name,issuer,login_count,created_at,last_logged_in,last_active,suspended,role='admin'
-		  FROM filtered WHERE status_match AND role_match AND auth_match
-		 ORDER BY `+usersOrder(query)+` LIMIT $7 OFFSET $8`, append(args, query.PageSize, offset)...)
-	if err != nil {
-		return result, options, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var row UserRow
-		var issuer string
-		if err := rows.Scan(&row.ID, &row.Email, &row.FirstName, &row.LastName, &issuer, &row.LoginCount, &row.SignUpDate, &row.LastLoggedIn, &row.LastActive, &row.Suspended, &row.IsAdmin); err != nil {
-			return result, options, err
-		}
-		row.AuthMethods = []AuthMethod{{Type: "oidc", ProviderID: issuer, Name: "Casdoor"}}
-		result.Users = append(result.Users, row)
-	}
-	if err := rows.Err(); err != nil {
-		return result, options, err
-	}
-	return result, options, tx.Commit()
-}
 
-func readUserCounts(ctx context.Context, tx *sql.Tx, args []any, result *UsersResult) error {
-	rows, err := tx.QueryContext(ctx, filteredUsers+`
-		SELECT 'auth', auth_method, count(*) FROM filtered WHERE status_match AND role_match GROUP BY auth_method
-		UNION ALL SELECT 'role', role, count(*) FROM filtered WHERE status_match AND auth_match GROUP BY role
-		UNION ALL SELECT 'status', status, count(*) FROM filtered WHERE role_match AND auth_match GROUP BY status
-		UNION ALL SELECT 'provider', issuer, 0 FROM inventory GROUP BY issuer
-		ORDER BY 1, 2`, args...)
+	list, err := iam.AdminListUsersTx(ctx, tx, s.idList, iam.AdminUsersQuery{
+		Search:   query.Search,
+		Status:   query.Status,
+		Auth:     query.Auth,
+		Role:     query.Role,
+		Sort:     query.Sort,
+		Order:    query.Order,
+		Page:     query.Page,
+		PageSize: query.PageSize,
+	})
 	if err != nil {
-		return err
+		return result, options, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var dimension, key string
-		var count int
-		if err := rows.Scan(&dimension, &key, &count); err != nil {
-			return err
-		}
-		var options map[string]int
-		switch dimension {
-		case "auth":
-			options = result.Counts.Auth
-		case "role":
-			options = result.Counts.Role
-		case "status":
-			options = result.Counts.Status
-		case "provider":
-			result.Providers = append(result.Providers, Provider{ID: key, Name: "Casdoor"})
-			if _, exists := result.Counts.Auth["oidc:"+key]; !exists {
-				result.Counts.Auth["oidc:"+key] = 0
-			}
-			continue
-		}
-		options[key] = count
-		options["all"] += count
-	}
-	return rows.Err()
+	result.Users = list.Users
+	result.Total = list.Total
+	result.Page = list.Page
+	result.Query.Page = list.Page
+	result.Counts = list.Counts
+	result.Providers = list.Providers
+	options.ActiveUsersCount = list.ActiveUsersCount
+	return result, options, tx.Commit()
 }
 
 func (s *Service) UserPage(ctx context.Context, id string) (UserDetailsPage, error) {
@@ -300,37 +168,44 @@ func (s *Service) UserPage(ctx context.Context, id string) (UserDetailsPage, err
 		Locked:  map[string]bool{"details": true, "isAdmin": true},
 	}
 	target := &result.User
-	var issuer, subject string
-	var verified bool
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return result, err
 	}
 	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, `
-		SELECT u.email,u.first_name,u.last_name,u.issuer,u.subject,u.email_verified,u.login_count,u.created_at,
-		       u.last_logged_in,u.last_active,u.last_login_ip,u.suspended,coalesce(ai.enabled,true)
-		  FROM syntrofic_tex.users u LEFT JOIN syntrofic_tex.user_ai_access ai ON ai.user_id=u.id
-		 WHERE u.id=$1 AND u.issuer<>$2`, id, guestIssuer).
-		Scan(&target.Email, &target.FirstName, &target.LastName, &issuer, &subject, &verified, &target.LoginCount, &target.SignUpDate,
-			&target.LastLoggedIn, &target.LastActive, &target.LastLoginIP, &target.Suspended, &target.AIEnabled)
+
+	rec, err := iam.AdminGetUserTx(ctx, tx, id)
 	if err != nil {
 		return result, missingRecord(err)
+	}
+	target.Email = rec.Email
+	target.FirstName = rec.FirstName
+	target.LastName = rec.LastName
+	target.LoginCount = rec.LoginCount
+	target.SignUpDate = rec.SignUpDate
+	target.LastLoggedIn = rec.LastLoggedIn
+	target.LastActive = rec.LastActive
+	target.LastLoginIP = rec.LastLoginIP
+	target.Suspended = rec.Suspended
+
+	target.AIEnabled, err = workbench.ReadUserAccess(ctx, tx, id)
+	if err != nil {
+		return result, err
 	}
 	target.Features, err = s.userFeatures(ctx, tx, id)
 	if err != nil {
 		return result, err
 	}
-	target.AuthMethods = []AuthMethod{{Type: "oidc", ProviderID: issuer, Name: "Casdoor"}}
-	target.Identifiers = []AuthMethod{{Type: "oidc", ProviderID: issuer, Name: "Casdoor", ExternalUserID: subject}}
+	target.AuthMethods = []AuthMethod{{Type: "oidc", ProviderID: rec.Issuer, Name: "Casdoor"}}
+	target.Identifiers = []AuthMethod{{Type: "oidc", ProviderID: rec.Issuer, Name: "Casdoor", ExternalUserID: rec.Subject}}
 	if target.Email != "" {
-		target.Emails = append(target.Emails, Email{Email: target.Email, Primary: true, Confirmed: verified})
+		target.Emails = append(target.Emails, Email{Email: target.Email, Primary: true, Confirmed: rec.EmailVerified})
 	}
 	result.Integrations, err = userIntegrations(ctx, tx, id)
 	if err != nil {
 		return result, err
 	}
-	result.Sessions, err = userSessions(ctx, tx, id)
+	result.Sessions, err = iam.ListActiveBrowserSessions(ctx, tx, id)
 	if err != nil {
 		return result, err
 	}
@@ -338,60 +213,31 @@ func (s *Service) UserPage(ctx context.Context, id string) (UserDetailsPage, err
 }
 
 func userIntegrations(ctx context.Context, tx *sql.Tx, id string) (Integrations, error) {
-	result := Integrations{GitTokens: []GitToken{}, Linked: map[string]bool{"github": false, "gitlab": false, "gitea": false, "dropbox": false, "zotero": false, "mendeley": false}}
-	rows, err := tx.QueryContext(ctx, `
-		SELECT provider FROM syntrofic_tex.remote_git_credentials WHERE user_id=$1
-		UNION ALL SELECT provider FROM syntrofic_tex.reference_accounts WHERE user_id=$1
-		UNION ALL SELECT 'dropbox' FROM syntrofic_tex.dropbox_accounts WHERE user_id=$1`, id)
+	result := Integrations{
+		GitTokens: []GitToken{},
+		Linked:    map[string]bool{"github": false, "gitlab": false, "gitea": false, "dropbox": false, "zotero": false, "mendeley": false},
+	}
+	gitProviders, err := remotesync.ListLinkedProviders(ctx, tx, id)
 	if err != nil {
 		return result, err
 	}
-	for rows.Next() {
-		var provider string
-		if err := rows.Scan(&provider); err != nil {
-			rows.Close()
-			return result, err
-		}
+	for _, provider := range gitProviders {
 		result.Linked[provider] = true
 	}
-	if err := rows.Err(); err != nil {
-		return result, err
-	}
-	rows.Close()
-	rows, err = tx.QueryContext(ctx, `
-		SELECT id,token_partial,created_at,expires_at,last_used_at
-		  FROM syntrofic_tex.git_access_tokens WHERE user_id=$1 ORDER BY created_at DESC,id`, id)
+	refProviders, err := references.ListLinkedProviders(ctx, tx, id)
 	if err != nil {
 		return result, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var token GitToken
-		if err := rows.Scan(&token.ID, &token.Prefix, &token.CreatedAt, &token.ExpiresAt, &token.LastUsedAt); err != nil {
-			return result, err
-		}
-		result.GitTokens = append(result.GitTokens, token)
+	for _, provider := range refProviders {
+		result.Linked[provider] = true
 	}
-	return result, rows.Err()
-}
-
-func userSessions(ctx context.Context, tx *sql.Tx, id string) ([]BrowserSession, error) {
-	result := []BrowserSession{}
-	rows, err := tx.QueryContext(ctx, `SELECT ip_address,created_at FROM syntrofic_tex.sessions
-		WHERE user_id=$1 AND expires_at>CURRENT_TIMESTAMP ORDER BY created_at DESC`, id)
+	dropboxLinked, err := dropboxsync.IsUserLinked(ctx, tx, id)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var session BrowserSession
-		if err := rows.Scan(&session.IPAddress, &session.CreatedAt); err != nil {
-			return nil, err
-		}
-		if session.IPAddress == "" {
-			session.IPAddress = "—"
-		}
-		result = append(result, session)
+	if dropboxLinked {
+		result.Linked["dropbox"] = true
 	}
-	return result, rows.Err()
+	result.GitTokens, err = iam.ListUserPATs(ctx, tx, id)
+	return result, err
 }

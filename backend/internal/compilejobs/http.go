@@ -3,9 +3,7 @@ package compilejobs
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"path"
 	"strings"
@@ -65,13 +63,7 @@ func (s *Service) register(mux *http.ServeMux, userID func(*http.Request) (strin
 
 func (s *Service) compileHTTP(w http.ResponseWriter, r *http.Request, userID string) {
 	var options compileRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
-	err := dec.Decode(&options)
-	if err != nil && !errors.Is(err, io.EOF) {
-		http.Error(w, "Invalid compile request", http.StatusBadRequest)
-		return
-	}
-	if err == nil && !errors.Is(dec.Decode(new(any)), io.EOF) {
+	if err := httpapp.ReadOptionalJSON(w, r, 64<<10, &options); err != nil {
 		http.Error(w, "Invalid compile request", http.StatusBadRequest)
 		return
 	}

@@ -11,10 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/blobstore"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 const uploadedAsset = "project-attachment"
@@ -40,20 +42,22 @@ func UpsertBlobTx(ctx context.Context, tx *sql.Tx, digest string, size int64) er
 	return err
 }
 
-func isBlobReferenced(ctx context.Context, query interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, objectID string) (bool, error) {
+func (s *Service) isBlobReferenced(ctx context.Context, q postgres.DBTX, objectID string) (bool, error) {
 	var inUse bool
-	err := query.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM syntrofic_tex.project_attachments WHERE image_object_id=$1
-		UNION ALL SELECT 1 FROM syntrofic_tex.history_entries WHERE image_object_id=$1
-		UNION ALL SELECT 1 FROM syntrofic_tex.template_image_refs WHERE image_object_id=$1
-		UNION ALL SELECT 1 FROM syntrofic_tex.templates WHERE preview_object_id=$1 OR thumbnail_object_id=$1
-		UNION ALL SELECT 1 FROM syntrofic_tex.compile_artifacts WHERE sha256=$1
-		UNION ALL SELECT 1 FROM syntrofic_tex.compile_auxiliaries WHERE blob_sha256=$1
-		UNION ALL SELECT 1 FROM syntrofic_tex.compile_builds WHERE input_sha256=$1
-	)`, objectID).Scan(&inUse)
-	return inUse, err
+	if err := q.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM syntrofic_tex.project_attachments WHERE image_object_id=$1)`, objectID).Scan(&inUse); err != nil || inUse {
+		return inUse, err
+	}
+	s.hooksMu.RLock()
+	checkers := slices.Clone(s.blobCheckers)
+	s.hooksMu.RUnlock()
+	for _, check := range checkers {
+		referenced, err := check(ctx, q, objectID)
+		if err != nil || referenced {
+			return referenced, err
+		}
+	}
+	return false, nil
 }
 
 func sha256Hex(data []byte) string {
@@ -158,7 +162,7 @@ func (s *Service) discardStagedImages(ids []string) {
 		}
 		seen[objectID] = struct{}{}
 		if s.db != nil {
-			if inUse, err := isBlobReferenced(ctx, s.db, objectID); err != nil || inUse {
+			if inUse, err := s.isBlobReferenced(ctx, s.db, objectID); err != nil || inUse {
 				continue
 			}
 		}

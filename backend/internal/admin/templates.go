@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -19,13 +18,7 @@ type TemplateQuery struct {
 	Order string `json:"order"`
 }
 
-type TemplateRow struct {
-	ID          string       `json:"id"`
-	Name        string       `json:"name"`
-	Author      string       `json:"author"`
-	Owner       ProjectOwner `json:"owner"`
-	LastUpdated time.Time    `json:"lastUpdated"`
-}
+type TemplateRow = templates.AdminTemplateRow
 
 type TemplatesResult struct {
 	Query     TemplateQuery `json:"query"`
@@ -40,9 +33,9 @@ func (s *Service) templatesHTTP(_ http.ResponseWriter, r *http.Request, _ iam.Us
 
 func (s *Service) templateList(ctx context.Context, values url.Values) (TemplatesResult, error) {
 	query := TemplateQuery{Paging: readPaging(values), Sort: cleanChoice(values.Get("sort"), "lastUpdated", "name")}
-	orderBy, defaultOrder := "t.updated_at", "desc"
+	defaultOrder := "desc"
 	if query.Sort == "name" {
-		orderBy, defaultOrder = "lower(t.name)", "asc"
+		defaultOrder = "asc"
 	}
 	query.Order = readOrder(values.Get("order"), defaultOrder)
 	result := TemplatesResult{Query: query, Templates: []TemplateRow{}}
@@ -52,35 +45,14 @@ func (s *Service) templateList(ctx context.Context, values url.Values) (Template
 	}
 	defer tx.Rollback()
 
-	const match = `WHERE $1='' OR strpos(lower(t.name),lower($1))>0
-	   OR strpos(lower(t.author_markdown),lower($1))>0 OR strpos(lower(t.description_markdown),lower($1))>0`
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM syntrofic_tex.templates t `+match, query.Search).Scan(&result.Total); err != nil {
-		return result, err
-	}
-	var offset int
-	result.Page, offset = pageOffset(query.Paging, result.Total)
-	result.Query.Page = result.Page
-	rows, err := tx.QueryContext(ctx, `
-		SELECT t.id,t.name,t.author_markdown,t.updated_at,
-		       coalesce(u.id,''),coalesce(u.email,''),
-		       coalesce(nullif(concat_ws(' ',nullif(u.first_name,''),nullif(u.last_name,'')),''),u.display_name,'')
-		  FROM syntrofic_tex.templates t LEFT JOIN syntrofic_tex.users u ON u.id=t.owner_id `+match+
-		` ORDER BY `+orderBy+" "+query.Order+`,t.id LIMIT $2 OFFSET $3`, query.Search, query.PageSize, offset)
+	page, err := templates.AdminListTemplatesTx(ctx, tx, query.Search, query.Sort, query.Order, query.Page, query.PageSize)
 	if err != nil {
 		return result, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var row TemplateRow
-		if err := rows.Scan(&row.ID, &row.Name, &row.Author, &row.LastUpdated, &row.Owner.ID, &row.Owner.Email, &row.Owner.Name); err != nil {
-			return result, err
-		}
-		row.Author = templates.PlainText(row.Author)
-		result.Templates = append(result.Templates, row)
-	}
-	if err := rows.Err(); err != nil {
-		return result, err
-	}
+	result.Total = page.Total
+	result.Page = page.Page
+	result.Query.Page = page.Page
+	result.Templates = page.Templates
 	return result, tx.Commit()
 }
 

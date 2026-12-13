@@ -44,27 +44,47 @@ func (s *Service) sharingView(ctx context.Context, userID, projectID string, own
 }
 
 func readAccessRequests(ctx context.Context, tx *sql.Tx, projectID string) ([]AccessRequest, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT u.id,u.email,u.first_name,u.last_name,r.role,r.requested_at,m.role
-		FROM syntrofic_tex.project_access_requests r
-		JOIN syntrofic_tex.project_members m ON m.project_id=r.project_id AND m.user_id=r.user_id
-		JOIN syntrofic_tex.users u ON u.id=r.user_id
-		WHERE r.project_id=$1 ORDER BY r.requested_at,u.id`, projectID)
+	rows, err := tx.QueryContext(ctx, `
+		SELECT r.user_id, r.role, r.requested_at, m.role
+		  FROM syntrofic_tex.project_access_requests r
+		  JOIN syntrofic_tex.project_members m ON m.project_id=r.project_id AND m.user_id=r.user_id
+		 WHERE r.project_id=$1 ORDER BY r.requested_at, r.user_id`, projectID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	requests := []AccessRequest{}
+	userIDs := make([]string, 0)
 	for rows.Next() {
 		var request AccessRequest
 		var at time.Time
-		if err := rows.Scan(&request.ID, &request.Email, &request.FirstName, &request.LastName,
-			&request.PrivilegeLevel, &at, &request.CurrentPrivilegeLevel); err != nil {
+		if err := rows.Scan(&request.ID, &request.PrivilegeLevel, &at, &request.CurrentPrivilegeLevel); err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
 		request.RequestedAt = upstreamTimestamp(at)
+		userIDs = append(userIDs, request.ID)
 		requests = append(requests, request)
 	}
-	return requests, rows.Err()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	if len(userIDs) == 0 {
+		return requests, nil
+	}
+	profiles, err := iam.LookupProfiles(ctx, tx, userIDs)
+	if err != nil {
+		return nil, err
+	}
+	filtered := requests[:0]
+	for _, req := range requests {
+		if p, ok := profiles[req.ID]; ok {
+			req.Email, req.FirstName, req.LastName = p.Email, p.FirstName, p.LastName
+			filtered = append(filtered, req)
+		}
+	}
+	return filtered, nil
 }
 
 func readMyRequest(ctx context.Context, tx *sql.Tx, projectID, userID string) (*RequestView, error) {
@@ -155,15 +175,27 @@ func (s *Service) resolveAccessRequest(ctx context.Context, owner, projectID, re
 
 func ownerRequestMail(ctx context.Context, tx *sql.Tx, projectID, requester, role string) (projectMail, error) {
 	var message projectMail
-	var projectName, requesterName, requesterEmail string
-	err := tx.QueryRowContext(ctx, `SELECT p.name,o.email,coalesce(nullif(r.display_name,''),
-		nullif(concat_ws(' ',nullif(r.first_name,''),nullif(r.last_name,'')),''),r.email),r.email
-		FROM syntrofic_tex.projects p JOIN syntrofic_tex.users o ON o.id=p.owner_id
-		JOIN syntrofic_tex.users r ON r.id=$2 WHERE p.id=$1`, projectID, requester).
-		Scan(&projectName, &message.to, &requesterName, &requesterEmail)
+	var projectName, ownerID string
+	err := tx.QueryRowContext(ctx, `SELECT p.name, p.owner_id FROM syntrofic_tex.projects p WHERE p.id=$1`, projectID).
+		Scan(&projectName, &ownerID)
 	if err != nil {
 		return projectMail{}, err
 	}
+	profiles, err := iam.LookupProfiles(ctx, tx, []string{ownerID, requester})
+	if err != nil {
+		return projectMail{}, err
+	}
+	ownerProf, hasOwner := profiles[ownerID]
+	reqProf, hasReq := profiles[requester]
+	if !hasOwner || !hasReq {
+		return projectMail{}, sql.ErrNoRows
+	}
+	message.to = ownerProf.Email
+	requesterName := reqProf.FullName()
+	if requesterName == "" {
+		requesterName = reqProf.Email
+	}
+	requesterEmail := reqProf.Email
 	if requesterName == "" {
 		requesterName = "A collaborator"
 	}
@@ -179,11 +211,18 @@ func ownerRequestMail(ctx context.Context, tx *sql.Tx, projectID, requester, rol
 func accessOutcomeMail(ctx context.Context, tx *sql.Tx, projectID, requester, role string) (projectMail, error) {
 	var message projectMail
 	var projectName string
-	err := tx.QueryRowContext(ctx, `SELECT p.name,r.email FROM syntrofic_tex.projects p
-		JOIN syntrofic_tex.users r ON r.id=$2 WHERE p.id=$1`, projectID, requester).Scan(&projectName, &message.to)
+	err := tx.QueryRowContext(ctx, `SELECT name FROM syntrofic_tex.projects WHERE id=$1`, projectID).Scan(&projectName)
 	if err != nil {
 		return projectMail{}, err
 	}
+	reqProf, ok, err := iam.LookupProfile(ctx, tx, requester)
+	if err != nil {
+		return projectMail{}, err
+	}
+	if !ok {
+		return projectMail{}, sql.ErrNoRows
+	}
+	message.to = reqProf.Email
 	if role == "" {
 		message.subject = "Syntrofic TeX project access request declined"
 		message.text = "Your request for additional access to " + oneLine(projectName) + " was declined. You still have your current project access."
@@ -287,8 +326,7 @@ func (s *Service) transferOwnership(ctx context.Context, owner, projectID, membe
 	err := s.modify(ctx, owner, projectID, ownerRole, func(tx *sql.Tx) error {
 		var collaborator string
 		err := tx.QueryRowContext(ctx, `SELECT m.user_id FROM syntrofic_tex.project_members m
-			JOIN syntrofic_tex.users u ON u.id = m.user_id
-			WHERE m.project_id=$1 AND m.user_id=$2 AND m.role<>'owner' AND NOT u.suspended
+			WHERE m.project_id=$1 AND m.user_id=$2 AND m.role<>'owner'
 			AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members WHERE project_id=$1 AND user_id=$2)
 			AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_guest_grants WHERE project_id=$1 AND user_id=$2)
 			FOR UPDATE OF m`, projectID, member).Scan(&collaborator)
@@ -297,6 +335,13 @@ func (s *Service) transferOwnership(ctx context.Context, owner, projectID, membe
 		}
 		if err != nil {
 			return err
+		}
+		active, err := iam.IsActiveUser(ctx, tx, collaborator)
+		if err != nil {
+			return err
+		}
+		if !active {
+			return ErrForbidden
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE syntrofic_tex.project_members SET role='readAndWrite'
 			WHERE project_id=$1 AND user_id=$2`, projectID, owner); err != nil {

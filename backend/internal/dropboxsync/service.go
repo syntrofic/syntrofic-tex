@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
@@ -82,9 +83,23 @@ func nonce() string {
 }
 
 func (s *Service) Linked(ctx context.Context, userID string) (bool, error) {
+	return IsUserLinked(ctx, s.db, userID)
+}
+
+// IsUserLinked reports whether userID has linked a Dropbox account.
+func IsUserLinked(ctx context.Context, q postgres.DBTX, userID string) (bool, error) {
 	var linked bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM syntrofic_tex.dropbox_accounts WHERE user_id=$1)`, userID).Scan(&linked)
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM syntrofic_tex.dropbox_accounts WHERE user_id=$1)`, userID).Scan(&linked)
 	return linked, err
+}
+
+// RevokeUserCredentialsTx deletes linked Dropbox credentials on suspension or feature disable.
+func RevokeUserCredentialsTx(ctx context.Context, tx *sql.Tx, userID string, patch iam.FeatureOverrides, fullSuspend bool) error {
+	if !fullSuspend && (patch.Dropbox == nil || *patch.Dropbox) {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.dropbox_accounts WHERE user_id=$1`, userID)
+	return err
 }
 
 func (s *Service) authorize(ctx context.Context, userID, session string) (string, error) {

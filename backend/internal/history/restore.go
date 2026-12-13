@@ -359,8 +359,7 @@ func (r *restoration) ensureFolder(ctx context.Context, tx *sql.Tx, pathname str
 }
 
 func (r *restoration) remove(ctx context.Context, tx *sql.Tx, item entry) error {
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM syntrofic_tex.project_entries WHERE project_id = $1 AND id = $2`, r.access.id, item.id); err != nil {
+	if err := projects.DeleteEntryTx(ctx, tx, r.access.id, item.id); err != nil {
 		return err
 	}
 	delete(r.result, item.pathname)
@@ -371,13 +370,6 @@ func (r *restoration) remove(ctx context.Context, tx *sql.Tx, item entry) error 
 func (r *restoration) add(ctx context.Context, tx *sql.Tx, prior entry, parentID, pathname string) (entry, error) {
 	created := prior
 	created.id, created.parent, created.name, created.pathname = newID(), parentID, path.Base(pathname), pathname
-	var body, asset *string
-	if created.kind == "doc" {
-		body = &created.body
-	}
-	if created.kind == "file" {
-		asset = &created.asset
-	}
 	var linked []byte
 	if created.linked != nil {
 		var err error
@@ -386,13 +378,7 @@ func (r *restoration) add(ctx context.Context, tx *sql.Tx, prior entry, parentID
 			return entry{}, err
 		}
 	}
-	err := tx.QueryRowContext(ctx, `
-		INSERT INTO syntrofic_tex.project_entries (project_id, id, parent_id, kind, name, body, asset, linked_reference)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING created_at`,
-		r.access.id, created.id, parentID, created.kind, created.name, body, asset, linked).Scan(&created.created)
-	if err != nil {
-		return entry{}, err
-	}
+	var attachment *projects.RestoredAttachment
 	if prior.kind == "file" && prior.hash != "" {
 		byteSize := prior.byteLength
 		contentSHA256 := prior.contentSHA256
@@ -403,17 +389,58 @@ func (r *restoration) add(ctx context.Context, tx *sql.Tx, prior entry, parentID
 				contentSHA256 = hex.EncodeToString(sum[:])
 			}
 		}
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO syntrofic_tex.project_attachments (project_id, entry_id, git_hash, content_type, content, image_object_id, byte_size, content_sha256)
-			SELECT project_id, $2, git_hash, content_type, content, image_object_id,
-			       coalesce($5::bigint, byte_size, octet_length(content)),
-			       coalesce(nullif($6::text, ''), content_sha256, CASE WHEN content IS NOT NULL THEN encode(sha256(content), 'hex') END)
-			  FROM syntrofic_tex.history_entries WHERE (project_id, entry_id, since_version) = ($1, $3, $4)`,
-			r.access.id, created.id, prior.id, prior.since, byteSize, contentSHA256)
-		if err != nil {
+		var gitHash, contentType string
+		var content []byte
+		var imageObjectID sql.NullString
+		var storedByteSize sql.NullInt64
+		var storedSHA256 sql.NullString
+		if err := tx.QueryRowContext(ctx, `
+			SELECT git_hash, content_type, content, image_object_id, byte_size, content_sha256
+			  FROM syntrofic_tex.history_entries
+			 WHERE (project_id, entry_id, since_version) = ($1, $2, $3)`,
+			r.access.id, prior.id, prior.since).Scan(&gitHash, &contentType, &content, &imageObjectID, &storedByteSize, &storedSHA256); err != nil {
 			return entry{}, err
 		}
+		if !byteSize.Valid {
+			if storedByteSize.Valid {
+				byteSize = storedByteSize
+			} else if content != nil {
+				byteSize = sql.NullInt64{Int64: int64(len(content)), Valid: true}
+			}
+		}
+		if contentSHA256 == "" {
+			if storedSHA256.String != "" {
+				contentSHA256 = storedSHA256.String
+			} else if content != nil {
+				sum := sha256.Sum256(content)
+				contentSHA256 = hex.EncodeToString(sum[:])
+			}
+		}
+		attachment = &projects.RestoredAttachment{
+			EntryID:       created.id,
+			GitHash:       gitHash,
+			ContentType:   contentType,
+			Content:       content,
+			ImageObjectID: imageObjectID.String,
+			ByteSize:      byteSize,
+			ContentSHA256: contentSHA256,
+		}
 	}
+	createdAt, err := projects.InsertRestoredEntryTx(ctx, tx, r.access.id, projects.RestoredEntry{
+		ID:       created.id,
+		ParentID: parentID,
+		Kind:     created.kind,
+		Name:     created.name,
+		HasBody:  created.kind == "doc",
+		Body:     created.body,
+		HasAsset: created.kind == "file",
+		Asset:    created.asset,
+		Linked:   linked,
+	}, attachment)
+	if err != nil {
+		return entry{}, err
+	}
+	created.created = createdAt
 	r.result[pathname] = created
 	switch created.kind {
 	case "folder":
@@ -442,15 +469,7 @@ func (r *restoration) commit(ctx context.Context, tx *sql.Tx, root, bibliography
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `SELECT set_config('syntrofic_tex.history_origin', $1, true)`, string(origin)); err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `
-		UPDATE syntrofic_tex.projects
-		   SET revision = revision + 1, last_updated = CURRENT_TIMESTAMP, last_updated_by = $2,
-		       root_doc_id = NULLIF($3, ''), main_bibliography_doc_id = NULLIF($4, '')
-		 WHERE id = $1`, r.access.id, r.access.userID, root, bibliography)
-	if err != nil {
+	if err := projects.CommitTreeRestoreTx(ctx, tx, r.access.id, r.access.userID, string(origin), root, bibliography); err != nil {
 		return err
 	}
 	if root != r.current.rootDocument {
