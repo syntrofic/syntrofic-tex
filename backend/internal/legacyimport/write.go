@@ -228,6 +228,11 @@ func (w *projectWriter) write(ctx context.Context, source string, fingerprint []
 			continue
 		}
 		attachment := w.assets[assetKey(e)]
+		if attachment.ImageObject != "" {
+			if err := projects.UpsertBlobTx(ctx, w.tx, attachment.ImageObject, int64(attachment.ByteSize)); err != nil {
+				return err
+			}
+		}
 		if _, err := w.tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.project_attachments(project_id,entry_id,git_hash,content_type,content,image_object_id,byte_size,content_sha256)
 		VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),$7,NULLIF($8,''))`, p.ID, e.ID, e.Hash, attachment.ContentType, attachment.Content, attachment.ImageObject, attachment.ByteSize, attachment.ContentSHA256); err != nil {
 			return err
@@ -310,6 +315,11 @@ func (w *projectWriter) writeHistory(ctx context.Context) error {
 			}
 			body, asset := entryValues(e)
 			a := w.assets[assetKey(e)]
+			if a.ImageObject != "" {
+				if err := projects.UpsertBlobTx(ctx, w.tx, a.ImageObject, int64(a.ByteSize)); err != nil {
+					return err
+				}
+			}
 			var histSize any
 			if e.Kind == "file" {
 				histSize = a.ByteSize

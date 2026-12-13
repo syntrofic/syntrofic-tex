@@ -31,7 +31,7 @@ const (
 	defaultConnMaxLifetime = 30 * time.Minute
 )
 
-var snapshotImageUUID = regexp.MustCompile(`^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+var snapshotImageUUID = regexp.MustCompile(`^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64})$`)
 
 //go:embed migrations/*.sql
 var migrations embed.FS

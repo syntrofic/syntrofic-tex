@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverdatabasesql"
 	"github.com/riverqueue/river/rivermigrate"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/blobstore"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
@@ -93,6 +96,7 @@ func (w *attachedWorker) acquire(ctx context.Context) (func(), error) {
 type Service struct {
 	db          *sql.DB
 	projects    *projects.Service
+	blobs       *blobstore.Store
 	queue       *river.Client[*sql.Tx]
 	conversions bool
 	python      bool
@@ -115,11 +119,25 @@ func New(db *sql.DB, projectService *projects.Service) (*Service, error) {
 	if db == nil || projectService == nil {
 		return nil, errors.New("compile service requires PostgreSQL and a project service")
 	}
+	blobs := projectService.BlobStore()
+	if blobs == nil {
+		var err error
+		blobs, err = blobstore.FromEnv()
+		if err != nil {
+			return nil, err
+		}
+		if blobs == nil {
+			blobs, err = blobstore.NewDirectory(filepath.Join(os.TempDir(), "syntrofic-tex-blobs"))
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	client, err := river.NewClient(riverdatabasesql.New(db), &river.Config{Schema: queueSchema})
 	if err != nil {
 		return nil, err
 	}
-	return &Service{db: db, projects: projectService, queue: client}, nil
+	return &Service{db: db, projects: projectService, blobs: blobs, queue: client}, nil
 }
 
 // Migrate installs River's tables after the application migrations create the schema.

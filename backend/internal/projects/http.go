@@ -370,7 +370,8 @@ func (s *Service) downloadFile(w http.ResponseWriter, r *http.Request, userID st
 	var file entry
 	err := s.db.QueryRowContext(r.Context(), `
 		SELECT e.name, e.asset, e.created_at, coalesce(a.git_hash, ''),
-		       coalesce(a.content_type, ''), coalesce(a.image_object_id, ''), a.content
+		       coalesce(a.content_type, ''), coalesce(a.image_object_id, ''),
+		       CASE WHEN a.image_object_id IS NULL THEN a.content ELSE NULL::bytea END
 		  FROM syntrofic_tex.project_entries e
 		  LEFT JOIN syntrofic_tex.project_attachments a ON a.project_id = e.project_id AND a.entry_id = e.id
 		  JOIN syntrofic_tex.project_members m ON m.project_id = e.project_id AND m.user_id = $2
@@ -379,10 +380,6 @@ func (s *Service) downloadFile(w http.ResponseWriter, r *http.Request, userID st
 		Scan(&file.name, &file.asset, &file.created, &file.hash, &file.contentType, &file.imageObjectID, &file.data)
 	if err != nil {
 		return notFound(err)
-	}
-	data, err := s.attachmentBytes(r.Context(), file)
-	if err != nil {
-		return err
 	}
 	contentType, disposition := file.contentType, "attachment"
 	if file.asset != uploadedAsset {
@@ -393,6 +390,17 @@ func (s *Service) downloadFile(w http.ResponseWriter, r *http.Request, userID st
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": file.name}))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if file.asset == uploadedAsset && file.imageObjectID != "" && s.images != nil {
+		if rc, _, ok, err := s.images.OpenReadSeeker(r.Context(), file.imageObjectID); err == nil && ok {
+			defer rc.Close()
+			http.ServeContent(w, r, file.name, file.created, rc)
+			return nil
+		}
+	}
+	data, err := s.attachmentBytes(r.Context(), file)
+	if err != nil {
+		return err
+	}
 	http.ServeContent(w, r, file.name, file.created, bytes.NewReader(data))
 	return nil
 }

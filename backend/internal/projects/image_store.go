@@ -1,23 +1,23 @@
 package projects
 
-import "github.com/syntrofic/syntrofic-tex/backend/internal/imagestore"
+import "github.com/syntrofic/syntrofic-tex/backend/internal/blobstore"
 
-const maxImageBytes = imagestore.MaxImageBytes
+const maxImageBytes = blobstore.MaxImageBytes
 
-// Type and constructor aliases preserving the public projects API after
-// extracting the standalone internal/imagestore package.
+// Type and constructor aliases preserving the public projects API backed by
+// the unified internal/blobstore package.
 type (
-	ImageStore   = imagestore.Store
-	S3Config     = imagestore.S3Config
-	MemoryImages = imagestore.Memory
+	ImageStore   = blobstore.Store
+	S3Config     = blobstore.S3Config
+	MemoryImages = blobstore.Memory
 )
 
 var (
-	ErrImageStoreUnavailable = imagestore.ErrUnavailable
-	errImageRejected         = imagestore.ErrRejected
+	ErrImageStoreUnavailable = blobstore.ErrUnavailable
+	errImageRejected         = blobstore.ErrRejected
 
-	ImageStoreFromEnv      = imagestore.FromEnv
-	NewS3ImageStore        = imagestore.NewS3
-	NewMemoryImageStore    = imagestore.NewMemory
-	NewDirectoryImageStore = imagestore.NewDirectory
+	ImageStoreFromEnv      = blobstore.FromEnv
+	NewS3ImageStore        = blobstore.NewS3
+	NewMemoryImageStore    = blobstore.NewMemory
+	NewDirectoryImageStore = blobstore.NewDirectory
 )

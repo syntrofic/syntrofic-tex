@@ -221,13 +221,13 @@ sequenceDiagram
 
 #### 改造任务清单
 
-- [ ] **3.1 单机默认纯内存广播与内存握手票据 (`realtime`)**
+- [x] **3.1 单机默认纯内存广播与内存握手票据 (`realtime`)**
   - 在 [product.go](file:///Users/fengyuchen/Desktop/tex/backend/cmd/syntrofic-tex/product.go#L486) 中引入显式环境开关：`if os.Getenv("SYNTROFIC_TEX_CLUSTER") == "true"` 才调用 `a.liveEditor.ConfigureCluster(a.db, databaseURL)`（默认单实例部署关闭跨机 Outbox）。
   - 完善 [service.go](file:///Users/fengyuchen/Desktop/tex/backend/internal/realtime/service.go#L138-L156) 中的 `storeTicket` / `takeTicket` / `ticketProject`：
     - 当 `!s.clusterEnabled()` 时，直接操作 `Service.tickets` 内存 map（带 `handshakeLifetime = 30s` 惰性清理 + `maxHandshakes = 4096` 上限，零 DB 写入），`publishCluster` 即刻零分配返回；
     - 保留多实例 Outbox 逻辑供显式集群模式及 `cluster_test.go` 验证，保证双机/K8s 部署无缝切换。
 
-- [ ] **3.2 `collaboration.Store` 活跃文档有界缓存 + 增量 `document_updates` 追加压缩**
+- [x] **3.2 `collaboration.Store` 活跃文档有界缓存 + 增量 `document_updates` 追加压缩**
   - **严格保留语义契约**：不延迟 `projects.revision` 递增——每次真正改动文本的提交仍然同步使 `projects.revision + 1`（确保 `collaboration/integration_test.go`、`history/integration_test.go`、`gitbridge` 与 `remotesync` 测试行为零漂移）。
   - 在 `collaboration.Store` 内添加有界文档缓存（上限 `256` 份活跃文档，LRU 淘汰 + 闲置 `60s` 过期）：
     - 缓存条目结构：`{mu sync.Mutex, docVersion int64, lastSeq int64, rowCount int, deltaBytes int, stateBytes []byte}`；
@@ -239,7 +239,7 @@ sequenceDiagram
       - 当存在变更且累计 `rowCount < 32 && deltaBytes < 65536` 时，直接向 `syntrofic_tex.document_updates` **`INSERT` 本次小增量 `update`（通常 20–200 字节）**，不再每次打字执行 `DELETE FROM document_updates` + 插入几十 KB `merged` 状态；
       - 达到阈值（`32` 条或 `64 KB`）或调用 `Flush`/`ClearDocument`/`Replace*` 时自动合并成 1 条紧凑快照，**PostgreSQL `document_updates` WAL 写入量预计降低 `90%+`**。
 
-- [ ] **3.3 `capture_project_history` 单条目 `O(1)` 触发器快车道**
+- [x] **3.3 `capture_project_history` 单条目 `O(1)` 触发器快车道**
   - 在 `collaboration.writeMaterialized` 以及 `projects` 单文件/单目录重命名、内容修改等明确只改单个 `entry_id` 的事务内执行：`SELECT set_config('syntrofic_tex.changed_entry_id', $1, true)`（事务作用域 `is_local = true`）。
   - 升级 PostgreSQL 函数 `syntrofic_tex.capture_project_history(target_project)`：
     - 当检测到 `NULLIF(current_setting('syntrofic_tex.changed_entry_id', true), '')` 非空时：
@@ -255,7 +255,7 @@ sequenceDiagram
 
 #### 改造任务清单
 
-- [ ] **4.1 升级 `imagestore` → 统一内容寻址 `internal/blobstore`**
+- [x] **4.1 升级 `imagestore` → 统一内容寻址 `internal/blobstore`**
   - **Key 设计与老数据零迁移兼容**：
     - 统一使用 `64` 位小写 hex `sha256` 作为新对象的 CAS Key：
       - 本地目录后端：`<dir>/cas/<sha256[0:2]>/<sha256[2:4]>/<sha256>`（两级哈希目录避免单目录文件数爆炸）；
@@ -267,13 +267,13 @@ sequenceDiagram
   - **支持内核级 `sendfile` 零拷贝下载**：
     - `blobstore.Store` 暴露 `OpenReadSeeker(ctx, key) (io.ReadSeekCloser, int64, bool, error)`；本地目录后端直接返回 `*os.File` 给 `http.ServeContent`，Go runtime 在 Linux 上自动走 `sendfile(2)`，大 PDF 下载不再先把整块 `[]byte` 分配进堆内存。
 
-- [ ] **4.2 统一项目与历史非文本附件存储 + 无竞态 `blobs` 回收**
+- [x] **4.2 统一项目与历史非文本附件存储 + 无竞态 `blobs` 回收**
   - 在配置了 `blobstore` 时（无论本地目录还是 S3），**所有 `kind == "file"` 的项目上传与转换附件**（不再区分图片还是 `.pdf`/`.eps`/`.ttf`/`.zip`）统一落入 `blobstore` 按 `sha256` 存储；`project_attachments.content` 与 `history_entries.content` 不再写入大块 `BYTEA`。
   - 新增 `syntrofic_tex.blobs (sha256 text PRIMARY KEY, byte_size bigint NOT NULL, touched_at timestamptz NOT NULL)` 与统一 GC 队列：
     - 写入引用前先 `INSERT INTO syntrofic_tex.blobs ... ON CONFLICT (sha256) DO UPDATE SET touched_at = CURRENT_TIMESTAMP`；
     - 后台清理仅扫描 `touched_at < CURRENT_TIMESTAMP - interval '15 minutes'` 且全库 6 处引用表（`project_attachments`、`history_entries`、`template_image_refs`、`templates`、`compile_artifacts`、`compile_auxiliaries`）均无匹配的孤立 `sha256` 执行物理删除，彻底免疫并发上传误删与老旧图片引用泄漏。
 
-- [ ] **4.3 编译表彻底去大对象化 (`compile_builds`、`compile_artifacts`、`compile_auxiliaries`)**
+- [x] **4.3 编译表彻底去大对象化 (`compile_builds`、`compile_artifacts`、`compile_auxiliaries`)**
   - **`compile_builds`**：
     - 增加 `doc_paths text[]` 字段；编译成功或终态 `finish()` 后直接清空或仅保留编译参数与 `doc_paths` 元数据（单行 `< 1 KB`）；
     - [sync.go](file:///Users/fengyuchen/Desktop/tex/backend/internal/compilejobs/sync.go#L127-L169) 直接通过 `doc_paths` 校验允许暴露的源文件，无需每查一次 SyncTeX 就从 PG 吐出整份带全项目源码的 `input JSONB`；

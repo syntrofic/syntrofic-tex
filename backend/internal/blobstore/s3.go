@@ -1,4 +1,4 @@
-package imagestore
+package blobstore
 
 import (
 	"bytes"
@@ -12,8 +12,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
+
+const s3KnownCASCap = 4096
 
 // S3Config describes a path-style S3 endpoint (s3lite in production).
 type S3Config struct {
@@ -36,9 +39,12 @@ type s3Backend struct {
 	secretKey string
 	client    *http.Client
 	now       func() time.Time
+
+	casMu    sync.Mutex
+	knownCAS map[string]struct{}
 }
 
-// NewS3 stores original image bytes in a private S3 prefix.
+// NewS3 stores blobs and legacy image objects in a private S3 prefix.
 func NewS3(cfg S3Config) (*Store, error) {
 	backend, err := newS3Backend(cfg)
 	if err != nil {
@@ -79,21 +85,48 @@ func newS3Backend(cfg S3Config) (*s3Backend, error) {
 			Timeout:       60 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		now: func() time.Time { return time.Now().UTC() },
+		now:      func() time.Time { return time.Now().UTC() },
+		knownCAS: make(map[string]struct{}),
 	}, nil
 }
 
 func (s *s3Backend) objectPath(id string) string {
-	return s.basePath + "/" + s.bucket + "/" + s3PathEscape(s.prefix+id)
+	key := id
+	if IsSHA256Key(id) {
+		key = "cas/" + id
+	}
+	return s.basePath + "/" + s.bucket + "/" + s3PathEscape(s.prefix+key)
+}
+
+func (s *s3Backend) hasKnownCAS(id string) bool {
+	s.casMu.Lock()
+	defer s.casMu.Unlock()
+	_, ok := s.knownCAS[id]
+	return ok
+}
+
+func (s *s3Backend) markKnownCAS(id string) {
+	s.casMu.Lock()
+	defer s.casMu.Unlock()
+	if len(s.knownCAS) >= s3KnownCASCap {
+		clear(s.knownCAS)
+	}
+	s.knownCAS[id] = struct{}{}
+}
+
+func (s *s3Backend) forgetKnownCAS(id string) {
+	s.casMu.Lock()
+	defer s.casMu.Unlock()
+	delete(s.knownCAS, id)
 }
 
 func (s *s3Backend) logFailure(ctx context.Context, method string, res *http.Response, err error) {
 	if err != nil {
-		slog.WarnContext(ctx, "s3 image store request failed", "method", method, "error", err)
+		slog.WarnContext(ctx, "s3 blob store request failed", "method", method, "error", err)
 		return
 	}
 	snippet, _ := io.ReadAll(io.LimitReader(res.Body, 256))
-	slog.WarnContext(ctx, "s3 image store unexpected status",
+	slog.WarnContext(ctx, "s3 blob store unexpected status",
 		"method", method, "status", res.StatusCode, "body", strings.TrimSpace(string(snippet)))
 }
 
@@ -112,7 +145,27 @@ func (s *s3Backend) put(ctx context.Context, id string, data []byte) error {
 	return nil
 }
 
-func (s *s3Backend) get(ctx context.Context, id string) ([]byte, error) {
+func (s *s3Backend) putCAS(ctx context.Context, id string, data []byte) error {
+	if s.hasKnownCAS(id) {
+		return nil
+	}
+	headRes, err := s.do(ctx, http.MethodHead, s.objectPath(id), nil)
+	if err == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(headRes.Body, 4096))
+		_ = headRes.Body.Close()
+		if headRes.StatusCode == http.StatusOK && (headRes.ContentLength < 0 || headRes.ContentLength == int64(len(data))) {
+			s.markKnownCAS(id)
+			return nil
+		}
+	}
+	if err := s.put(ctx, id, data); err != nil {
+		return err
+	}
+	s.markKnownCAS(id)
+	return nil
+}
+
+func (s *s3Backend) get(ctx context.Context, id string, maxBytes int) ([]byte, error) {
 	res, err := s.do(ctx, http.MethodGet, s.objectPath(id), nil)
 	if err != nil {
 		s.logFailure(ctx, http.MethodGet, nil, err)
@@ -123,15 +176,20 @@ func (s *s3Backend) get(ctx context.Context, id string) ([]byte, error) {
 		s.logFailure(ctx, http.MethodGet, res, nil)
 		return nil, ErrUnavailable
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, MaxImageBytes+1))
-	if err != nil || len(data) > MaxImageBytes {
-		slog.WarnContext(ctx, "s3 image store read failed", "error", err, "size_exceeded", len(data) > MaxImageBytes)
+	data, err := io.ReadAll(io.LimitReader(res.Body, int64(maxBytes)+1))
+	if err != nil || len(data) > maxBytes {
+		slog.WarnContext(ctx, "s3 blob store read failed", "error", err, "size_exceeded", len(data) > maxBytes)
 		return nil, ErrUnavailable
 	}
 	return data, nil
 }
 
+func (s *s3Backend) openReadSeeker(context.Context, string, int) (io.ReadSeekCloser, int64, bool, error) {
+	return nil, 0, false, nil
+}
+
 func (s *s3Backend) delete(ctx context.Context, id string) error {
+	s.forgetKnownCAS(id)
 	res, err := s.do(ctx, http.MethodDelete, s.objectPath(id), nil)
 	if err != nil {
 		s.logFailure(ctx, http.MethodDelete, nil, err)

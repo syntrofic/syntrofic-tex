@@ -37,6 +37,7 @@ func (store *Store) EditDocumentInTx(ctx context.Context, tx *sql.Tx, projectID,
 
 func (store *Store) replaceDocumentInTx(ctx context.Context, tx *sql.Tx, projectID, documentID, author, after string, advanceProject, track bool) (projects.UploadedDocument, error) {
 	key := documentKey{project: projectID, document: documentID}
+	store.evictCached(key)
 	result := projects.UploadedDocument{ID: documentID, AuthorID: author, After: after}
 	if err := tx.QueryRowContext(ctx, `SELECT version,body FROM syntrofic_tex.project_entries
 		WHERE project_id=$1 AND id=$2 AND kind='doc' FOR UPDATE`, projectID, documentID).Scan(&result.Version, &result.Before); err != nil {

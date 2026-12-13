@@ -56,6 +56,11 @@ func touchProject(ctx context.Context, tx *sql.Tx, projectID, userID string) err
 	return err
 }
 
+func setChangedEntryID(ctx context.Context, tx *sql.Tx, entryID string) error {
+	_, err := tx.ExecContext(ctx, `SELECT set_config('syntrofic_tex.changed_entry_id', $1, true)`, entryID)
+	return err
+}
+
 func folderID(ctx context.Context, tx *sql.Tx, projectID, parentID string) (string, error) {
 	var result string
 	var err error
@@ -102,6 +107,9 @@ func (s *Service) addEntry(ctx context.Context, userID, projectID, parentID, kin
 			body = ""
 		}
 		if err := insertEntry(ctx, tx, projectID, created.id, parent, kind, name, body, nil); err != nil {
+			return err
+		}
+		if err := setChangedEntryID(ctx, tx, created.id); err != nil {
 			return err
 		}
 		return touchProject(ctx, tx, projectID, userID)
@@ -153,6 +161,9 @@ func (s *Service) renameEntry(ctx context.Context, userID, projectID, kind, entr
 			UPDATE syntrofic_tex.project_entries SET name = $3 WHERE project_id = $1 AND id = $2`, projectID, entryID, name)
 		if err != nil {
 			return constraintError(err)
+		}
+		if err := setChangedEntryID(ctx, tx, entryID); err != nil {
+			return err
 		}
 		return touchProject(ctx, tx, projectID, userID)
 	})
@@ -206,6 +217,9 @@ func (s *Service) moveEntry(ctx context.Context, userID, projectID, kind, entryI
 			return constraintError(err)
 		}
 		moved = true
+		if err := setChangedEntryID(ctx, tx, entryID); err != nil {
+			return err
+		}
 		return touchProject(ctx, tx, projectID, userID)
 	})
 	if err == nil && moved {
@@ -227,6 +241,11 @@ func (s *Service) deleteEntry(ctx context.Context, userID, projectID, kind, entr
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM syntrofic_tex.project_entries WHERE project_id = $1 AND id = $2`, projectID, entryID); err != nil {
 			return err
+		}
+		if kind != "folder" {
+			if err := setChangedEntryID(ctx, tx, entryID); err != nil {
+				return err
+			}
 		}
 		return touchProject(ctx, tx, projectID, userID)
 	})

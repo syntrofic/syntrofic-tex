@@ -213,10 +213,12 @@ func (s *Service) copyTemplateAttachment(ctx context.Context, tx *sql.Tx, projec
 // StoreTemplatePreview saves one verified generated image in the private
 // object store. The template routes control when its bytes are public.
 func (s *Service) StoreTemplatePreview(ctx context.Context, key, filename string, data []byte) (string, error) {
+	_ = key
+	_ = filename
 	if s.images == nil {
 		return "", ErrImageStoreUnavailable
 	}
-	return s.images.Save(ctx, key, filename, data)
+	return s.images.SaveCAS(ctx, data)
 }
 
 func (s *Service) ReadTemplatePreview(ctx context.Context, objectID string) ([]byte, error) {

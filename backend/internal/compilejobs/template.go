@@ -18,14 +18,30 @@ const templatePreviewQueue = "template_preview"
 // produce it. A publication can keep the same source and preview even when
 // the project is edited while templates are being prepared.
 func (s *Service) TemplateBuild(ctx context.Context, userID, projectID, buildID string) (projects.Snapshot, []byte, error) {
-	var input, pdf []byte
-	err := s.db.QueryRowContext(ctx, `SELECT b.input, a.content`+readableArtifacts+
-		` AND b.status = 'success' AND a.name = 'output.pdf'`, buildID, projectID, userID).Scan(&input, &pdf)
+	var input, pdfInline []byte
+	var inputSHA, pdfSHA string
+	err := s.db.QueryRowContext(ctx, `SELECT b.input, coalesce(b.input_sha256, ''), a.sha256, a.content`+readableArtifacts+
+		` AND b.status = 'success' AND a.name = 'output.pdf'`, buildID, projectID, userID).
+		Scan(&input, &inputSHA, &pdfSHA, &pdfInline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return projects.Snapshot{}, nil, projects.ErrNotFound
 	}
 	if err != nil {
 		return projects.Snapshot{}, nil, err
+	}
+	pdf, err := s.readArtifactBytes(ctx, pdfSHA, pdfInline)
+	if err != nil {
+		return projects.Snapshot{}, nil, err
+	}
+	if inputSHA != "" && len(input) <= 2 && s.blobs != nil {
+		compressed, err := s.blobs.ReadCAS(ctx, inputSHA)
+		if err != nil {
+			return projects.Snapshot{}, nil, err
+		}
+		input, err = decompressGzip(compressed, maxInputSize)
+		if err != nil {
+			return projects.Snapshot{}, nil, err
+		}
 	}
 	var captured Input
 	if err := json.Unmarshal(input, &captured); err != nil || captured.Snapshot.ProjectID != projectID ||
@@ -75,9 +91,14 @@ func (w *templatePreviewWorker) Work(ctx context.Context, job *river.Job[templat
 }
 
 func (s *Service) renderTemplatePreviewsWithExecutor(ctx context.Context, executor templatePreviewExecutor, userID, projectID, buildID string) ([]byte, []byte, error) {
-	var pdf []byte
-	err := s.db.QueryRowContext(ctx, `SELECT a.content`+readableArtifacts+
-		` AND b.status = 'success' AND a.name = 'output.pdf'`, buildID, projectID, userID).Scan(&pdf)
+	var pdfSHA string
+	var pdfInline []byte
+	err := s.db.QueryRowContext(ctx, `SELECT a.sha256, a.content`+readableArtifacts+
+		` AND b.status = 'success' AND a.name = 'output.pdf'`, buildID, projectID, userID).Scan(&pdfSHA, &pdfInline)
+	if err != nil {
+		return nil, nil, errors.New("cannot read authorized template build")
+	}
+	pdf, err := s.readArtifactBytes(ctx, pdfSHA, pdfInline)
 	if err != nil || !bytes.HasPrefix(pdf, []byte("%PDF-")) {
 		return nil, nil, errors.New("cannot read authorized template build")
 	}

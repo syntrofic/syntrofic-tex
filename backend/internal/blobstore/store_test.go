@@ -1,4 +1,4 @@
-package imagestore
+package blobstore
 
 import (
 	"bytes"
@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,26 +69,81 @@ func TestDirectoryPersistsOriginalBytes(t *testing.T) {
 	}
 }
 
+func TestCASDirectoryDeduplicationAndReadSeeker(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	store, err := NewDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("%PDF-1.7\ncas-content")
+	key, err := store.SaveCAS(ctx, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsSHA256Key(key) {
+		t.Fatalf("expected 64-hex sha256 key, got %q", key)
+	}
+	expectedPath := filepath.Join(dir, "cas", key[:2], key[2:4], key)
+	if _, err := os.Stat(expectedPath); err != nil {
+		t.Fatalf("expected sharded CAS file at %s: %v", expectedPath, err)
+	}
+	key2, err := store.SaveCAS(ctx, payload)
+	if err != nil || key2 != key {
+		t.Fatalf("deduplicated SaveCAS = (%q, %v)", key2, err)
+	}
+	rc, size, ok, err := store.OpenReadSeeker(ctx, key)
+	if err != nil || !ok || size != int64(len(payload)) {
+		t.Fatalf("OpenReadSeeker = (%v, %d, %v)", err, size, ok)
+	}
+	defer rc.Close()
+	got, err := io.ReadAll(rc)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("ReadSeeker payload = %q, err=%v", got, err)
+	}
+	gotCAS, err := store.ReadCAS(ctx, key)
+	if err != nil || !bytes.Equal(gotCAS, payload) {
+		t.Fatalf("ReadCAS failed: %v", err)
+	}
+	if err := store.Remove(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ReadCAS(ctx, key); err != ErrUnavailable {
+		t.Fatalf("expected missing CAS after Remove, got %v", err)
+	}
+}
+
 func TestS3RoundTripAndSignature(t *testing.T) {
 	ctx := t.Context()
 	objects := map[string][]byte{}
 	var sawAuth, sawPath string
+	var puts, heads int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawPath = r.URL.Path
 		sawAuth = r.Header.Get("Authorization")
-		switch {
-		case r.Method == http.MethodPut:
+		switch r.Method {
+		case http.MethodPut:
+			puts++
 			data, _ := io.ReadAll(r.Body)
 			objects[r.URL.Path] = data
 			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodGet:
+		case http.MethodHead:
+			heads++
+			data, ok := objects[r.URL.Path]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
 			data, ok := objects[r.URL.Path]
 			if !ok {
 				http.NotFound(w, r)
 				return
 			}
 			_, _ = w.Write(data)
-		case r.Method == http.MethodDelete:
+		case http.MethodDelete:
 			delete(objects, r.URL.Path)
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -128,6 +184,22 @@ func TestS3RoundTripAndSignature(t *testing.T) {
 	}
 	if _, err := store.ReadPrivate(ctx, id); err != ErrUnavailable {
 		t.Fatalf("expected missing after delete, got %v", err)
+	}
+
+	// Verify CAS uses cas/<sha256> prefix and deduplicates repeat uploads.
+	casBytes := []byte("cas-s3-payload")
+	casKey, err := store.SaveCAS(ctx, casBytes)
+	if err != nil || puts != 2 {
+		t.Fatalf("SaveCAS = (%q, %v), puts=%d", casKey, err, puts)
+	}
+	if _, err := os.Stat(casKey); err == nil {
+		t.Fatal("unexpected local file")
+	}
+	if _, ok := objects["/media/syntrofic-tex/cas/"+casKey]; !ok {
+		t.Fatalf("missing S3 CAS key /media/syntrofic-tex/cas/%s", casKey)
+	}
+	if _, err := store.SaveCAS(ctx, casBytes); err != nil || puts != 2 || heads != 1 {
+		t.Fatalf("expected in-memory S3 CAS dedup (puts=%d heads=%d): %v", puts, heads, err)
 	}
 }
 
@@ -196,6 +268,7 @@ func TestFromEnv(t *testing.T) {
 	t.Setenv("SYNTROFIC_TEX_S3_SECRET_ACCESS_KEY", "")
 	t.Setenv("SYNTROFIC_TEX_S3_ACCESS_KEY_ID_FILE", "")
 	t.Setenv("SYNTROFIC_TEX_S3_SECRET_ACCESS_KEY_FILE", "")
+	t.Setenv("SYNTROFIC_TEX_BLOB_STORE_DIR", "")
 	t.Setenv("SYNTROFIC_TEX_IMAGE_STORE_DIR", "")
 
 	store, err := FromEnv()

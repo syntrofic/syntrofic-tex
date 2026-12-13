@@ -29,37 +29,28 @@ func (store *Store) TrackedChanges(ctx context.Context, name string) ([]tracked.
 // inverses to the same ygo document. The operation has editor permissions
 // and one transaction even when accepting or rejecting multiple marks.
 func (store *Store) ResolveChanges(ctx context.Context, name, actor string, ids []string, reject bool) (result CommitResult, err error) {
-	err = store.write(ctx, name, func(tx *sql.Tx, key documentKey) error {
+	err = store.writeWithCache(ctx, name, func(tx *sql.Tx, key documentKey) (*cachedDoc, error) {
 		if err := lockEditor(ctx, tx, key, actor); err != nil {
-			return err
+			return nil, err
 		}
 		var restricted bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members
 			WHERE project_id=$1 AND user_id=$2)`, key.project, actor).Scan(&restricted); err != nil {
-			return err
+			return nil, err
 		}
 		if restricted {
-			return projects.ErrForbidden
+			return nil, projects.ErrForbidden
 		}
-		if err := tx.QueryRowContext(ctx, `
-			SELECT version, body FROM syntrofic_tex.project_entries
-			 WHERE (project_id, id) = ($1, $2)`, key.project, key.document).
-			Scan(&result.Version, &result.Before); err != nil {
-			return err
+		meta, err := store.loadLockedDoc(ctx, tx, key)
+		if err != nil {
+			return nil, err
 		}
+		result.Version, result.Before = meta.version, meta.body
 		refs, err := tracked.Load(ctx, tx, key.project, key.document)
 		if err != nil || len(refs) == 0 {
-			return err
+			return nil, err
 		}
-		updates, err := loadUpdates(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		doc, text, err := loadDocumentState(updates)
-		if err != nil {
-			return err
-		}
-		changes := tracked.Resolve(refs, doc, text)
+		changes := tracked.Resolve(refs, meta.doc, meta.text)
 		selectedIDs := make(map[string]struct{}, len(ids))
 		for _, id := range ids {
 			selectedIDs[id] = struct{}{}
@@ -74,37 +65,51 @@ func (store *Store) ResolveChanges(ctx context.Context, name, actor string, ids 
 			}
 		}
 		if len(selected) == 0 {
-			return nil
+			return nil, nil
 		}
+		var nextCache *cachedDoc
 		if reject {
 			ops := rejectOperations(selected)
-			doc.OnUpdate(func(update []byte, _ any) { result.Update = append([]byte(nil), update...) })
-			change := doc.WriteTxn()
-			err = textops.Apply(change, text, ops)
+			meta.doc.OnUpdate(func(update []byte, _ any) { result.Update = append([]byte(nil), update...) })
+			change := meta.doc.WriteTxn()
+			err = textops.Apply(change, meta.text, ops)
 			change.Commit()
 			if err != nil {
-				return err
+				return nil, err
 			}
-			result.After = text.String()
+			result.After = meta.text.String()
 			if result.After != result.Before {
-				result.Sequence, err = saveMaterialized(ctx, tx, key, actor, result.After, ygo.EncodeStateAsUpdate(doc))
+				if err := setChangedEntryID(ctx, tx, key.document); err != nil {
+					return nil, err
+				}
+				merged := ygo.EncodeStateAsUpdate(meta.doc)
+				result.Sequence, err = saveMaterialized(ctx, tx, key, actor, result.After, merged)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				result.Changed = true
 				result.Version++
+				nextCache = &cachedDoc{
+					version:    result.Version,
+					lastSeq:    result.Sequence,
+					rowCount:   1,
+					totalBytes: len(merged),
+					state:      merged,
+				}
 			}
 			remaining = tracked.Advance(remaining, ops, actor, time.Now(), false, false)
 		}
-		result.Tracked, err = tracked.Save(ctx, tx, key.project, key.document, text, remaining)
+		result.Tracked, err = tracked.Save(ctx, tx, key.project, key.document, meta.text, remaining)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		result.TrackedChanged = true
 		if !result.Changed {
-			return reviewhistory.RecordRevision(ctx, tx, key.project, actor)
+			if err := reviewhistory.RecordRevision(ctx, tx, key.project, actor); err != nil {
+				return nil, err
+			}
 		}
-		return nil
+		return nextCache, nil
 	})
 	return result, err
 }

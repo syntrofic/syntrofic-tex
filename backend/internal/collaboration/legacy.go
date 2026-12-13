@@ -27,51 +27,53 @@ func (store *Store) CommitTextOperations(ctx context.Context, name, userID strin
 	if err := store.Seed(ctx, name); err != nil {
 		return result, err
 	}
-	err = store.write(ctx, name, func(tx *sql.Tx, key documentKey) error {
+	err = store.writeWithCache(ctx, name, func(tx *sql.Tx, key documentKey) (*cachedDoc, error) {
 		role, err := readEditorRole(ctx, tx, key, userID, true)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := tx.QueryRowContext(ctx, `
-			SELECT version, body FROM syntrofic_tex.project_entries
-			WHERE project_id = $1 AND id = $2`, key.project, key.document).Scan(&result.Version, &result.Before); err != nil {
-			return err
+		meta, err := store.loadLockedDoc(ctx, tx, key)
+		if err != nil {
+			return nil, err
 		}
+		result.Version, result.Before = meta.version, meta.body
 		if result.Version != version {
-			return ErrTextVersionChanged
-		}
-
-		updates, err := loadUpdates(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		doc, content, err := loadDocumentState(updates)
-		if err != nil {
-			return err
+			return nil, ErrTextVersionChanged
 		}
 		refs, err := tracked.Load(ctx, tx, key.project, key.document)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		changes := tracked.Resolve(refs, doc, content)
-		doc.OnUpdate(func(update []byte, _ any) { result.Update = append([]byte(nil), update...) })
-		change := doc.WriteTxn()
-		err = textops.Apply(change, content, operations)
+		changes := tracked.Resolve(refs, meta.doc, meta.text)
+		meta.doc.OnUpdate(func(update []byte, _ any) { result.Update = append([]byte(nil), update...) })
+		change := meta.doc.WriteTxn()
+		err = textops.Apply(change, meta.text, operations)
 		change.Commit()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(result.Update) == 0 {
-			return errUnusableUpdate
+			return nil, errUnusableUpdate
 		}
-		if err := updateTracked(ctx, tx, key, userID, role, EditorUpdateMode{}, content, len(refs), changes, operations, &result); err != nil {
-			return err
+		if err := updateTracked(ctx, tx, key, userID, role, EditorUpdateMode{}, meta.text, len(refs), changes, operations, &result); err != nil {
+			return nil, err
 		}
-		result.After = content.String()
-		result.Sequence, err = saveMaterialized(ctx, tx, key, userID, result.After, ygo.EncodeStateAsUpdate(doc))
+		result.After = meta.text.String()
+		merged := ygo.EncodeStateAsUpdate(meta.doc)
+		seq, rowCount, totalBytes, err := saveMaterializedWithMeta(ctx, tx, key, userID, result.After, meta, result.Update, merged, true)
+		if err != nil {
+			return nil, err
+		}
+		result.Sequence = seq
 		result.Version++
-		result.Changed = err == nil
-		return err
+		result.Changed = true
+		return &cachedDoc{
+			version:    result.Version,
+			lastSeq:    seq,
+			rowCount:   rowCount,
+			totalBytes: totalBytes,
+			state:      merged,
+		}, nil
 	})
 	return result, err
 }

@@ -83,6 +83,7 @@ func (s *Service) submitOrCoalesce(ctx context.Context, userID string, input Inp
 	if err != nil {
 		return "", false, err
 	}
+	docPaths := docPathsFromSnapshot(input.Snapshot)
 	data, err := json.Marshal(input)
 	if err != nil {
 		return "", false, err
@@ -124,7 +125,7 @@ func (s *Service) submitOrCoalesce(ctx context.Context, userID string, input Inp
 			ORDER BY b.finished_at DESC LIMIT 1
 			FOR SHARE SKIP LOCKED`, projectID, cacheKey).Scan(&donorID)
 		if err == nil {
-			clonedID, err := cloneCachedBuildTx(ctx, tx, donorID, projectID, userID, input.Snapshot.Revision, data, cacheKey, auxKey)
+			clonedID, err := cloneCachedBuildTx(ctx, tx, donorID, projectID, userID, input.Snapshot.Revision, data, docPaths, cacheKey, auxKey)
 			if err != nil {
 				return "", false, err
 			}
@@ -158,8 +159,8 @@ func (s *Service) submitOrCoalesce(ctx context.Context, userID string, input Inp
 		// Replace an unstarted queued snapshot in-place so the worker runs the latest edit.
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE syntrofic_tex.compile_builds
-			   SET revision = $2, input = $3, cache_key = $4, auxiliary_key = $5
-			 WHERE id = $1 AND status = 'queued'`, activeID, input.Snapshot.Revision, data, cacheKey, auxKey); err != nil {
+			   SET revision = $2, input = $3, doc_paths = $6, cache_key = $4, auxiliary_key = $5
+			 WHERE id = $1 AND status = 'queued'`, activeID, input.Snapshot.Revision, data, cacheKey, auxKey, docPaths); err != nil {
 			return "", false, err
 		}
 		return activeID, false, tx.Commit()
@@ -207,10 +208,10 @@ func (s *Service) submitOrCoalesce(ctx context.Context, userID string, input Inp
 	buildID := hex.EncodeToString(random[:])
 	var id string
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO syntrofic_tex.compile_builds (id, project_id, user_id, revision, input, cache_key, auxiliary_key, status)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued')
+		INSERT INTO syntrofic_tex.compile_builds (id, project_id, user_id, revision, input, doc_paths, cache_key, auxiliary_key, status)
+		VALUES ($1, $2, $3, $4, $5, $8, $6, $7, 'queued')
 		ON CONFLICT (project_id, user_id) WHERE status IN ('queued', 'running') DO NOTHING
-		RETURNING id`, buildID, projectID, userID, input.Snapshot.Revision, data, cacheKey, auxKey).Scan(&id)
+		RETURNING id`, buildID, projectID, userID, input.Snapshot.Revision, data, cacheKey, auxKey, docPaths).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, errBusy
 	}
@@ -229,20 +230,32 @@ func (s *Service) submitOrCoalesce(ctx context.Context, userID string, input Inp
 	return id, false, tx.Commit()
 }
 
-func cloneCachedBuildTx(ctx context.Context, tx *sql.Tx, donorID, projectID, userID string, revision int64, inputData []byte, cacheKey, auxKey string) (string, error) {
+func cloneCachedBuildTx(ctx context.Context, tx *sql.Tx, donorID, projectID, userID string, revision int64, inputData []byte, docPaths []string, cacheKey, auxKey string) (string, error) {
 	var random [12]byte
 	rand.Read(random[:])
 	newID := hex.EncodeToString(random[:])
+	var donorInputSHA sql.NullString
+	var hasDocPaths bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT input_sha256, doc_paths IS NOT NULL FROM syntrofic_tex.compile_builds WHERE id = $1`, donorID).
+		Scan(&donorInputSHA, &hasDocPaths); err != nil {
+		return "", err
+	}
+	storedInput := inputData
+	if donorInputSHA.Valid {
+		storedInput = []byte("{}")
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO syntrofic_tex.compile_builds
-			(id, project_id, user_id, revision, input, cache_key, auxiliary_key, status, started_at, finished_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'success', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-		newID, projectID, userID, revision, inputData, cacheKey, auxKey); err != nil {
+			(id, project_id, user_id, revision, input, input_sha256, doc_paths, cache_key, auxiliary_key, status, started_at, finished_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'success', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+		newID, projectID, userID, revision, storedInput, donorInputSHA, docPaths, cacheKey, auxKey); err != nil {
 		return "", err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO syntrofic_tex.compile_artifacts (build_id, name, content, sha256)
-		SELECT $1, name, content, sha256 FROM syntrofic_tex.compile_artifacts WHERE build_id = $2`,
+		INSERT INTO syntrofic_tex.compile_artifacts (build_id, name, content, sha256, byte_size)
+		SELECT $1, name, content, sha256, coalesce(byte_size, octet_length(content))
+		  FROM syntrofic_tex.compile_artifacts WHERE build_id = $2`,
 		newID, donorID); err != nil {
 		return "", err
 	}
@@ -416,17 +429,22 @@ func (s *Service) cancel(ctx context.Context, userID, projectID string) error {
 
 func (s *Service) claim(ctx context.Context, buildID string, attempt int) (Input, error) {
 	var input Input
-	var userID, auxKey string
-	var data, cache []byte
+	var userID, auxKey, auxBlobSHA string
+	var data, legacyAux []byte
 	err := s.db.QueryRowContext(ctx, `
-		UPDATE syntrofic_tex.compile_builds b SET status = 'running',
-			attempt = $2, started_at = coalesce(started_at, CURRENT_TIMESTAMP)
-		WHERE id = $1 AND status IN ('queued', 'running') AND attempt < $2
-		  AND EXISTS (SELECT 1 FROM syntrofic_tex.project_members m WHERE m.project_id = b.project_id AND m.user_id = b.user_id
-		      AND syntrofic_tex.project_membership_active(m.project_id,m.user_id))
-		RETURNING b.user_id, coalesce(b.auxiliary_key, ''), input, (SELECT a.files FROM syntrofic_tex.compile_auxiliaries a
-		    WHERE a.project_id = b.project_id AND a.user_id = b.user_id AND a.source_key = b.auxiliary_key)`,
-		buildID, attempt).Scan(&userID, &auxKey, &data, &cache)
+		WITH updated AS (
+			UPDATE syntrofic_tex.compile_builds b
+			   SET status = 'running', attempt = $2, started_at = coalesce(started_at, CURRENT_TIMESTAMP)
+			 WHERE b.id = $1 AND b.status IN ('queued', 'running') AND b.attempt < $2
+			   AND EXISTS (SELECT 1 FROM syntrofic_tex.project_members m WHERE m.project_id = b.project_id AND m.user_id = b.user_id
+			       AND syntrofic_tex.project_membership_active(m.project_id,m.user_id))
+			 RETURNING b.project_id, b.user_id, coalesce(b.auxiliary_key, '') AS aux_key, b.input
+		)
+		SELECT u.user_id, u.aux_key, u.input, coalesce(a.blob_sha256, ''), a.files
+		  FROM updated u
+		  LEFT JOIN syntrofic_tex.compile_auxiliaries a
+		    ON a.project_id = u.project_id AND a.user_id = u.user_id AND a.source_key = u.aux_key`,
+		buildID, attempt).Scan(&userID, &auxKey, &data, &auxBlobSHA, &legacyAux)
 	if err != nil {
 		return input, err
 	}
@@ -435,9 +453,17 @@ func (s *Service) claim(ctx context.Context, buildID string, attempt int) (Input
 	}
 	input.UserID = userID
 	input.AuxiliaryKey = auxKey
-	if len(cache) != 0 && !input.ColdCompile && input.Execution.Image != "" {
-		if err := json.Unmarshal(cache, &input.AuxiliaryFiles); err != nil || !validAuxiliaries(input.AuxiliaryFiles) {
-			input.AuxiliaryFiles = nil
+	if !input.ColdCompile && input.Execution.Image != "" {
+		if auxBlobSHA != "" && s.blobs != nil {
+			if compressed, err := s.blobs.ReadCAS(ctx, auxBlobSHA); err == nil {
+				if files, err := unpackAuxTarGz(compressed); err == nil {
+					input.AuxiliaryFiles = files
+				}
+			}
+		} else if len(legacyAux) != 0 {
+			if err := json.Unmarshal(legacyAux, &input.AuxiliaryFiles); err != nil || !validAuxiliaries(input.AuxiliaryFiles) {
+				input.AuxiliaryFiles = nil
+			}
 		}
 	}
 	// Older rows also kept their build identifier inside the captured JSON.
@@ -448,19 +474,95 @@ func (s *Service) claim(ctx context.Context, buildID string, attempt int) (Input
 }
 
 func (s *Service) finish(ctx context.Context, buildID string, attempt int, result Result) error {
+	var currentStatus string
+	var rawInput []byte
+	var hasAuxKey bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT status, input, auxiliary_key IS NOT NULL
+		  FROM syntrofic_tex.compile_builds
+		 WHERE id = $1 AND attempt = $2`, buildID, attempt).Scan(&currentStatus, &rawInput, &hasAuxKey)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && currentStatus != statusRunning) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	type stagedArtifact struct {
+		name string
+		sha  string
+		size int64
+	}
+	type stagedBlob struct {
+		sha  string
+		size int64
+	}
+	var artifacts []stagedArtifact
+	var blobsToRecord []stagedBlob
+
+	for name, content := range result.Files {
+		sha, err := s.blobs.SaveCAS(ctx, content)
+		if err != nil {
+			return err
+		}
+		size := int64(len(content))
+		artifacts = append(artifacts, stagedArtifact{name: name, sha: sha, size: size})
+		blobsToRecord = append(blobsToRecord, stagedBlob{sha: sha, size: size})
+	}
+
+	var auxBlobSHA string
+	var auxByteSize int64
+	if result.Status == StatusSuccess && hasAuxKey && !result.OptimizationFallback &&
+		len(result.AuxiliaryFiles) > 0 && validAuxiliaries(result.AuxiliaryFiles) {
+		auxTarGz, err := packAuxTarGz(result.AuxiliaryFiles)
+		if err != nil {
+			return err
+		}
+		sha, err := s.blobs.SaveCAS(ctx, auxTarGz)
+		if err != nil {
+			return err
+		}
+		auxBlobSHA = sha
+		auxByteSize = int64(len(auxTarGz))
+		blobsToRecord = append(blobsToRecord, stagedBlob{sha: sha, size: auxByteSize})
+	}
+
+	var inputSHA sql.NullString
+	if result.Status == StatusSuccess && len(rawInput) > 2 {
+		gzInput, err := compressGzip(rawInput)
+		if err != nil {
+			return err
+		}
+		sha, err := s.blobs.SaveCAS(ctx, gzInput)
+		if err != nil {
+			return err
+		}
+		inputSHA = sql.NullString{String: sha, Valid: true}
+		blobsToRecord = append(blobsToRecord, stagedBlob{sha: sha, size: int64(len(gzInput))})
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+
+	for _, blob := range blobsToRecord {
+		if err := projects.UpsertBlobTx(ctx, tx, blob.sha, blob.size); err != nil {
+			return err
+		}
+	}
+
 	var projectID, userID string
 	var auxKey sql.NullString
 	err = tx.QueryRowContext(ctx, `
 		UPDATE syntrofic_tex.compile_builds SET status = $3, finished_at = CURRENT_TIMESTAMP,
+			input = '{}'::bytea,
+			input_sha256 = coalesce($5, input_sha256),
 			cache_key = CASE WHEN $4 THEN NULL ELSE cache_key END,
 			auxiliary_key = CASE WHEN $4 THEN NULL ELSE auxiliary_key END
 		WHERE id = $1 AND attempt = $2 AND status = 'running'
-		RETURNING project_id, user_id, auxiliary_key`, buildID, attempt, result.Status, result.OptimizationFallback).Scan(&projectID, &userID, &auxKey)
+		RETURNING project_id, user_id, auxiliary_key`, buildID, attempt, result.Status, result.OptimizationFallback, inputSHA).Scan(&projectID, &userID, &auxKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -468,15 +570,14 @@ func (s *Service) finish(ctx context.Context, buildID string, attempt int, resul
 		return err
 	}
 	if result.Status == StatusSuccess && auxKey.Valid {
-		if err := updateAuxiliaries(ctx, tx, projectID, userID, auxKey.String, result.AuxiliaryFiles); err != nil {
+		if err := updateAuxiliariesBlob(ctx, tx, projectID, userID, auxKey.String, auxBlobSHA, auxByteSize); err != nil {
 			return err
 		}
 	}
-	for name, content := range result.Files {
-		hash := sha256.Sum256(content)
+	for _, artifact := range artifacts {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO syntrofic_tex.compile_artifacts (build_id, name, content, sha256)
-			VALUES ($1, $2, $3, $4)`, buildID, name, content, hex.EncodeToString(hash[:])); err != nil {
+			INSERT INTO syntrofic_tex.compile_artifacts (build_id, name, content, sha256, byte_size)
+			VALUES ($1, $2, NULL, $3, $4)`, buildID, artifact.name, artifact.sha, artifact.size); err != nil {
 			return err
 		}
 	}
@@ -490,20 +591,20 @@ func (s *Service) finish(ctx context.Context, buildID string, attempt int, resul
 	return nil
 }
 
-func updateAuxiliaries(ctx context.Context, tx *sql.Tx, projectID, userID, key string, files map[string][]byte) error {
-	if len(files) == 0 || !validAuxiliaries(files) {
+func updateAuxiliariesBlob(ctx context.Context, tx *sql.Tx, projectID, userID, key, blobSHA string, byteSize int64) error {
+	if blobSHA == "" {
 		_, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.compile_auxiliaries WHERE project_id = $1 AND user_id = $2`,
 			projectID, userID)
 		return err
 	}
-	encoded, err := json.Marshal(files)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO syntrofic_tex.compile_auxiliaries (project_id, user_id, source_key, files)
-		SELECT $1, $2, $3, $4 WHERE syntrofic_tex.project_membership_active($1,$2)
-		ON CONFLICT (project_id, user_id) DO UPDATE SET source_key=excluded.source_key, files=excluded.files`,
-		projectID, userID, key, encoded)
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO syntrofic_tex.compile_auxiliaries (project_id, user_id, source_key, files, blob_sha256, byte_size)
+		SELECT $1, $2, $3, NULL, $4, $5 WHERE syntrofic_tex.project_membership_active($1,$2)
+		ON CONFLICT (project_id, user_id) DO UPDATE SET
+			source_key = excluded.source_key,
+			files = NULL,
+			blob_sha256 = excluded.blob_sha256,
+			byte_size = excluded.byte_size`,
+		projectID, userID, key, blobSHA, byteSize)
 	return err
 }

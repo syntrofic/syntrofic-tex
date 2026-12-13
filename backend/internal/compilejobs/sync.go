@@ -52,34 +52,55 @@ type syncResult struct {
 }
 
 func (s *Service) evalSyncDirect(ctx context.Context, userID, projectID, buildID string, query SyncQuery) (syncResult, error) {
-	var input, syncMap []byte
-	err := s.db.QueryRowContext(ctx, `SELECT b.input, a.content`+readableArtifacts+`
-		AND a.name = 'output.synctex.gz'`, buildID, projectID, userID).Scan(&input, &syncMap)
+	var hasDocPaths bool
+	var docPathsJSON, legacyInput, syncInline []byte
+	var syncSHA string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT b.doc_paths IS NOT NULL,
+		       to_jsonb(coalesce(b.doc_paths, ARRAY[]::text[])),
+		       CASE WHEN b.doc_paths IS NULL THEN b.input ELSE NULL END,
+		       a.sha256, a.content`+readableArtifacts+`
+		AND a.name = 'output.synctex.gz'`, buildID, projectID, userID).
+		Scan(&hasDocPaths, &docPathsJSON, &legacyInput, &syncSHA, &syncInline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return syncResult{}, nil
 	}
 	if err != nil {
 		return syncResult{}, errors.New("cannot load SyncTeX input")
 	}
-	var captured struct {
-		Snapshot struct {
-			Files []struct {
-				Kind string
-				Path string
+	documents := make(map[string]bool)
+	if hasDocPaths {
+		var paths []string
+		if err := json.Unmarshal(docPathsJSON, &paths); err != nil {
+			return syncResult{}, errors.New("invalid SyncTeX document index")
+		}
+		for _, p := range paths {
+			documents[p] = true
+		}
+	} else {
+		var captured struct {
+			Snapshot struct {
+				Files []struct {
+					Kind string
+					Path string
+				}
 			}
 		}
-	}
-	if err := json.Unmarshal(input, &captured); err != nil {
-		return syncResult{}, errors.New("invalid SyncTeX snapshot")
-	}
-	documents := make(map[string]bool)
-	for _, file := range captured.Snapshot.Files {
-		if file.Kind == "doc" {
-			documents[file.Path] = true
+		if err := json.Unmarshal(legacyInput, &captured); err != nil {
+			return syncResult{}, errors.New("invalid SyncTeX snapshot")
+		}
+		for _, file := range captured.Snapshot.Files {
+			if file.Kind == "doc" {
+				documents[file.Path] = true
+			}
 		}
 	}
 	if query.File != "" && !documents[query.File] {
 		return syncResult{}, nil
+	}
+	syncMap, err := s.readArtifactBytes(ctx, syncSHA, syncInline)
+	if err != nil {
+		return syncResult{}, errors.New("cannot load SyncTeX map")
 	}
 	positions, err := EvalSyncTeX(syncMap, query)
 	if err != nil {

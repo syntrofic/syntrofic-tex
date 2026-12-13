@@ -197,14 +197,15 @@ func TestProjectZIPArchiveImport(t *testing.T) {
 	err = db.QueryRowContext(ctx, `
 		SELECT count(content),count(image_object_id)
 		FROM syntrofic_tex.project_attachments WHERE project_id=$1`, result.ProjectID).Scan(&binaryCount, &referenceCount)
-	if err != nil || binaryCount != 1 || referenceCount != 1 {
+	if err != nil || binaryCount != 0 || referenceCount != 2 {
 		t.Fatalf("unexpected attachment storage %d %d %v", binaryCount, referenceCount, err)
 	}
+	pngKey, binKey := sha256Hex(pngData.Bytes()), sha256Hex(rawBinary)
 	mock.Lock()
-	imageVerified := mock.Writes == 1 && bytes.Equal(mock.Objects[imageFixtureID], pngData.Bytes())
+	imageVerified := mock.Writes == 2 && bytes.Equal(mock.Objects[pngKey], pngData.Bytes()) && bytes.Equal(mock.Objects[binKey], rawBinary)
 	mock.Unlock()
 	if !imageVerified {
-		t.Fatal("private object did not preserve uploaded bytes")
+		t.Fatal("CAS blob store did not preserve uploaded bytes")
 	}
 
 	invalid := doUpload(makeZIP(t, zipFixture{name: "../main.tex", data: paper}))
@@ -212,20 +213,29 @@ func TestProjectZIPArchiveImport(t *testing.T) {
 		t.Fatalf("dangerous archive: %d %s", invalid.Code, invalid.Body.String())
 	}
 
-	// Verify compensation on upload rollback independently of the committed object.
+	// Verify compensation on upload rollback cleans newly staged CAS blobs while retaining committed ones.
+	uniqueBin := []byte{9, 8, 7, 6, 5}
+	mixedArchive := makeZIP(t,
+		zipFixture{name: "main.tex", data: paper},
+		zipFixture{name: "assets/figure.png", data: pngData.Bytes()},
+		zipFixture{name: "assets/new.bin", data: uniqueBin},
+		zipFixture{name: "assets/second.bin", data: []byte{4, 3, 2, 1}},
+	)
 	mock.Lock()
-	mock.FailRead = true
-	mock.SaveID = "12345678-1234-4abc-8abc-123456789abd"
+	mock.FailWriteAfter = 3
 	mock.Unlock()
-	failed := doUpload(archive)
+	failed := doUpload(mixedArchive)
 	if failed.Code != 503 {
 		t.Fatalf("failed private verification: %d %s", failed.Code, failed.Body.String())
 	}
 	mock.Lock()
-	imageCleaned := len(mock.Objects) == 1 && bytes.Equal(mock.Objects[imageFixtureID], pngData.Bytes())
+	_, keptNew := mock.Objects[sha256Hex(uniqueBin)]
+	imageCleaned := len(mock.Objects) == 2 && !keptNew &&
+		bytes.Equal(mock.Objects[pngKey], pngData.Bytes()) &&
+		bytes.Equal(mock.Objects[binKey], rawBinary)
 	mock.Unlock()
 	if !imageCleaned {
-		t.Fatal("failed archive left its staged image")
+		t.Fatal("failed archive left staged unreferenced blobs or removed committed blobs")
 	}
 	var total int
 	err = db.QueryRowContext(ctx, `SELECT count(*) FROM syntrofic_tex.projects WHERE owner_id=$1`, userID).Scan(&total)

@@ -81,11 +81,15 @@ func (s *Service) ProjectBuildArtifact(ctx context.Context, userID, projectID, b
 	if !validRelativePath(filename) || strings.Contains(filename, "/") || filename == "output.zip" {
 		return nil, projects.ErrInvalid
 	}
-	var data []byte
-	err := s.db.QueryRowContext(ctx, `SELECT a.content`+readableArtifacts+`
+	var sha string
+	var inline []byte
+	err := s.db.QueryRowContext(ctx, `SELECT a.sha256, a.content`+readableArtifacts+`
 		AND b.user_id = $3 AND b.status NOT IN ('queued', 'running') AND a.name = $4`,
-		buildID, projectID, userID, filename).Scan(&data)
-	return data, err
+		buildID, projectID, userID, filename).Scan(&sha, &inline)
+	if err != nil {
+		return nil, err
+	}
+	return s.readArtifactBytes(ctx, sha, inline)
 }
 
 // HasProjectBuildArtifact checks link eligibility without loading output bytes.

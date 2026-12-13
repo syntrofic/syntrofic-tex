@@ -119,12 +119,68 @@ func (s *Service) RunTrashMaintenance(ctx context.Context, retention time.Durati
 		if err := s.drainRetiredProjectImages(ctx); err != nil && ctx.Err() == nil {
 			logger.WarnContext(ctx, "retire purged project images", "error", err)
 		}
+		if err := s.DrainOrphanBlobs(ctx); err != nil && ctx.Err() == nil {
+			logger.WarnContext(ctx, "drain orphan CAS blobs", "error", err)
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
 	}
+}
+
+func (s *Service) DrainOrphanBlobs(ctx context.Context) error {
+	if s.images == nil || s.db == nil {
+		return nil
+	}
+	var failures error
+	for range trashMaintenanceBatch {
+		processed, err := s.gcOneOrphanBlob(ctx)
+		if err != nil {
+			failures = errors.Join(failures, err)
+		}
+		if !processed || ctx.Err() != nil {
+			break
+		}
+	}
+	return failures
+}
+
+func (s *Service) gcOneOrphanBlob(ctx context.Context) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var digest string
+	err = tx.QueryRowContext(ctx, `
+		SELECT sha256 FROM syntrofic_tex.blobs
+		 WHERE touched_at < CURRENT_TIMESTAMP - interval '15 minutes'
+		 ORDER BY touched_at, sha256 LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	inUse, err := isBlobReferenced(ctx, tx, digest)
+	if err != nil {
+		return false, err
+	}
+	if inUse {
+		if _, err := tx.ExecContext(ctx, `UPDATE syntrofic_tex.blobs SET touched_at = CURRENT_TIMESTAMP WHERE sha256 = $1`, digest); err != nil {
+			return false, err
+		}
+		return true, tx.Commit()
+	}
+	if err := s.images.Remove(ctx, digest); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.blobs WHERE sha256 = $1`, digest); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 func (s *Service) drainRetiredProjectImages(ctx context.Context) error {
@@ -174,13 +230,7 @@ func (s *Service) retireQueuedImage(ctx context.Context, targetID string) (bool,
 	if err != nil {
 		return false, err
 	}
-	var inUse bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM syntrofic_tex.project_attachments WHERE image_object_id=$1
-		UNION ALL SELECT 1 FROM syntrofic_tex.history_entries WHERE image_object_id=$1
-		UNION ALL SELECT 1 FROM syntrofic_tex.template_image_refs WHERE image_object_id=$1
-		UNION ALL SELECT 1 FROM syntrofic_tex.templates WHERE preview_object_id=$1 OR thumbnail_object_id=$1
-	)`, id).Scan(&inUse)
+	inUse, err := isBlobReferenced(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
@@ -192,6 +242,9 @@ func (s *Service) retireQueuedImage(ctx context.Context, targetID string) (bool,
 				retryErr = tx.Commit()
 			}
 			return retryErr == nil, errors.Join(err, retryErr)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.blobs WHERE sha256 = $1`, id); err != nil {
+			return false, err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.project_image_retirements WHERE object_id=$1`, id); err != nil {

@@ -1,4 +1,4 @@
-package imagestore
+package blobstore
 
 import (
 	"fmt"
@@ -13,12 +13,12 @@ const (
 	envS3Prefix      = "SYNTROFIC_TEX_S3_PREFIX"
 	envS3AccessKey   = "SYNTROFIC_TEX_S3_ACCESS_KEY_ID"
 	envS3SecretKey   = "SYNTROFIC_TEX_S3_SECRET_ACCESS_KEY"
+	envBlobStoreDir  = "SYNTROFIC_TEX_BLOB_STORE_DIR"
 	envImageStoreDir = "SYNTROFIC_TEX_IMAGE_STORE_DIR"
 )
 
-// FromEnv builds the private image store from process environment.
-// Production uses path-style S3 (s3lite). SYNTROFIC_TEX_IMAGE_STORE_DIR is a
-// local fixture for tests.
+// FromEnv builds the unified blob store from process environment.
+// Production uses path-style S3 (s3lite) or a local directory.
 func FromEnv() (*Store, error) {
 	cfg, err := s3ConfigFromEnv()
 	if err != nil {
@@ -26,6 +26,9 @@ func FromEnv() (*Store, error) {
 	}
 	if cfg != nil {
 		return NewS3(*cfg)
+	}
+	if dir := strings.TrimSpace(os.Getenv(envBlobStoreDir)); dir != "" {
+		return NewDirectory(dir)
 	}
 	if dir := strings.TrimSpace(os.Getenv(envImageStoreDir)); dir != "" {
 		return NewDirectory(dir)

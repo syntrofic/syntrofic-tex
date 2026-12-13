@@ -13,12 +13,47 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/blobstore"
 )
 
 const uploadedAsset = "project-attachment"
 
 func NewWithImageStore(db *sql.DB, images *ImageStore) *Service {
 	return &Service{db: db, images: images}
+}
+
+// BlobStore returns the unified content-addressed blob store if configured.
+func (s *Service) BlobStore() *ImageStore {
+	return s.images
+}
+
+func UpsertBlobTx(ctx context.Context, tx *sql.Tx, digest string, size int64) error {
+	if !blobstore.IsSHA256Key(digest) {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO syntrofic_tex.blobs (sha256, byte_size, touched_at)
+		VALUES ($1, $2, CURRENT_TIMESTAMP)
+		ON CONFLICT (sha256) DO UPDATE SET touched_at = CURRENT_TIMESTAMP`,
+		digest, size)
+	return err
+}
+
+func isBlobReferenced(ctx context.Context, query interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, objectID string) (bool, error) {
+	var inUse bool
+	err := query.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM syntrofic_tex.project_attachments WHERE image_object_id=$1
+		UNION ALL SELECT 1 FROM syntrofic_tex.history_entries WHERE image_object_id=$1
+		UNION ALL SELECT 1 FROM syntrofic_tex.template_image_refs WHERE image_object_id=$1
+		UNION ALL SELECT 1 FROM syntrofic_tex.templates WHERE preview_object_id=$1 OR thumbnail_object_id=$1
+		UNION ALL SELECT 1 FROM syntrofic_tex.compile_artifacts WHERE sha256=$1
+		UNION ALL SELECT 1 FROM syntrofic_tex.compile_auxiliaries WHERE blob_sha256=$1
+		UNION ALL SELECT 1 FROM syntrofic_tex.compile_builds WHERE input_sha256=$1
+	)`, objectID).Scan(&inUse)
+	return inUse, err
 }
 
 func sha256Hex(data []byte) string {
@@ -53,29 +88,31 @@ func looksLikeSVG(data []byte) bool {
 }
 
 func (s *Service) insertImportedAttachment(ctx context.Context, tx *sql.Tx, projectID, entryID, parentID, filename, kind, contentType string, data []byte) (string, error) {
+	if len(data) > maxImageBytes {
+		return "", errImageRejected
+	}
 	var objectID string
 	raw := data
-	if kind == "image" {
-		if s.images == nil {
-			return "", ErrImageStoreUnavailable
-		}
+	digest := sha256Hex(data)
+	if s.images != nil {
 		var err error
-		objectID, err = s.images.Save(ctx, entryID, filename, data)
+		objectID, err = s.images.SaveCAS(ctx, data)
 		if err != nil {
 			return objectID, err
 		}
-		loaded, err := s.images.ReadPrivate(ctx, objectID)
-		if err != nil || !bytes.Equal(loaded, data) {
-			return objectID, ErrImageStoreUnavailable
+		if err := UpsertBlobTx(ctx, tx, objectID, int64(len(data))); err != nil {
+			return objectID, err
 		}
 		raw = nil
+	} else if kind == "image" {
+		return "", ErrImageStoreUnavailable
 	}
 	if err := insertEntry(ctx, tx, projectID, entryID, parentID, "file", filename, nil, uploadedAsset); err != nil {
 		return objectID, err
 	}
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO syntrofic_tex.project_attachments (project_id,entry_id,git_hash,content_type,content,image_object_id,byte_size,content_sha256)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, projectID, entryID, GitBlobHash(data), contentType, raw, stringPointer(objectID), len(data), sha256Hex(data))
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, projectID, entryID, GitBlobHash(data), contentType, raw, stringPointer(objectID), len(data), digest)
 	return objectID, err
 }
 
@@ -85,9 +122,22 @@ func (s *Service) discardStagedImages(ids []string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	seen := make(map[string]struct{}, len(ids))
 	for _, objectID := range ids {
+		if objectID == "" {
+			continue
+		}
+		if _, dup := seen[objectID]; dup {
+			continue
+		}
+		seen[objectID] = struct{}{}
+		if s.db != nil {
+			if inUse, err := isBlobReferenced(ctx, s.db, objectID); err != nil || inUse {
+				continue
+			}
+		}
 		if err := s.images.Remove(ctx, objectID); err != nil {
-			slog.Warn("failed to remove an image after aborted project import")
+			slog.Warn("failed to remove a staged blob after aborted project import")
 		}
 	}
 }

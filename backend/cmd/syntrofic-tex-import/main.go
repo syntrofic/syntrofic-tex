@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/imagestore"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/blobstore"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/legacyimport"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -100,7 +100,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 		return err
 	}
 	defer pg.Close()
-	images, err := imagestore.FromEnv()
+	images, err := blobstore.FromEnv()
 	if err != nil {
 		return err
 	}

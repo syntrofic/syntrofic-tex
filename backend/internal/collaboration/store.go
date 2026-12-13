@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 
@@ -45,16 +46,18 @@ func validID(id string) bool {
 	return err == nil
 }
 
-// Store persists the binary ygo update log in PostgreSQL. The underlying
-// pool is shared with the application's other modules.
+// Store persists the binary ygo update log in PostgreSQL and caches recently
+// active document states in memory.
 type Store struct {
-	db *sql.DB
+	db        *sql.DB
+	cacheOnce sync.Once
+	docs      *docCache
 }
 
 var _ persist.Store = (*Store)(nil)
 
 func NewStore(db *sql.DB) *Store {
-	return &Store{db: db}
+	return &Store{db: db, docs: newDocCache()}
 }
 
 // Seed stores the initial editor contents exactly once, before any client
@@ -73,6 +76,7 @@ func (store *Store) SeedInTx(ctx context.Context, tx *sql.Tx, name string) error
 	if err != nil {
 		return err
 	}
+	store.evictCached(key)
 	return seedDocument(ctx, tx, key)
 }
 
@@ -137,123 +141,137 @@ func (store *Store) CommitEditorUpdate(ctx context.Context, name, userID string,
 	if len(update) == 0 || len(update) > maxMergedStateBytes {
 		return result, errUnusableUpdate
 	}
-	err = store.write(ctx, name, func(tx *sql.Tx, key documentKey) error {
+	err = store.writeWithCache(ctx, name, func(tx *sql.Tx, key documentKey) (*cachedDoc, error) {
 		role, err := readEditorRole(ctx, tx, key, userID, true)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := tx.QueryRowContext(ctx, `
-			SELECT version, body FROM syntrofic_tex.project_entries
-			WHERE project_id = $1 AND id = $2`, key.project, key.document).Scan(&result.Version, &result.Before); err != nil {
-			return err
-		}
-		updates, err := loadUpdates(ctx, tx, key)
+		meta, err := store.loadLockedDoc(ctx, tx, key)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		doc, text, err := loadDocumentState(updates)
-		if err != nil {
-			return errUnusableUpdate
-		}
-		before := text.String()
+		result.Version, result.Before = meta.version, meta.body
+		before := meta.text.String()
 		ranges, err := tracked.Load(ctx, tx, key.project, key.document)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		changes := tracked.Resolve(ranges, doc, text)
+		changes := tracked.Resolve(ranges, meta.doc, meta.text)
 		var delta []ygo.DeltaOp
 		var invalidCRDT bool
-		doc.OnAfterTransaction(func(mut *ygo.TransactionMut) {
+		meta.doc.OnAfterTransaction(func(mut *ygo.TransactionMut) {
 			if len(mut.SubdocsAdded()) > 0 || len(mut.SubdocsRemoved()) > 0 || len(mut.SubdocsLoaded()) > 0 {
 				invalidCRDT = true
 				return
 			}
 			for _, br := range mut.ChangedTypes() {
-				if br != text.Branch() || len(mut.ChangedKeys(br)) > 0 {
+				if br != meta.text.Branch() || len(mut.ChangedKeys(br)) > 0 {
 					invalidCRDT = true
 					return
 				}
 			}
 		})
-		text.Observe(func(event *ygo.TextEvent) { delta = event.Delta })
-		if err := ygo.ApplyUpdate(doc, update); err != nil || ygo.HasPending(doc) || invalidCRDT || len(doc.Subdocs()) > 0 || text.Branch().HasFormatting {
-			return errUnusableUpdate
+		meta.text.Observe(func(event *ygo.TextEvent) { delta = event.Delta })
+		if err := ygo.ApplyUpdate(meta.doc, update); err != nil || ygo.HasPending(meta.doc) || invalidCRDT || len(meta.doc.Subdocs()) > 0 || meta.text.Branch().HasFormatting {
+			return nil, errUnusableUpdate
 		}
 		for _, op := range delta {
 			if op.Embed != nil || len(op.Attributes) > 0 {
-				return errUnusableUpdate
+				return nil, errUnusableUpdate
 			}
 		}
-		result.After = text.String()
-		if uint64(len(utf16.Encode([]rune(result.After)))) != text.Length() {
-			return errUnusableUpdate
+		result.After = meta.text.String()
+		if uint64(len(utf16.Encode([]rune(result.After)))) != meta.text.Length() {
+			return nil, errUnusableUpdate
 		}
-		merged := ygo.EncodeStateAsUpdate(doc)
+		merged := ygo.EncodeStateAsUpdate(meta.doc)
 		if len(merged) > maxMergedStateBytes {
-			return errUnusableUpdate
+			return nil, errUnusableUpdate
 		}
-		if len(delta) == 0 && len(updates) == 1 && bytes.Equal(updates[0], merged) {
-			return tx.QueryRowContext(ctx, `
-				SELECT sequence FROM syntrofic_tex.document_updates
-				WHERE project_id = $1 AND document_id = $2`, key.project, key.document).Scan(&result.Sequence)
+		if len(delta) == 0 && meta.rowCount > 0 && bytes.Equal(meta.priorMerged, merged) {
+			result.Sequence = meta.lastSeq
+			return &cachedDoc{
+				version:    meta.version,
+				lastSeq:    meta.lastSeq,
+				rowCount:   meta.rowCount,
+				totalBytes: meta.totalBytes,
+				state:      merged,
+			}, nil
 		}
 		operations := textops.FromDelta(utf16.Encode([]rune(before)), delta)
-		if err := updateTracked(ctx, tx, key, userID, role, mode, text, len(ranges), changes, operations, &result); err != nil {
-			return err
+		if err := updateTracked(ctx, tx, key, userID, role, mode, meta.text, len(ranges), changes, operations, &result); err != nil {
+			return nil, err
 		}
 		if result.After == result.Before && !result.TrackedChanged {
 			if len(result.After) > maxLiveDocBytes || strings.ContainsRune(result.After, 0) {
-				return errUnusableUpdate
+				return nil, errUnusableUpdate
 			}
-			if err := deleteUpdates(ctx, tx, key); err != nil {
-				return err
+			seq, rowCount, totalBytes, err := persistUpdatesTx(ctx, tx, key, meta, update, merged)
+			if err != nil {
+				return nil, err
 			}
-			if err := tx.QueryRowContext(ctx, `
-				INSERT INTO syntrofic_tex.document_updates (project_id, document_id, payload)
-				VALUES ($1, $2, $3) RETURNING sequence`, key.project, key.document, merged).Scan(&result.Sequence); err != nil {
-				return err
-			}
+			result.Sequence = seq
 			result.Update = update
-			return nil
+			return &cachedDoc{
+				version:    result.Version,
+				lastSeq:    seq,
+				rowCount:   rowCount,
+				totalBytes: totalBytes,
+				state:      merged,
+			}, nil
 		}
-		result.Sequence, err = saveMaterialized(ctx, tx, key, userID, result.After, merged)
+		seq, rowCount, totalBytes, err := saveMaterializedWithMeta(ctx, tx, key, userID, result.After, meta, update, merged, true)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		result.Sequence = seq
 		result.Version++
 		result.Changed = true
 		result.Update = update
-		return nil
+		return &cachedDoc{
+			version:    result.Version,
+			lastSeq:    seq,
+			rowCount:   rowCount,
+			totalBytes: totalBytes,
+			state:      merged,
+		}, nil
 	})
 	return result, err
 }
 
 // ReadState reads the document version and its update bytes from one
-// PostgreSQL snapshot, including while another API is committing an edit.
+// PostgreSQL snapshot, serving merged hot documents from cache when the
+// persisted version and sequence match.
 func (store *Store) ReadState(ctx context.Context, name string) (int64, []byte, error) {
 	key, err := parseName(name)
 	if err != nil {
 		return 0, nil, err
 	}
-	rows, err := store.db.QueryContext(ctx, `
-		SELECT e.version, u.payload
-		FROM syntrofic_tex.project_entries e
-		JOIN syntrofic_tex.document_updates u ON u.project_id = e.project_id AND u.document_id = e.id
-		WHERE e.project_id = $1 AND e.id = $2 ORDER BY u.sequence`, key.project, key.document)
+	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return 0, nil, err
 	}
-	defer rows.Close()
-	var version int64
-	var updates [][]byte
-	for rows.Next() {
-		var update []byte
-		if err := rows.Scan(&version, &update); err != nil {
-			return 0, nil, err
-		}
-		updates = append(updates, update)
+	defer tx.Rollback()
+	var version, maxSeq int64
+	var count int
+	err = tx.QueryRowContext(ctx, `
+		SELECT e.version, coalesce(max(u.sequence), 0), count(u.sequence)
+		  FROM syntrofic_tex.project_entries e
+		  LEFT JOIN syntrofic_tex.document_updates u
+		    ON u.project_id = e.project_id AND u.document_id = e.id
+		 WHERE e.project_id = $1 AND e.id = $2
+		 GROUP BY e.version`, key.project, key.document).Scan(&version, &maxSeq, &count)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && count == 0) {
+		return 0, nil, persist.ErrUnknownDocument
 	}
-	if err := rows.Err(); err != nil {
+	if err != nil {
+		return 0, nil, err
+	}
+	if cached, ok := store.getCached(key); ok && cached.version == version && cached.lastSeq == maxSeq && cached.rowCount == count {
+		return version, cached.state, nil
+	}
+	updates, err := loadUpdates(ctx, tx, key)
+	if err != nil {
 		return 0, nil, err
 	}
 	if len(updates) == 0 {
@@ -320,7 +338,117 @@ func saveMaterialized(ctx context.Context, tx *sql.Tx, key documentKey, userID, 
 const (
 	maxLiveDocBytes     = 2 << 20
 	maxMergedStateBytes = 8 << 20
+	maxIncrementalRows  = 32
+	maxIncrementalBytes = 64 << 10
 )
+
+type lockedDocState struct {
+	version     int64
+	body        string
+	lastSeq     int64
+	rowCount    int
+	totalBytes  int
+	priorMerged []byte
+	doc         *ygo.Doc
+	text        *ygo.Text
+}
+
+func (store *Store) loadLockedDoc(ctx context.Context, tx *sql.Tx, key documentKey) (lockedDocState, error) {
+	var state lockedDocState
+	if err := tx.QueryRowContext(ctx, `
+		SELECT e.version, coalesce(e.body, ''),
+		       coalesce(max(u.sequence), 0),
+		       count(u.sequence),
+		       coalesce(sum(octet_length(u.payload)), 0)
+		  FROM syntrofic_tex.project_entries e
+		  LEFT JOIN syntrofic_tex.document_updates u
+		    ON u.project_id = e.project_id AND u.document_id = e.id
+		 WHERE e.project_id = $1 AND e.id = $2
+		 GROUP BY e.version, e.body`,
+		key.project, key.document).Scan(&state.version, &state.body, &state.lastSeq, &state.rowCount, &state.totalBytes); err != nil {
+		return lockedDocState{}, err
+	}
+	if state.rowCount > 0 {
+		if cached, ok := store.getCached(key); ok &&
+			cached.version == state.version &&
+			cached.lastSeq == state.lastSeq &&
+			cached.rowCount == state.rowCount {
+			doc := ygo.NewDoc()
+			if err := ygo.ApplyUpdate(doc, cached.state); err == nil {
+				state.doc = doc
+				state.text = ygo.NewText(doc, "latex")
+				state.priorMerged = cached.state
+				return state, nil
+			}
+			store.evictCached(key)
+		}
+	}
+	updates, err := loadUpdates(ctx, tx, key)
+	if err != nil {
+		return lockedDocState{}, err
+	}
+	doc, text, err := loadDocumentState(updates)
+	if err != nil {
+		return lockedDocState{}, errUnusableUpdate
+	}
+	state.doc = doc
+	state.text = text
+	if len(updates) == 1 {
+		state.priorMerged = updates[0]
+	} else if len(updates) > 1 {
+		state.priorMerged = ygo.EncodeStateAsUpdate(doc)
+	}
+	return state, nil
+}
+
+func setChangedEntryID(ctx context.Context, tx *sql.Tx, entryID string) error {
+	_, err := tx.ExecContext(ctx, `SELECT set_config('syntrofic_tex.changed_entry_id', $1, true)`, entryID)
+	return err
+}
+
+func persistUpdatesTx(ctx context.Context, tx *sql.Tx, key documentKey, meta lockedDocState, deltaUpdate, merged []byte) (int64, int, int, error) {
+	if meta.rowCount > 0 && len(deltaUpdate) > 0 &&
+		meta.rowCount+1 < maxIncrementalRows && meta.totalBytes+len(deltaUpdate) < maxIncrementalBytes {
+		var seq int64
+		err := tx.QueryRowContext(ctx, `
+			INSERT INTO syntrofic_tex.document_updates (project_id, document_id, payload)
+			VALUES ($1, $2, $3) RETURNING sequence`, key.project, key.document, deltaUpdate).Scan(&seq)
+		return seq, meta.rowCount + 1, meta.totalBytes + len(deltaUpdate), err
+	}
+	if err := deleteUpdates(ctx, tx, key); err != nil {
+		return 0, 0, 0, err
+	}
+	var seq int64
+	err := tx.QueryRowContext(ctx, `
+		INSERT INTO syntrofic_tex.document_updates (project_id, document_id, payload)
+		VALUES ($1, $2, $3) RETURNING sequence`, key.project, key.document, merged).Scan(&seq)
+	return seq, 1, len(merged), err
+}
+
+func saveMaterializedWithMeta(ctx context.Context, tx *sql.Tx, key documentKey, userID, content string,
+	meta lockedDocState, deltaUpdate, merged []byte, singleEntryHistory bool,
+) (int64, int, int, error) {
+	if len(merged) > maxMergedStateBytes || len(content) > maxLiveDocBytes || strings.ContainsRune(content, 0) {
+		return 0, 0, 0, errUnusableUpdate
+	}
+	if singleEntryHistory {
+		if err := setChangedEntryID(ctx, tx, key.document); err != nil {
+			return 0, 0, 0, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE syntrofic_tex.project_entries SET body = $3, version = version + 1
+		WHERE project_id = $1 AND id = $2`, key.project, key.document, content); err != nil {
+		return 0, 0, 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE syntrofic_tex.projects
+		SET revision = revision + 1, last_updated = CURRENT_TIMESTAMP, last_updated_by = $2
+		WHERE id = $1`, key.project, userID); err != nil {
+		return 0, 0, 0, err
+	}
+	return persistUpdatesTx(ctx, tx, key, meta, deltaUpdate, merged)
+}
 
 func writeMaterialized(ctx context.Context, tx *sql.Tx, key documentKey, userID, content string, merged []byte, advanceProject bool) (int64, error) {
 	if len(merged) > maxMergedStateBytes || len(content) > maxLiveDocBytes || strings.ContainsRune(content, 0) {
@@ -464,12 +592,19 @@ func (store *Store) Close() error {
 }
 
 func (store *Store) write(ctx context.Context, name string, change func(*sql.Tx, documentKey) error) error {
+	return store.writeWithCache(ctx, name, func(tx *sql.Tx, key documentKey) (*cachedDoc, error) {
+		return nil, change(tx, key)
+	})
+}
+
+func (store *Store) writeWithCache(ctx context.Context, name string, change func(*sql.Tx, documentKey) (*cachedDoc, error)) error {
 	key, err := parseName(name)
 	if err != nil {
 		return err
 	}
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
+		store.evictCached(key)
 		return err
 	}
 	defer tx.Rollback()
@@ -480,9 +615,11 @@ func (store *Store) write(ctx context.Context, name string, change func(*sql.Tx,
 	err = tx.QueryRowContext(ctx, `
 		SELECT id FROM syntrofic_tex.projects WHERE id = $1 FOR UPDATE`, key.project).Scan(&lockID)
 	if errors.Is(err, sql.ErrNoRows) {
+		store.evictCached(key)
 		return persist.ErrUnknownDocument
 	}
 	if err != nil {
+		store.evictCached(key)
 		return err
 	}
 	var kind string
@@ -490,15 +627,28 @@ func (store *Store) write(ctx context.Context, name string, change func(*sql.Tx,
 		SELECT kind FROM syntrofic_tex.project_entries
 		WHERE project_id = $1 AND id = $2 FOR UPDATE`, key.project, key.document).Scan(&kind)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && kind != "doc") {
+		store.evictCached(key)
 		return persist.ErrUnknownDocument
 	}
 	if err != nil {
+		store.evictCached(key)
 		return err
 	}
-	if err := change(tx, key); err != nil {
+	nextCache, err := change(tx, key)
+	if err != nil {
+		store.evictCached(key)
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		store.evictCached(key)
+		return err
+	}
+	if nextCache != nil {
+		store.putCached(key, *nextCache)
+	} else {
+		store.evictCached(key)
+	}
+	return nil
 }
 
 type updateQueries interface {

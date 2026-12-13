@@ -49,7 +49,7 @@ func TestSnapshotForCompileZeroImageReadAndFallbackBackfill(t *testing.T) {
 		_, _ = db.ExecContext(cleanupCtx, `DELETE FROM syntrofic_tex.users WHERE id = $1`, userID)
 	})
 
-	mock := &MemoryImages{Objects: map[string][]byte{}, SaveID: "12345678-1234-4abc-8abc-123456789abc"}
+	mock := &MemoryImages{Objects: map[string][]byte{}}
 	store := NewMemoryImageStore(mock)
 	service := NewWithImageStore(db, store)
 	zipData := makeZIP(t,

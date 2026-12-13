@@ -213,3 +213,48 @@ func TestTicketMemoryExpiryCheck(t *testing.T) {
 		t.Fatalf("expired in-memory ticket returned project %q", got)
 	}
 }
+
+func TestSingleNodeInMemoryTicketsAndZeroOutbox(t *testing.T) {
+	dsn := os.Getenv("SYNTROFIC_TEX_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set SYNTROFIC_TEX_TEST_DATABASE_URL for PostgreSQL outbox check")
+	}
+	ctx := t.Context()
+	db, err := postgres.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := postgres.Migrate(ctx, db, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = db.ExecContext(ctx, `DELETE FROM syntrofic_tex.realtime_tickets`)
+	_, _ = db.ExecContext(ctx, `DELETE FROM syntrofic_tex.realtime_cluster_events`)
+
+	// Default Service without ConfigureCluster must keep handshakes and broadcasts purely in memory.
+	svc := New(ctx, nil, nil, nil)
+	if svc.clusterEnabled() {
+		t.Fatal("expected single-node Service to have clusterEnabled=false")
+	}
+	if !svc.storeTicket(ctx, "single-ticket-1", "0123456789abcdef01234567", "user-1", time.Now().Add(time.Minute)) {
+		t.Fatal("in-memory storeTicket failed")
+	}
+	if got := svc.ticketProject(ctx, "single-ticket-1"); got != "0123456789abcdef01234567" {
+		t.Fatalf("ticketProject = %q, want 0123456789abcdef01234567", got)
+	}
+	if item, ok := svc.takeTicket(ctx, "single-ticket-1", "user-1"); !ok || item.project != "0123456789abcdef01234567" {
+		t.Fatalf("takeTicket = (%+v, %v)", item, ok)
+	}
+	svc.publishCluster(ctx, "reconnect", "0123456789abcdef01234567", "", "", "", false, nil)
+
+	var ticketRows, outboxRows int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM syntrofic_tex.realtime_tickets`).Scan(&ticketRows); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM syntrofic_tex.realtime_cluster_events`).Scan(&outboxRows); err != nil {
+		t.Fatal(err)
+	}
+	if ticketRows != 0 || outboxRows != 0 {
+		t.Fatalf("single-node mode wrote DB rows: tickets=%d outbox=%d", ticketRows, outboxRows)
+	}
+}

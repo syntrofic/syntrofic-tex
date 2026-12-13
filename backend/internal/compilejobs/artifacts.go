@@ -3,7 +3,9 @@ package compilejobs
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"database/sql"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -40,7 +42,7 @@ func (s *Service) writeResult(w http.ResponseWriter, r *http.Request, userID, pr
 		writeJSON(w, value)
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT a.name, octet_length(a.content), a.sha256`+readableArtifacts+` ORDER BY a.name`, current.ID, projectID, userID)
+	rows, err := s.db.QueryContext(r.Context(), `SELECT a.name, coalesce(a.byte_size, octet_length(a.content), 0), a.sha256`+readableArtifacts+` ORDER BY a.name`, current.ID, projectID, userID)
 	if err != nil {
 		writeHTTPError(w, err)
 		return
@@ -108,50 +110,89 @@ func (s *Service) serveArtifact(w http.ResponseWriter, r *http.Request, userID, 
 	}
 	var hash string
 	var size int64
+	var hasInline bool
 	var magic []byte
 	err = s.db.QueryRowContext(r.Context(), `
-		SELECT a.sha256, octet_length(a.content), CASE WHEN right(a.name, 4) = '.pdf' THEN substring(a.content FROM 1 FOR 5) ELSE NULL END`+
-		readableArtifacts+` AND a.name = $4`, buildID, projectID, userID, filename).Scan(&hash, &size, &magic)
+		SELECT a.sha256, coalesce(a.byte_size, octet_length(a.content), 0), a.content IS NOT NULL,
+		       CASE WHEN a.content IS NOT NULL AND right(a.name, 4) = '.pdf' THEN substring(a.content FROM 1 FOR 5) ELSE NULL END`+
+		readableArtifacts+` AND a.name = $4`, buildID, projectID, userID, filename).Scan(&hash, &size, &hasInline, &magic)
 	if err != nil {
 		writeHTTPError(w, err)
 		return
 	}
-	contentType := "application/octet-stream"
-	switch path.Ext(filename) {
-	case ".pdf":
-		if bytes.Equal(magic, []byte("%PDF-")) {
-			contentType = "application/pdf"
-		}
-	case ".log", ".blg", ".bbl", ".aux", ".toc", ".idx", ".ind", ".ilg", ".gls", ".glo", ".glg", ".bcf", ".xml", ".acn", ".acr", ".alg", ".fls", ".lof", ".lot", ".out":
-		contentType = "text/plain; charset=utf-8"
-	case ".gz":
-		contentType = "application/gzip"
-	}
 	etag := `"` + hash + `"`
-	setDownloadHeaders(w, filename, contentType, attachment || contentType == "application/octet-stream")
 	w.Header().Set("ETag", etag)
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
-		w.Header().Del("Content-Type")
-		w.Header().Del("Content-Length")
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
+	contentType := artifactContentType(filename, magic)
+	if !hasInline {
+		if rc, _, ok, openErr := s.openArtifactReadSeeker(r.Context(), hash, false); openErr == nil && ok {
+			defer rc.Close()
+			if path.Ext(filename) == ".pdf" {
+				var head [5]byte
+				if n, _ := io.ReadFull(rc, head[:]); n > 0 {
+					contentType = artifactContentType(filename, head[:n])
+				}
+				if _, seekErr := rc.Seek(0, io.SeekStart); seekErr != nil {
+					writeHTTPError(w, seekErr)
+					return
+				}
+			}
+			setDownloadHeaders(w, filename, contentType, attachment || contentType == "application/octet-stream")
+			if r.Method == http.MethodHead && r.Header.Get("Range") == "" {
+				if !current.FinishedAt.Time.IsZero() {
+					w.Header().Set("Last-Modified", current.FinishedAt.Time.UTC().Format(http.TimeFormat))
+				}
+				w.Header().Set("Accept-Ranges", "bytes")
+				w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			http.ServeContent(w, r, filename, current.FinishedAt.Time, rc)
+			return
+		}
+	}
+	var inline []byte
+	if hasInline {
+		err = s.db.QueryRowContext(r.Context(), `SELECT a.content`+readableArtifacts+` AND a.name = $4`, buildID, projectID, userID, filename).Scan(&inline)
+		if err != nil {
+			writeHTTPError(w, err)
+			return
+		}
+	}
+	artifact, err := s.readArtifactBytes(r.Context(), hash, inline)
+	if err != nil {
+		writeHTTPError(w, err)
+		return
+	}
+	contentType = artifactContentType(filename, artifact)
+	setDownloadHeaders(w, filename, contentType, attachment || contentType == "application/octet-stream")
 	if r.Method == http.MethodHead && r.Header.Get("Range") == "" {
 		if !current.FinishedAt.Time.IsZero() {
 			w.Header().Set("Last-Modified", current.FinishedAt.Time.UTC().Format(http.TimeFormat))
 		}
 		w.Header().Set("Accept-Ranges", "bytes")
-		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		w.Header().Set("Content-Length", strconv.FormatInt(int64(len(artifact)), 10))
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	var artifact []byte
-	err = s.db.QueryRowContext(r.Context(), `SELECT a.content`+readableArtifacts+` AND a.name = $4`, buildID, projectID, userID, filename).Scan(&artifact)
-	if err != nil {
-		writeHTTPError(w, err)
-		return
-	}
 	http.ServeContent(w, r, filename, current.FinishedAt.Time, bytes.NewReader(artifact))
+}
+
+func artifactContentType(filename string, contentPrefix []byte) string {
+	switch path.Ext(filename) {
+	case ".pdf":
+		if len(contentPrefix) >= 5 && bytes.Equal(contentPrefix[:5], []byte("%PDF-")) {
+			return "application/pdf"
+		}
+	case ".log", ".blg", ".bbl", ".aux", ".toc", ".idx", ".ind", ".ilg", ".gls", ".glo", ".glg", ".bcf", ".xml", ".acn", ".acr", ".alg", ".fls", ".lof", ".lot", ".out":
+		return "text/plain; charset=utf-8"
+	case ".gz":
+		return "application/gzip"
+	}
+	return "application/octet-stream"
 }
 
 func ifNoneMatchMatches(header, targetETag string) bool {
@@ -183,14 +224,35 @@ func ifNoneMatchMatches(header, targetETag string) bool {
 	}
 }
 
+type archiveItem struct {
+	name   string
+	sha256 string
+	inline []byte
+}
+
 func (s *Service) serveArchive(w http.ResponseWriter, r *http.Request, userID, projectID, buildID string) {
-	rows, err := s.db.QueryContext(r.Context(), `SELECT a.name, a.content`+readableArtifacts+` ORDER BY a.name`, buildID, projectID, userID)
+	rows, err := s.db.QueryContext(r.Context(), `SELECT a.name, a.sha256, a.content`+readableArtifacts+` ORDER BY a.name`, buildID, projectID, userID)
 	if err != nil {
 		writeHTTPError(w, err)
 		return
 	}
 	defer rows.Close()
-	bundle, err := archiveRows(rows)
+	var items []archiveItem
+	for rows.Next() {
+		var item archiveItem
+		if err := rows.Scan(&item.name, &item.sha256, &item.inline); err != nil {
+			writeHTTPError(w, err)
+			return
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		writeHTTPError(w, err)
+		return
+	}
+	_ = rows.Close()
+
+	bundle, err := s.archiveEntries(r.Context(), items)
 	if err != nil {
 		writeHTTPError(w, err)
 		return
@@ -199,33 +261,27 @@ func (s *Service) serveArchive(w http.ResponseWriter, r *http.Request, userID, p
 	http.ServeContent(w, r, "output.zip", time.Time{}, bytes.NewReader(bundle))
 }
 
-func archiveRows(rows *sql.Rows) ([]byte, error) {
+func (s *Service) archiveEntries(ctx context.Context, items []archiveItem) ([]byte, error) {
+	if len(items) == 0 {
+		return nil, sql.ErrNoRows
+	}
 	var archive bytes.Buffer
 	w := zip.NewWriter(&archive)
-	entries := 0
-	for rows.Next() {
-		var name string
-		var data []byte
-		if err := rows.Scan(&name, &data); err != nil {
-			return nil, err
-		}
-		if !validRelativePath(name) || strings.Contains(name, "/") || name == "output.zip" {
+	for _, item := range items {
+		if !validRelativePath(item.name) || strings.Contains(item.name, "/") || item.name == "output.zip" {
 			return nil, errInvalidInput
 		}
-		entry, err := w.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		data, err := s.readArtifactBytes(ctx, item.sha256, item.inline)
+		if err != nil {
+			return nil, err
+		}
+		entry, err := w.CreateHeader(&zip.FileHeader{Name: item.name, Method: zip.Store})
 		if err != nil {
 			return nil, err
 		}
 		if _, err := entry.Write(data); err != nil {
 			return nil, err
 		}
-		entries++
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if entries == 0 {
-		return nil, sql.ErrNoRows
 	}
 	if err := w.Close(); err != nil {
 		return nil, err
