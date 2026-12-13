@@ -15,9 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/chat"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
@@ -30,10 +28,10 @@ type Config struct {
 	IsAdmin     func(string) bool
 	EditorOpen  func(context.Context) (bool, error)
 	Projects    *projects.Service
-	Documents   *collaboration.Store
-	Review      *annotations.Service
+	Documents   *collab.Store
+	Review      *collab.ReviewService
 	History     *history.Service
-	Chat        *chat.Service
+	Chat        *collab.ChatService
 	Compile     *compilejobs.Service
 }
 
@@ -41,10 +39,10 @@ type Service struct {
 	db          *sql.DB
 	tokens      *iam.PATService
 	projects    *projects.Service
-	documents   *collaboration.Store
-	review      *annotations.Service
+	documents   *collab.Store
+	review      *collab.ReviewService
 	history     *history.Service
-	chat        *chat.Service
+	chat        *collab.ChatService
 	compile     *compilejobs.Service
 	publicURL   string
 	downloadKey []byte

@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -66,7 +66,7 @@ func TestClusterPublishAndHandleRoundTrip(t *testing.T) {
 
 	hi := "hi"
 	sender.publishCluster(context.Background(), "ot", "0123456789abcdef01234567", "c1", "u1", "", false, clusterOTPayload{
-		Document: "doc1", Version: 2, Operations: []textops.Operation{{Position: 0, Insert: &hi}}, ResultVersion: 3,
+		Document: "doc1", Version: 2, Operations: []crdt.Operation{{Position: 0, Insert: &hi}}, ResultVersion: 3,
 	})
 	sender.publishCluster(context.Background(), "cursor", "0123456789abcdef01234567", "c1", "u1", "", false, clusterCursorPayload{
 		Position: cursor{DocumentID: "doc1", Row: 1, Column: 2}, Email: "a@b.c", Name: "Alice",
@@ -155,7 +155,7 @@ func TestRealtimeClusterPostgreSQLTicketsAndNotify(t *testing.T) {
 	replicaA.publishCluster(ctx, "wasm", projectID, "c1", "u1", "", false, clusterWasmPayload{
 		Document:   "doc1",
 		UpdateB64:  "AQID",
-		Operations: textops.Replacement(largeDocBefore, largeDocBefore+smallEdit),
+		Operations: crdt.Replacement(largeDocBefore, largeDocBefore+smallEdit),
 		Version:    4,
 	})
 	note, err = listenConn.WaitForNotification(waitCtx)
@@ -172,7 +172,7 @@ func TestRealtimeClusterPostgreSQLTicketsAndNotify(t *testing.T) {
 
 	// Oversized (>7.5 KB) chat/edit payload spills via Kind=="outbox" and replays without reconnect.
 	hugeInsert := strings.Repeat("大段文本🧪", 1200)
-	replicaA.PublishTrackedChanges(ctx, projectID, "doc1", "u1", collaboration.CommitResult{
+	replicaA.PublishTrackedChanges(ctx, projectID, "doc1", "u1", collab.CommitResult{
 		Version: 5,
 		Changed: true,
 		Before:  "",

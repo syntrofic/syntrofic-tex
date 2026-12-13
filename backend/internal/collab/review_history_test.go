@@ -1,22 +1,21 @@
-package reviewhistory
+package collab
 
 import (
 	"testing"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
 )
 
 func TestRawReviewSnapshotPreservesGhostAndUTF16Offsets(t *testing.T) {
 	before, after, insertion := "前", "后", "🧪b"
-	meta := tracked.Metadata{Author: "0123456789abcdef01234567", At: time.Unix(1, 0)}
-	state := Ranges{
-		Comments: []Comment{{ID: "comment", Position: 1, Length: 3, Resolved: true}},
-		Changes: []tracked.Change{
-			{Op: textops.Operation{Position: 1, Delete: &before}, Metadata: meta},
-			{Op: textops.Operation{Position: 1, Insert: &insertion}, Metadata: meta},
-			{Op: textops.Operation{Position: 3, Delete: &after}, Metadata: meta},
+	meta := TrackedMetadata{Author: "0123456789abcdef01234567", At: time.Unix(1, 0)}
+	state := HistoryReviewRanges{
+		Comments: []HistoryReviewComment{{ID: "comment", Position: 1, Length: 3, Resolved: true}},
+		Changes: []TrackedChange{
+			{Op: crdt.Operation{Position: 1, Delete: &before}, Metadata: meta},
+			{Op: crdt.Operation{Position: 1, Insert: &insertion}, Metadata: meta},
+			{Op: crdt.Operation{Position: 3, Delete: &after}, Metadata: meta},
 		},
 	}
 	payload := state.RawDocument("a🧪b")

@@ -5,8 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
 )
 
 func (s *Service) joinDocument(ctx context.Context, client *peer, args []json.RawMessage) []any {
@@ -34,7 +34,7 @@ func (s *Service) joinDocument(ctx context.Context, client *peer, args []json.Ra
 	var state []byte
 	version := document.Version
 	if requested.Wasm {
-		name := collaboration.Name(client.project, id)
+		name := collab.Name(client.project, id)
 		if err := s.documents.Seed(ctx, name); err != nil {
 			return editorError("document state is unavailable")
 		}
@@ -54,8 +54,8 @@ func (s *Service) joinDocument(ctx context.Context, client *peer, args []json.Ra
 		lines = wireLines(document.Content)
 	}
 	var ranges any = map[string]any{"comments": []any{}, "changes": []any{}}
-	if s.review != nil && !client.restricted {
-		commentRanges, err := s.review.DocumentRanges(ctx, client.project, id, state)
+	if s.documents != nil && s.documents.HasDB() && !client.restricted {
+		commentRanges, err := s.documents.DocumentRanges(ctx, client.project, id, state)
 		if err != nil {
 			return editorError("document review ranges are unavailable")
 		}
@@ -103,7 +103,7 @@ func (s *Service) applyWasm(ctx context.Context, client *peer, args []json.RawMe
 	}
 	var document string
 	var encoded string
-	var mode collaboration.EditorUpdateMode
+	var mode collab.EditorUpdateMode
 	if (len(args) != 2 && len(args) != 3) || json.Unmarshal(args[0], &document) != nil || json.Unmarshal(args[1], &encoded) != nil ||
 		(len(args) == 3 && json.Unmarshal(args[2], &mode) != nil) ||
 		!s.isWasmPeer(client, document) {
@@ -115,7 +115,7 @@ func (s *Service) applyWasm(ctx context.Context, client *peer, args []json.RawMe
 	}
 	unlock := s.projects.LockProjectEvents(client.project)
 	defer unlock()
-	result, err := s.documents.CommitEditorUpdate(ctx, collaboration.Name(client.project, document), client.user.ID, update, mode)
+	result, err := s.documents.CommitEditorUpdate(ctx, collab.Name(client.project, document), client.user.ID, update, mode)
 	if err != nil {
 		return editorError("document update was not saved")
 	}
@@ -126,11 +126,11 @@ func (s *Service) applyWasm(ctx context.Context, client *peer, args []json.RawMe
 	return []any{nil, result.Version}
 }
 
-func (s *Service) publishWasm(ctx context.Context, client *peer, document string, update []byte, result collaboration.CommitResult) {
+func (s *Service) publishWasm(ctx context.Context, client *peer, document string, update []byte, result collab.CommitResult) {
 	rawAuthor := client.authorID()
-	var legacy []textops.Operation
+	var legacy []crdt.Operation
 	if result.Changed {
-		legacy = textops.Replacement(result.Before, result.After)
+		legacy = crdt.Replacement(result.Before, result.After)
 	}
 	changed := result.Changed
 	s.deliverWasmOps(ctx, client.project, client.id, rawAuthor, document, update, result, legacy, false)
@@ -145,14 +145,14 @@ func (s *Service) publishWasm(ctx context.Context, client *peer, document string
 	})
 }
 
-func (s *Service) deliverWasm(ctx context.Context, projectID, sourceID, rawAuthor, document string, update []byte, result collaboration.CommitResult, remote bool) {
+func (s *Service) deliverWasm(ctx context.Context, projectID, sourceID, rawAuthor, document string, update []byte, result collab.CommitResult, remote bool) {
 	if !result.Changed && len(result.Update) == 0 && result.Before != result.After {
 		result.Changed = true
 	}
 	s.deliverWasmOps(ctx, projectID, sourceID, rawAuthor, document, update, result, nil, remote)
 }
 
-func (s *Service) deliverWasmOps(ctx context.Context, projectID, sourceID, rawAuthor, document string, update []byte, result collaboration.CommitResult, legacy []textops.Operation, remote bool) {
+func (s *Service) deliverWasmOps(ctx context.Context, projectID, sourceID, rawAuthor, document string, update []byte, result collab.CommitResult, legacy []crdt.Operation, remote bool) {
 	for _, other := range s.roomPeers(projectID) {
 		if !remote && other.id == sourceID {
 			continue
@@ -168,7 +168,7 @@ func (s *Service) deliverWasmOps(ctx context.Context, projectID, sourceID, rawAu
 			s.sendWasmUpdate(ctx, other, document, result.Version, update, author)
 		} else if result.Changed {
 			if legacy == nil {
-				legacy = textops.Replacement(result.Before, result.After)
+				legacy = crdt.Replacement(result.Before, result.After)
 			}
 			_ = sendEvent(ctx, other.socket, "otUpdateApplied", map[string]any{
 				"v": result.Version - 1, "doc": document, "op": legacy,

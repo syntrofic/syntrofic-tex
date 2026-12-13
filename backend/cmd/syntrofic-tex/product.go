@@ -14,10 +14,8 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/admin"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/blobstore"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/chat"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/dropboxsync"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
@@ -49,7 +47,7 @@ type productApp struct {
 	siteOperations      *siteops.Service
 	userPreferences     *iam.PreferencesService
 	projectService      *projects.Service
-	documents           *collaboration.Store
+	documents           *collab.Store
 	projectGit          *projects.GitProjectBackend
 	liveEditor          *realtime.Service
 	prefill             *openin.Service
@@ -63,8 +61,8 @@ type productApp struct {
 	ai               *workbench.Service
 	canUseWorkbench  func(context.Context, string) (bool, error)
 
-	review          *annotations.Service
-	projectChat     *chat.Service
+	review          *collab.ReviewService
+	projectChat     *collab.ChatService
 	projectHistory  *history.Service
 	compilations    *compilejobs.Service
 	gallery         *templates.Service
@@ -191,7 +189,7 @@ func (a *productApp) initCore(ctx context.Context, authConfig iam.Config) error 
 		return err
 	}
 
-	a.documents = collaboration.NewStore(a.db)
+	a.documents = collab.NewStore(a.db)
 	a.projectGit = a.projectService.GitProjectBackend(a.documents.ReplaceGitDocumentInTx)
 	a.liveEditor = realtime.New(a.workerCtx, a.projectService, a.documents, a.identity)
 	a.projectService.ConfigureTreeEvents(a.liveEditor.PublishProjectEvent)
@@ -313,14 +311,16 @@ func (a *productApp) initIntegrations() error {
 }
 
 func (a *productApp) initEditorAndCompile() error {
-	collaboration.Register(a.router, a.documents, a.projectService, a.userID, a.liveEditor.PublishTrackedChanges)
-	a.review = annotations.New(a.db, a.liveEditor.PublishReviewEvent)
-	a.review.SetTrackedChanges(a.documents, a.projectService.LockProjectEvents, a.liveEditor.PublishTrackedChanges)
-	a.liveEditor.SetReview(a.review)
+	collab.RegisterDocumentRoutes(a.router, a.documents, a.projectService, a.userID, a.liveEditor.PublishTrackedChanges)
+	a.review = collab.NewReviewService(a.db, a.documents, collab.ReviewEvents{
+		PublishReview:  a.liveEditor.PublishReviewEvent,
+		LockProject:    a.projectService.LockProjectEvents,
+		PublishTracked: a.liveEditor.PublishTrackedChanges,
+	})
 	a.liveEditor.Register(a.router)
 	a.review.Register(a.router)
 
-	a.projectChat = chat.New(a.db, a.liveEditor.PublishProjectEvent)
+	a.projectChat = collab.NewChatService(a.db, a.liveEditor.PublishProjectEvent)
 	a.projectChat.Register(a.router)
 	a.projectHistory = history.New(a.db, a.projectService, a.liveEditor.PublishProjectEvent)
 	a.projectHistory.Register(a.router)

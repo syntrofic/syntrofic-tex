@@ -19,7 +19,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -58,7 +58,7 @@ func TestDropboxAccountAndProjects(t *testing.T) {
 	remote := httptest.NewServer(fixture)
 	defer remote.Close()
 	projectService := projects.New(db)
-	documents := collaboration.NewStore(db)
+	documents := collab.NewStore(db)
 	backend := projectService.GitProjectBackend(documents.ReplaceGitDocumentInTx)
 	service, err := New(db, projectService, backend, Config{
 		PublicURL: remote.URL, AppKey: "fixture-app", AppSecret: "local-fixture-only",

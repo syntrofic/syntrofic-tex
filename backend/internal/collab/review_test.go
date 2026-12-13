@@ -1,4 +1,4 @@
-package annotations
+package collab
 
 import (
 	"context"
@@ -16,8 +16,8 @@ import (
 	"unicode/utf16"
 
 	"github.com/Deln0r/ygo"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
+		"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -38,7 +38,8 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 	check(t, postgres.Migrate(ctx, db, slog.New(slog.DiscardHandler)))
 	discovery := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		issuer := "http://" + r.Host
-		encode(w, map[string]string{
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
 			"issuer": issuer, "authorization_endpoint": issuer + "/authorize",
 			"token_endpoint": issuer + "/token", "jwks_uri": issuer + "/jwks",
 		})
@@ -50,7 +51,7 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 	})
 	check(t, err)
 	seed := func(name string) (id, token string) {
-		id = newID()
+		id = kernel.NewObjectID()
 		token = base64.RawURLEncoding.EncodeToString([]byte(id + "review!!"))
 		hash := sha256.Sum256([]byte(token))
 		_, err := db.ExecContext(ctx, `
@@ -91,8 +92,8 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 		t.Fatal("project did not have a document")
 	}
 	document := *projectView.RootDocID
-	store := collaboration.NewStore(db)
-	name := collaboration.Name(project.ID, document)
+	store := NewStore(db)
+	name := Name(project.ID, document)
 	check(t, store.Seed(ctx, name))
 	_, state, err := store.ReadState(ctx, name)
 	check(t, err)
@@ -100,25 +101,27 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 	check(t, ygo.ApplyUpdate(peer, state))
 	text := ygo.NewText(peer, "latex")
 	start := strings.Index(text.String(), "Introduction")
-	anchor, err := anchors.Create(text, start, start+len("Introduction"))
+	anchor, err := crdt.CreateRange(text, start, start+len("Introduction"))
 	check(t, err)
-	threadID := newID()
+	threadID := kernel.NewObjectID()
 
 	var events []string
-	service := New(db, func(_ context.Context, projectID, event string, args ...any) {
-		if projectID != project.ID || len(args) == 0 {
-			t.Fatalf("unexpected review event %s to %s", event, projectID)
-		}
-		events = append(events, event)
-	})
-	var reviewResults []collaboration.CommitResult
-	service.SetTrackedChanges(store, projectsService.LockProjectEvents,
-		func(_ context.Context, projectID, documentID, actor string, result collaboration.CommitResult) {
+	var reviewResults []CommitResult
+	service := NewReviewService(db, store, ReviewEvents{
+		PublishReview: func(_ context.Context, projectID, event string, args ...any) {
+			if projectID != project.ID || len(args) == 0 {
+				t.Fatalf("unexpected review event %s to %s", event, projectID)
+			}
+			events = append(events, event)
+		},
+		LockProject: projectsService.LockProjectEvents,
+		PublishTracked: func(_ context.Context, projectID, documentID, actor string, result CommitResult) {
 			if projectID != project.ID || documentID != document || actor != owner {
 				t.Fatalf("unexpected review resolution scope %s %s %s", projectID, documentID, actor)
 			}
 			reviewResults = append(reviewResults, result)
-		})
+		},
+	})
 	router := http.NewServeMux()
 	service.Register(router)
 	handler := identity.Middleware(router)
@@ -143,7 +146,7 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 	request("GET", "/threads", "", nil, 401)
 	request("GET", "/threads", restrictedToken, nil, 404)
 	request("POST", path, readToken, input, 403)
-	invalid := anchors.Range{Start: "invalid", End: anchor.End}
+	invalid := crdt.Range{Start: "invalid", End: anchor.End}
 	request("POST", path, reviewToken, commentInput{Content: "invalid", Document: document, Anchor: &invalid}, 409)
 	request("POST", path, reviewToken, input, 204)
 	request("POST", path, reviewToken, input, 204)
@@ -173,9 +176,9 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 	findRange(start + 3)
 
 	request("POST", path, ownerToken, map[string]string{"content": "Received"}, 204)
-	fetchThread := func() *thread {
+	fetchThread := func() *reviewThread {
 		t.Helper()
-		var threads map[string]*thread
+		var threads map[string]*reviewThread
 		check(t, json.Unmarshal(request("GET", "/threads", readToken, nil, 200).Body.Bytes(), &threads))
 		return threads[threadID]
 	}
@@ -207,7 +210,7 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 	request("POST", "/track_changes", reviewToken, map[string]any{"on_for": map[string]bool{reviewer: false}}, 403)
 	request("POST", "/track_changes", ownerToken, map[string]any{"on_for": map[string]bool{owner: false, reviewer: false}}, 204)
 
-	commit := func(actor string, apply func(*ygo.TransactionMut, *ygo.Text)) collaboration.CommitResult {
+	commit := func(actor string, apply func(*ygo.TransactionMut, *ygo.Text)) CommitResult {
 		t.Helper()
 		_, saved, err := store.ReadState(ctx, name)
 		check(t, err)
@@ -219,7 +222,7 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 		tx := doc.WriteTxn()
 		apply(tx, ytext)
 		tx.Commit()
-		result, err := store.CommitEditorUpdate(ctx, name, actor, delta, collaboration.EditorUpdateMode{})
+		result, err := store.CommitEditorUpdate(ctx, name, actor, delta, EditorUpdateMode{})
 		check(t, err)
 		return result
 	}
@@ -231,14 +234,14 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 	if !replaceTitle.TrackedChanged || len(replaceTitle.Tracked) != 2 || !strings.Contains(replaceTitle.After, "中文🧪") {
 		t.Fatalf("review-only edit did not create a visible change pair: %+v", replaceTitle)
 	}
-	findChanges := func() Ranges {
+	findChanges := func() ReviewRanges {
 		t.Helper()
 		var rs []documentRanges
 		check(t, json.Unmarshal(request("GET", "/ranges", readToken, nil, 200).Body.Bytes(), &rs))
 		if len(rs) > 0 {
 			return rs[0].Ranges
 		}
-		return noRanges()
+		return noReviewRanges()
 	}
 	marks := findChanges().Changes
 	if len(marks) != 2 || marks[0].Metadata.Author != reviewer || marks[1].Metadata.Author != reviewer {
@@ -287,18 +290,18 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 	}
 
 	// Deleting the sole message on a thread cleans up the thread row and emits delete-thread.
-	soleThreadID := newID()
+	soleThreadID := kernel.NewObjectID()
 	_, soleState, err := store.ReadState(ctx, name)
 	check(t, err)
 	soleDoc := ygo.NewDoc()
 	check(t, ygo.ApplyUpdate(soleDoc, soleState))
-	soleAnchor, err := anchors.Create(ygo.NewText(soleDoc, "latex"), 0, 4)
+	soleAnchor, err := crdt.CreateRange(ygo.NewText(soleDoc, "latex"), 0, 4)
 	check(t, err)
 	request("POST", "/thread/"+soleThreadID+"/messages", reviewToken,
 		commentInput{Content: "Temporary note", Document: document, Anchor: &soleAnchor}, 204)
 	var soleThreads struct {
 		Thread *struct {
-			Messages []message `json:"messages"`
+			Messages []reviewMessage `json:"messages"`
 		}
 	}
 	var rawThreads map[string]json.RawMessage

@@ -1,4 +1,4 @@
-package anchors
+package crdt
 
 import (
 	"encoding/base64"
@@ -18,9 +18,9 @@ type Range struct {
 
 var ErrRange = errors.New("invalid collaborative comment range")
 
-// Create attaches the start and end to characters inside the selection.
+// CreateRange attaches the start and end to characters inside the selection.
 // Insertions at the two outer boundaries stay outside the comment.
-func Create(text *ygo.Text, start, end int) (Range, error) {
+func CreateRange(text *ygo.Text, start, end int) (Range, error) {
 	if start < 0 || end <= start || uint64(end) > text.Length() {
 		return Range{}, ErrRange
 	}
@@ -68,14 +68,10 @@ func (r Range) Resolve(doc *ygo.Doc, text *ygo.Text) (int, string, error) {
 		end = start
 	}
 	content := utf16.Encode([]rune(text.String()))
-	if end > len(content) || !characterBoundary(content, start) || !characterBoundary(content, end) {
+	if end > len(content) || !utf16Boundary(content, start) || !utf16Boundary(content, end) {
 		return 0, "", ErrRange
 	}
 	return start, string(utf16.Decode(content[start:end])), nil
-}
-
-func characterBoundary(content []uint16, index int) bool {
-	return index == len(content) || content[index] < 0xDC00 || content[index] > 0xDFFF
 }
 
 func absolutePosition(doc *ygo.Doc, text *ygo.Text, encoded string) (int, error) {

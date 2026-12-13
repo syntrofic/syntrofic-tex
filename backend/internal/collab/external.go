@@ -1,4 +1,4 @@
-package collaboration
+package collab
 
 import (
 	"context"
@@ -6,8 +6,7 @@ import (
 	"time"
 
 	"github.com/Deln0r/ygo"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -26,7 +25,7 @@ func (store *Store) ReplaceGitDocumentInTx(ctx context.Context, tx *sql.Tx, proj
 // EditDocumentInTx applies an API edit using the same CRDT and review state as the editor.
 func (store *Store) EditDocumentInTx(ctx context.Context, tx *sql.Tx, projectID, documentID, author, after string, track bool) (projects.UploadedDocument, error) {
 	if !track {
-		settings, err := tracked.Configured(ctx, tx, projectID)
+		settings, err := ConfiguredTracking(ctx, tx, projectID)
 		if err != nil {
 			return projects.UploadedDocument{}, err
 		}
@@ -39,8 +38,12 @@ func (store *Store) replaceDocumentInTx(ctx context.Context, tx *sql.Tx, project
 	key := documentKey{project: projectID, document: documentID}
 	store.evictCached(key)
 	result := projects.UploadedDocument{ID: documentID, AuthorID: author, After: after}
-	if err := tx.QueryRowContext(ctx, `SELECT version,body FROM syntrofic_tex.project_entries
-		WHERE project_id=$1 AND id=$2 AND kind='doc' FOR UPDATE`, projectID, documentID).Scan(&result.Version, &result.Before); err != nil {
+	if err := projects.LockDocEntryForWriteTx(ctx, tx, projectID, documentID); err != nil {
+		return result, err
+	}
+	var err error
+	result.Version, result.Before, err = projects.ReadDocEntryMeta(ctx, tx, projectID, documentID)
+	if err != nil {
 		return result, err
 	}
 	if result.Before == after {
@@ -66,14 +69,14 @@ func (store *Store) replaceDocumentInTx(ctx context.Context, tx *sql.Tx, project
 		}
 	}
 	state.OnUpdate(func(update []byte, _ any) { result.Update = append([]byte(nil), update...) })
-	refs, err := tracked.Load(ctx, tx, projectID, documentID)
+	refs, err := LoadTrackedRefs(ctx, tx, projectID, documentID)
 	if err != nil {
 		return result, err
 	}
-	changes := tracked.Resolve(refs, state, text)
-	operations := textops.Replacement(result.Before, after)
+	changes := ResolveTrackedRefs(refs, state, text)
+	operations := crdt.Replacement(result.Before, after)
 	edit := state.WriteTxn()
-	err = textops.Apply(edit, text, operations)
+	err = crdt.Apply(edit, text, operations)
 	edit.Commit()
 	if err != nil {
 		return result, err
@@ -82,8 +85,8 @@ func (store *Store) replaceDocumentInTx(ctx context.Context, tx *sql.Tx, project
 		return result, errUnusableUpdate
 	}
 	if track || len(refs) > 0 {
-		remaining := tracked.Advance(changes, operations, author, time.Now(), track, false)
-		if _, err := tracked.Save(ctx, tx, projectID, documentID, text, remaining); err != nil {
+		remaining := AdvanceTrackedChanges(changes, operations, author, time.Now(), track, false)
+		if _, err := SaveTrackedChanges(ctx, tx, projectID, documentID, text, remaining); err != nil {
 			return result, err
 		}
 	}

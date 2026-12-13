@@ -15,8 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -51,7 +50,7 @@ type restoration struct {
 	result  map[string]entry
 	origin  restoreOrigin
 	events  []projectEvent
-	review  map[string]reviewhistory.Ranges
+	review  map[string]collab.HistoryReviewRanges
 }
 
 func (s *Service) beginRestore(ctx context.Context, tx *sql.Tx, access projectAccess, version int64) (*restoration, error) {
@@ -120,7 +119,7 @@ func (s *Service) restoreFileVersion(ctx context.Context, tx *sql.Tx, access pro
 		}
 	}
 	if !deletedFile && prior.kind == "doc" {
-		restore.review, err = reviewhistory.Read(ctx, tx, access.id, version, prior.id)
+		restore.review, err = collab.ReadHistoryReviewRanges(ctx, tx, access.id, version, prior.id)
 		if err != nil {
 			return restoredEntry{}, err
 		}
@@ -204,7 +203,7 @@ func (s *Service) restoreProjectVersion(ctx context.Context, tx *sql.Tx, access 
 		return nil, err
 	}
 	restore.origin.Kind = "project-restore"
-	restore.review, err = reviewhistory.Read(ctx, tx, access.id, version, "")
+	restore.review, err = collab.ReadHistoryReviewRanges(ctx, tx, access.id, version, "")
 	if err != nil {
 		return nil, err
 	}
@@ -422,7 +421,7 @@ func (r *restoration) add(ctx context.Context, tx *sql.Tx, prior entry, parentID
 			Files: []projects.File{}, Docs: []projects.Document{}}
 		r.events = append(r.events, projectEvent{"reciveNewFolder", []any{parentID, folder, r.access.userID}})
 	case "doc":
-		threads, err := annotations.RestoreDocument(ctx, tx, r.access.id, created.id, r.access.userID, created.body, r.review[prior.id])
+		threads, err := collab.RestoreDocument(ctx, tx, r.access.id, created.id, r.access.userID, created.body, r.review[prior.id])
 		if err != nil {
 			return entry{}, err
 		}

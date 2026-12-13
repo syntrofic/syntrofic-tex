@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -128,7 +128,7 @@ func TestProductGitBridgeWithNativeGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, err := collaboration.NewStore(db).ReplaceDocumentInTx(ctx, tx, project.ID, current.Files[0].ID, owner.id, online); err != nil {
+	if _, err := collab.NewStore(db).ReplaceDocumentInTx(ctx, tx, project.ID, current.Files[0].ID, owner.id, online); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {

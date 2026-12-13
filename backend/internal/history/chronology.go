@@ -7,7 +7,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -143,7 +143,7 @@ func (s *Service) changesAfter(ctx context.Context, tx *sql.Tx, access projectAc
 	if err != nil {
 		return response, err
 	}
-	firstReviews, err := reviewhistory.Read(ctx, tx, access.id, from, "")
+	firstReviews, err := collab.ReadHistoryReviewRanges(ctx, tx, access.id, from, "")
 	if err != nil {
 		return response, err
 	}
@@ -160,7 +160,7 @@ func (s *Service) changesAfter(ctx context.Context, tx *sql.Tx, access projectAc
 		if err != nil {
 			return response, err
 		}
-		nextReviews, err := reviewhistory.Read(ctx, tx, access.id, version, "")
+		nextReviews, err := collab.ReadHistoryReviewRanges(ctx, tx, access.id, version, "")
 		if err != nil {
 			return response, err
 		}
@@ -177,7 +177,7 @@ func (s *Service) changesAfter(ctx context.Context, tx *sql.Tx, access projectAc
 }
 
 func (s *Service) rawChange(ctx context.Context, tx *sql.Tx, project string, before, after snapshot,
-	beforeReviews, afterReviews map[string]reviewhistory.Ranges,
+	beforeReviews, afterReviews map[string]collab.HistoryReviewRanges,
 ) (rawChange, error) {
 	change := rawChange{Operations: []map[string]any{}, Timestamp: timestamp(after.changed), Origin: after.origin}
 	for _, author := range after.authors {
@@ -221,7 +221,7 @@ func (s *Service) rawChange(ctx context.Context, tx *sql.Tx, project string, bef
 	return change, nil
 }
 
-func replaceFile(first, last entry, before, after reviewhistory.Ranges) bool {
+func replaceFile(first, last entry, before, after collab.HistoryReviewRanges) bool {
 	return first.id != last.id || (first.kind == "file" && (first.hash != last.hash || first.asset != last.asset || !sameLinkedReference(first.linked, last.linked))) ||
 		(first.kind == "doc" && before.Since != after.Since)
 }
@@ -235,7 +235,7 @@ func fileMetadata(snapshot snapshot, file entry) rawFileMetadata {
 	return rawFileMetadata{Main: file.id == snapshot.rootDocument, MainBibliography: file.id == snapshot.bibliography}
 }
 
-func (s *Service) rawFile(ctx context.Context, tx *sql.Tx, project string, snapshot snapshot, e entry, review reviewhistory.Ranges) (map[string]any, error) {
+func (s *Service) rawFile(ctx context.Context, tx *sql.Tx, project string, snapshot snapshot, e entry, review collab.HistoryReviewRanges) (map[string]any, error) {
 	if e.kind == "doc" {
 		result := review.RawDocument(e.body)
 		if meta := fileMetadata(snapshot, e); meta.Main || meta.MainBibliography {

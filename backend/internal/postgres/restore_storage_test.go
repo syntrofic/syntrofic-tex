@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -42,7 +42,7 @@ func localPrivateImageStore(t *testing.T, directory string) *projects.ImageStore
 
 func localGitRemote(t *testing.T, projectService *projects.Service, db *sql.DB, directory, projectID, owner string) string {
 	t.Helper()
-	backend := projectService.GitProjectBackend(collaboration.NewStore(db).ReplaceGitDocumentInTx)
+	backend := projectService.GitProjectBackend(collab.NewStore(db).ReplaceGitDocumentInTx)
 	bridge, err := gitbridge.New(directory, func(_ context.Context, token string) (string, error) {
 		if token != "local-backup-fixture" {
 			return "", gitbridge.ErrForbidden

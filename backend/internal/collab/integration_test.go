@@ -1,4 +1,4 @@
-package collaboration
+package collab
 
 import (
 	"bytes"
@@ -73,7 +73,7 @@ func TestCollaborationWritesPersistUntilProjectSnapshot(t *testing.T) {
 	path := "/api/project/" + project.ID + "/doc/" + *view.RootDocID + "/collaboration"
 
 	router := http.NewServeMux()
-	Register(router, NewStore(db), projectService, func(r *http.Request) (string, bool) {
+	RegisterDocumentRoutes(router, NewStore(db), projectService, func(r *http.Request) (string, bool) {
 		user := r.Header.Get("X-Test-User")
 		return user, user != ""
 	})

@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -231,9 +231,9 @@ func testImportAyakaleafProject(t *testing.T, sourceURI string) {
 	tx, err := pg.BeginTx(ctx, nil)
 	must(t, err)
 	defer tx.Rollback()
-	old, err := reviewhistory.Read(ctx, tx, id, 2, did.Hex())
+	old, err := collab.ReadHistoryReviewRanges(ctx, tx, id, 2, did.Hex())
 	must(t, err)
-	live, err := reviewhistory.Read(ctx, tx, id, 3, did.Hex())
+	live, err := collab.ReadHistoryReviewRanges(ctx, tx, id, 3, did.Hex())
 	must(t, err)
 	checkRanges(t, old[did.Hex()], tid.Hex(), reviewer, false)
 	checkRanges(t, live[did.Hex()], tid.Hex(), reviewer, true)
@@ -255,7 +255,7 @@ func testImportAyakaleafProject(t *testing.T, sourceURI string) {
 	}
 }
 
-func checkRanges(t *testing.T, r reviewhistory.Ranges, thread, author string, resolved bool) {
+func checkRanges(t *testing.T, r collab.HistoryReviewRanges, thread, author string, resolved bool) {
 	t.Helper()
 	if len(r.Comments) != 1 || r.Comments[0].ID != thread || r.Comments[0].Position != 0 || r.Comments[0].Length != 2 || r.Comments[0].Resolved != resolved {
 		t.Fatalf("wrong restored comment: %+v", r.Comments)

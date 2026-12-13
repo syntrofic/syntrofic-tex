@@ -16,9 +16,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -94,11 +93,12 @@ func TestReviewToolsOverMCP(t *testing.T) {
 		defer eventLock.Unlock()
 		events = append(events, event)
 	}
-	review := annotations.New(db, record)
-	documents := collaboration.NewStore(db)
+	documents := collab.NewStore(db)
 	var changesPublished, textUpdatesPublished int
-	review.SetTrackedChanges(documents, projectService.LockProjectEvents,
-		func(_ context.Context, _, _, _ string, result collaboration.CommitResult) {
+	review := collab.NewReviewService(db, documents, collab.ReviewEvents{
+		PublishReview: record,
+		LockProject:   projectService.LockProjectEvents,
+		PublishTracked: func(_ context.Context, _, _, _ string, result collab.CommitResult) {
 			eventLock.Lock()
 			defer eventLock.Unlock()
 			if result.TrackedChanged {
@@ -107,7 +107,8 @@ func TestReviewToolsOverMCP(t *testing.T) {
 			if result.Changed && len(result.Update) != 0 {
 				textUpdatesPublished++
 			}
-		})
+		},
+	})
 	service := &Service{db: db, review: review}
 	server := mcp.NewServer(&mcp.Implementation{Name: "review-fixture", Version: "1"}, nil)
 	service.addReviewTools(server)
@@ -210,11 +211,11 @@ func TestReviewToolsOverMCP(t *testing.T) {
 	_, err = db.ExecContext(ctx, `INSERT INTO syntrofic_tex.review_tracking_settings(project_id,enabled)
 		VALUES($1,jsonb_build_object($2::text,true))`, project.ID, owner)
 	check(err)
-	name := collaboration.Name(project.ID, docID)
+	name := collab.Name(project.ID, docID)
 	added := "draft "
 	version, _, err := documents.ReadState(ctx, name)
 	check(err)
-	afterInsert, err := documents.CommitTextOperations(ctx, name, owner, version, []textops.Operation{{Position: 0, Insert: &added}})
+	afterInsert, err := documents.CommitTextOperations(ctx, name, owner, version, []crdt.Operation{{Position: 0, Insert: &added}})
 	check(err)
 	getChanges := func() []changeResult {
 		t.Helper()
@@ -238,7 +239,7 @@ func TestReviewToolsOverMCP(t *testing.T) {
 	if checkInserted.Content != added+initial || len(getChanges()) != 0 {
 		t.Fatal("accepting a change modified content or left it pending")
 	}
-	_, err = documents.CommitTextOperations(ctx, name, owner, afterInsert.Version, []textops.Operation{{Position: 0, Delete: &added}})
+	_, err = documents.CommitTextOperations(ctx, name, owner, afterInsert.Version, []crdt.Operation{{Position: 0, Delete: &added}})
 	check(err)
 	changes = getChanges()
 	if len(changes) != 1 || changes[0].Text != added || changes[0].Type != "delete" {

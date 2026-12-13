@@ -19,7 +19,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -240,7 +240,7 @@ func (s *Service) latest(w http.ResponseWriter, r *http.Request, tx *sql.Tx, acc
 	if err != nil {
 		return err
 	}
-	reviews, err := reviewhistory.Read(r.Context(), tx, access.id, access.version, "")
+	reviews, err := collab.ReadHistoryReviewRanges(r.Context(), tx, access.id, access.version, "")
 	if err != nil {
 		return err
 	}

@@ -8,16 +8,16 @@ import (
 	"unicode/utf16"
 
 	"github.com/Deln0r/ygo"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
 )
 
 type reviewHistoryComment struct {
-	ID       string        `json:"id"`
-	Author   string        `json:"author"`
-	Created  time.Time     `json:"created"`
-	Resolved bool          `json:"resolved"`
-	Anchor   anchors.Range `json:"anchor"`
+	ID       string     `json:"id"`
+	Author   string     `json:"author"`
+	Created  time.Time  `json:"created"`
+	Resolved bool       `json:"resolved"`
+	Anchor   crdt.Range `json:"anchor"`
 }
 
 func (w *projectWriter) writeReviewHistory(ctx context.Context, v version, previous map[string]entry, threads map[string]sourceMessage, current bool) (map[string]entry, error) {
@@ -66,11 +66,11 @@ func (w *projectWriter) writeReviewSnapshot(ctx context.Context, v version, e en
 	comments := make([]reviewHistoryComment, 0, len(e.Ranges.Comments))
 	for _, mark := range e.Ranges.Comments {
 		start, width := mark.Op.Position, len(utf16.Encode([]rune(mark.Op.Text)))
-		var anchor anchors.Range
+		var anchor crdt.Range
 		if width > 0 {
-			anchor, err = anchors.Create(text, start, start+width)
+			anchor, err = crdt.CreateRange(text, start, start+width)
 		} else {
-			anchor, err = anchors.CreatePoint(text, start)
+			anchor, err = crdt.CreatePoint(text, start)
 		}
 		if err != nil {
 			return err
@@ -81,7 +81,7 @@ func (w *projectWriter) writeReviewSnapshot(ctx context.Context, v version, e en
 		}
 		comments = append(comments, reviewHistoryComment{ID: mark.Op.Thread, Created: at, Author: by, Resolved: mark.Op.Resolved, Anchor: anchor})
 	}
-	changes, err := tracked.AnchorChanges(text, p.trackedChanges(e))
+	changes, err := collab.AnchorTrackedChanges(text, p.trackedChanges(e))
 	if err != nil {
 		return err
 	}

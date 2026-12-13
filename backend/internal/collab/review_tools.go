@@ -1,4 +1,4 @@
-package annotations
+package collab
 
 import (
 	"context"
@@ -11,9 +11,8 @@ import (
 	"unicode/utf16"
 
 	"github.com/Deln0r/ygo"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -22,12 +21,12 @@ type ProjectComment struct {
 	ThreadID, File, Text string
 	Resolved             bool
 	ResolvedBy           *collaborator
-	Messages             []message
+	Messages             []reviewMessage
 }
 
 type ProjectChange struct {
 	File   string
-	Change tracked.Change
+	Change TrackedChange
 	Author collaborator
 }
 
@@ -37,7 +36,7 @@ var (
 	ErrSelectionContext   = errors.New("text must appear exactly once in context")
 )
 
-func (s *Service) reviewTransaction(ctx context.Context, user, project string, write bool, perform func(*sql.Tx, access) error) error {
+func (s *ReviewService) reviewTransaction(ctx context.Context, user, project string, write bool, perform func(*sql.Tx, reviewAccess) error) error {
 	if !kernel.ValidObjectID(project) || !kernel.ValidObjectID(user) {
 		return projects.ErrNotFound
 	}
@@ -50,43 +49,17 @@ func (s *Service) reviewTransaction(ctx context.Context, user, project string, w
 		return err
 	}
 	defer tx.Rollback()
-	role, err := authorize(ctx, tx, project, user, write)
+	caller, err := authorizeReviewTx(ctx, tx, project, user, write)
 	if err != nil {
 		return err
 	}
-	return perform(tx, access{user: user, project: project, role: role})
+	return perform(tx, caller)
 }
 
-func readReviewPaths(ctx context.Context, tx *sql.Tx, project string) (map[string]string, error) {
-	rows, err := tx.QueryContext(ctx, `
-		WITH RECURSIVE paths AS (
-		    SELECT id,kind,''::text AS pathname FROM syntrofic_tex.project_entries
-		    WHERE project_id=$1 AND parent_id IS NULL
-		    UNION ALL
-		    SELECT e.id,e.kind,concat_ws('/',nullif(p.pathname,''),e.name)
-		    FROM syntrofic_tex.project_entries e JOIN paths p ON p.id=e.parent_id
-		    WHERE e.project_id=$1
-		)
-		SELECT id,pathname FROM paths WHERE kind='doc'`, project)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	paths := map[string]string{}
-	for rows.Next() {
-		var id, path string
-		if err := rows.Scan(&id, &path); err != nil {
-			return nil, err
-		}
-		paths[id] = path
-	}
-	return paths, rows.Err()
-}
-
-func (s *Service) ProjectComments(ctx context.Context, user, project string, includeResolved bool) ([]ProjectComment, error) {
+func (s *ReviewService) ProjectComments(ctx context.Context, user, project string, includeResolved bool) ([]ProjectComment, error) {
 	result := []ProjectComment{}
-	err := s.reviewTransaction(ctx, user, project, false, func(tx *sql.Tx, caller access) error {
-		paths, err := readReviewPaths(ctx, tx, caller.project)
+	err := s.reviewTransaction(ctx, user, project, false, func(tx *sql.Tx, caller reviewAccess) error {
+		paths, err := projects.ListDocEntryPaths(ctx, tx, caller.project)
 		if err != nil {
 			return err
 		}
@@ -104,8 +77,14 @@ func (s *Service) ProjectComments(ctx context.Context, user, project string, inc
 				if thread == nil || thread.Resolved && !includeResolved {
 					continue
 				}
-				result = append(result, ProjectComment{ThreadID: mark.ID, File: paths[document.ID], Text: mark.Op.Content,
-					Resolved: thread.Resolved, ResolvedBy: thread.ResolvedBy, Messages: thread.Messages})
+				result = append(result, ProjectComment{
+					ThreadID:   mark.ID,
+					File:       paths[document.ID],
+					Text:       mark.Op.Content,
+					Resolved:   thread.Resolved,
+					ResolvedBy: thread.ResolvedBy,
+					Messages:   thread.Messages,
+				})
 			}
 		}
 		return nil
@@ -115,13 +94,13 @@ func (s *Service) ProjectComments(ctx context.Context, user, project string, inc
 
 // AddProjectComment selects the current text and records its stable CRDT range
 // while holding the same project transaction used by editor changes.
-func (s *Service) AddProjectComment(ctx context.Context, user, project, path, selection string, contextText *string, content string) (string, error) {
-	if !validMessage(content) || selection == "" || !fs.ValidPath(path) || path == "." || s.documents == nil {
+func (s *ReviewService) AddProjectComment(ctx context.Context, user, project, path, selection string, contextText *string, content string) (string, error) {
+	if !validReviewMessage(content) || selection == "" || !fs.ValidPath(path) || path == "." || s.documents == nil {
 		return "", projects.ErrInvalid
 	}
-	id := newID()
-	err := s.reviewTransaction(ctx, user, project, true, func(tx *sql.Tx, caller access) error {
-		paths, err := readReviewPaths(ctx, tx, caller.project)
+	id := kernel.NewObjectID()
+	err := s.reviewTransaction(ctx, user, project, true, func(tx *sql.Tx, caller reviewAccess) error {
+		paths, err := projects.ListDocEntryPaths(ctx, tx, caller.project)
 		if err != nil {
 			return err
 		}
@@ -135,8 +114,8 @@ func (s *Service) AddProjectComment(ctx context.Context, user, project, path, se
 	return id, err
 }
 
-func (s *Service) commentSelection(ctx context.Context, tx *sql.Tx, caller access, document, id, selection string, contextText *string, content string) error {
-	if err := s.documents.SeedInTx(ctx, tx, collaboration.Name(caller.project, document)); err != nil {
+func (s *ReviewService) commentSelection(ctx context.Context, tx *sql.Tx, caller reviewAccess, document, id, selection string, contextText *string, content string) error {
+	if err := s.documents.SeedInTx(ctx, tx, Name(caller.project, document)); err != nil {
 		return err
 	}
 	state, err := readState(ctx, tx, caller.project, document)
@@ -155,7 +134,7 @@ func (s *Service) commentSelection(ctx context.Context, tx *sql.Tx, caller acces
 	}
 	from := len(utf16.Encode([]rune(body[:pos])))
 	to := from + len(utf16.Encode([]rune(selection)))
-	anchor, err := anchors.Create(text, from, to)
+	anchor, err := crdt.CreateRange(text, from, to)
 	if err != nil {
 		return err
 	}
@@ -179,29 +158,29 @@ func findSelection(body, selection string, contextText *string) (int, error) {
 	return strings.Index(body, search) + strings.Index(search, selection), nil
 }
 
-func (s *Service) ReplyProjectComment(ctx context.Context, user, project, thread, content string) error {
-	if !kernel.ValidObjectID(thread) || !validMessage(content) {
+func (s *ReviewService) ReplyProjectComment(ctx context.Context, user, project, thread, content string) error {
+	if !kernel.ValidObjectID(thread) || !validReviewMessage(content) {
 		return projects.ErrInvalid
 	}
-	return s.reviewTransaction(ctx, user, project, true, func(tx *sql.Tx, caller access) error {
+	return s.reviewTransaction(ctx, user, project, true, func(tx *sql.Tx, caller reviewAccess) error {
 		return s.writeMessage(ctx, tx, caller, thread, commentInput{Content: content})
 	})
 }
 
-func (s *Service) UpdateProjectComment(ctx context.Context, user, project, thread, message, content string) error {
-	if !kernel.ValidObjectID(thread) || !kernel.ValidObjectID(message) || !validMessage(content) {
+func (s *ReviewService) UpdateProjectComment(ctx context.Context, user, project, thread, message, content string) error {
+	if !kernel.ValidObjectID(thread) || !kernel.ValidObjectID(message) || !validReviewMessage(content) {
 		return projects.ErrInvalid
 	}
-	return s.reviewTransaction(ctx, user, project, true, func(tx *sql.Tx, caller access) error {
+	return s.reviewTransaction(ctx, user, project, true, func(tx *sql.Tx, caller reviewAccess) error {
 		return s.updateMessage(ctx, tx, caller, thread, message, content)
 	})
 }
 
-func (s *Service) ResolveProjectComment(ctx context.Context, user, project, thread string, resolved bool) error {
+func (s *ReviewService) ResolveProjectComment(ctx context.Context, user, project, thread string, resolved bool) error {
 	if !kernel.ValidObjectID(thread) {
 		return projects.ErrInvalid
 	}
-	return s.reviewTransaction(ctx, user, project, true, func(tx *sql.Tx, caller access) error {
+	return s.reviewTransaction(ctx, user, project, true, func(tx *sql.Tx, caller reviewAccess) error {
 		document, _, err := findThread(ctx, tx, caller.project, thread)
 		if err != nil {
 			return err
@@ -210,12 +189,12 @@ func (s *Service) ResolveProjectComment(ctx context.Context, user, project, thre
 	})
 }
 
-func (s *Service) DeleteProjectComment(ctx context.Context, user, project, thread, message string) (bool, error) {
+func (s *ReviewService) DeleteProjectComment(ctx context.Context, user, project, thread, message string) (bool, error) {
 	if !kernel.ValidObjectID(thread) || !kernel.ValidObjectID(message) {
 		return false, projects.ErrInvalid
 	}
 	first := false
-	err := s.reviewTransaction(ctx, user, project, true, func(tx *sql.Tx, caller access) error {
+	err := s.reviewTransaction(ctx, user, project, true, func(tx *sql.Tx, caller reviewAccess) error {
 		document, _, err := findThread(ctx, tx, caller.project, thread)
 		if err != nil {
 			return err
@@ -224,7 +203,7 @@ func (s *Service) DeleteProjectComment(ctx context.Context, user, project, threa
 		err = tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.review_messages WHERE project_id=$1 AND thread_id=$2
 			ORDER BY created_at,id LIMIT 1`, caller.project, thread).Scan(&initial)
 		if err != nil {
-			return missing(err)
+			return missingErr(err)
 		}
 		first = message == initial
 		if first {
@@ -235,10 +214,10 @@ func (s *Service) DeleteProjectComment(ctx context.Context, user, project, threa
 	return first, err
 }
 
-func (s *Service) ProjectTrackedChanges(ctx context.Context, user, project string) ([]ProjectChange, error) {
+func (s *ReviewService) ProjectTrackedChanges(ctx context.Context, user, project string) ([]ProjectChange, error) {
 	result := []ProjectChange{}
-	err := s.reviewTransaction(ctx, user, project, false, func(tx *sql.Tx, caller access) error {
-		paths, err := readReviewPaths(ctx, tx, caller.project)
+	err := s.reviewTransaction(ctx, user, project, false, func(tx *sql.Tx, caller reviewAccess) error {
+		paths, err := projects.ListDocEntryPaths(ctx, tx, caller.project)
 		if err != nil {
 			return err
 		}
@@ -246,16 +225,23 @@ func (s *Service) ProjectTrackedChanges(ctx context.Context, user, project strin
 		if err != nil {
 			return err
 		}
-		people := map[string]collaborator{}
+		authorIDs := map[string]struct{}{}
 		for _, document := range documents {
 			for _, item := range document.Ranges.Changes {
-				author, ok := people[item.Metadata.Author]
-				if !ok && item.Metadata.Author != "" {
-					author, err = loadUser(ctx, tx, item.Metadata.Author)
-					if err != nil && !errors.Is(err, projects.ErrNotFound) {
-						return err
-					}
-					people[item.Metadata.Author] = author
+				if item.Metadata.Author != "" {
+					authorIDs[item.Metadata.Author] = struct{}{}
+				}
+			}
+		}
+		profiles, err := iam.LookupProfiles(ctx, tx, slices.Sorted(maps.Keys(authorIDs)))
+		if err != nil {
+			return err
+		}
+		for _, document := range documents {
+			for _, item := range document.Ranges.Changes {
+				var author collaborator
+				if p, ok := profiles[item.Metadata.Author]; ok {
+					author = profileToCollaborator(p)
 				}
 				result = append(result, ProjectChange{File: paths[document.ID], Change: item, Author: author})
 			}
@@ -265,7 +251,7 @@ func (s *Service) ProjectTrackedChanges(ctx context.Context, user, project strin
 	return result, err
 }
 
-func (s *Service) ResolveProjectChanges(ctx context.Context, user, project string, selected []string, reject bool) error {
+func (s *ReviewService) ResolveProjectChanges(ctx context.Context, user, project string, selected []string, reject bool) error {
 	if len(selected) == 0 || len(selected) > 1000 || s.documents == nil {
 		return projects.ErrInvalid
 	}
@@ -274,12 +260,12 @@ func (s *Service) ResolveProjectChanges(ctx context.Context, user, project strin
 			return projects.ErrInvalid
 		}
 	}
-	if s.lockEvents != nil && kernel.ValidObjectID(project) {
-		defer s.lockEvents(project)()
+	if s.events.LockProject != nil && kernel.ValidObjectID(project) {
+		defer s.events.LockProject(project)()
 	}
 	byDocument := map[string][]string{}
-	caller := access{project: project, user: user}
-	err := s.reviewTransaction(ctx, user, project, false, func(tx *sql.Tx, current access) error {
+	caller := reviewAccess{project: project, user: user}
+	err := s.reviewTransaction(ctx, user, project, false, func(tx *sql.Tx, current reviewAccess) error {
 		if !canTrackEdit(current.role) {
 			return projects.ErrForbidden
 		}

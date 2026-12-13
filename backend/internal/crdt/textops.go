@@ -1,4 +1,4 @@
-package textops
+package crdt
 
 import (
 	"errors"
@@ -24,7 +24,7 @@ func Apply(txn *ygo.TransactionMut, text *ygo.Text, operations []Operation) erro
 	units := utf16.Encode([]rune(text.String()))
 	for _, op := range operations {
 		if (op.Insert == nil) == (op.Delete == nil) || op.Position < 0 ||
-			op.Position > len(units) || !boundary(units, op.Position) {
+			op.Position > len(units) || !utf16Boundary(units, op.Position) {
 			return ErrInvalidChange
 		}
 		if op.Insert != nil {
@@ -39,7 +39,7 @@ func Apply(txn *ygo.TransactionMut, text *ygo.Text, operations []Operation) erro
 		}
 		removed := utf16.Encode([]rune(*op.Delete))
 		end := op.Position + len(removed)
-		if end > len(units) || !boundary(units, end) || !slices.Equal(units[op.Position:end], removed) {
+		if end > len(units) || !utf16Boundary(units, end) || !slices.Equal(units[op.Position:end], removed) {
 			return ErrInvalidChange
 		}
 		units = slices.Delete(units, op.Position, end)
@@ -58,7 +58,7 @@ func Apply(txn *ygo.TransactionMut, text *ygo.Text, operations []Operation) erro
 	return nil
 }
 
-func boundary(units []uint16, position int) bool {
+func utf16Boundary(units []uint16, position int) bool {
 	return position == len(units) || units[position] < 0xdc00 || units[position] > 0xdfff
 }
 

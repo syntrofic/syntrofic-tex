@@ -10,9 +10,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -37,10 +36,10 @@ type clusterEnvelope struct {
 type clusterOTPayload struct {
 	Document       string              `json:"doc"`
 	Version        int64               `json:"v"`
-	Operations     []textops.Operation `json:"op"`
+	Operations     []crdt.Operation    `json:"op"`
 	ResultVersion  int64               `json:"rv"`
 	UpdateB64      string              `json:"update,omitempty"`
-	Tracked        []tracked.Ref       `json:"tracked,omitempty"`
+	Tracked        []collab.TrackedRef `json:"tracked,omitempty"`
 	TrackedChanged bool                `json:"trackedChanged,omitempty"`
 }
 
@@ -48,11 +47,11 @@ type clusterWasmPayload struct {
 	Document       string              `json:"doc"`
 	Changed        *bool               `json:"changed,omitempty"`
 	UpdateB64      string              `json:"update"`
-	Operations     []textops.Operation `json:"op,omitempty"`
+	Operations     []crdt.Operation    `json:"op,omitempty"`
 	Before         string              `json:"before,omitempty"`
 	After          string              `json:"after,omitempty"`
 	Version        int64               `json:"v"`
-	Tracked        []tracked.Ref       `json:"tracked,omitempty"`
+	Tracked        []collab.TrackedRef `json:"tracked,omitempty"`
 	TrackedChanged bool                `json:"trackedChanged,omitempty"`
 }
 
@@ -60,17 +59,17 @@ type clusterTrackedPayload struct {
 	Document       string              `json:"doc"`
 	Changed        bool                `json:"changed"`
 	UpdateB64      string              `json:"update,omitempty"`
-	Operations     []textops.Operation `json:"op,omitempty"`
+	Operations     []crdt.Operation    `json:"op,omitempty"`
 	Before         string              `json:"before,omitempty"`
 	After          string              `json:"after,omitempty"`
 	Version        int64               `json:"v"`
-	Tracked        []tracked.Ref       `json:"tracked,omitempty"`
+	Tracked        []collab.TrackedRef `json:"tracked,omitempty"`
 	TrackedChanged bool                `json:"trackedChanged,omitempty"`
 }
 
 type clusterUploadedDocPayload struct {
 	Document   projects.UploadedDocument `json:"doc"`
-	Operations []textops.Operation       `json:"op,omitempty"`
+	Operations []crdt.Operation          `json:"op,omitempty"`
 }
 
 type clusterCursorPayload struct {
@@ -388,7 +387,7 @@ func (s *Service) dispatchDecodedEnvelope(ctx context.Context, env clusterEnvelo
 			}
 			unlock := s.lockClusterProject(env.Project)
 			defer unlock()
-			s.deliverOT(ctx, env.Project, env.ClientID, env.AuthorID, p.Document, p.Version, p.Operations, collaboration.CommitResult{
+			s.deliverOT(ctx, env.Project, env.ClientID, env.AuthorID, p.Document, p.Version, p.Operations, collab.CommitResult{
 				Version: p.ResultVersion, Update: update, Tracked: p.Tracked, TrackedChanged: p.TrackedChanged,
 			}, true)
 		}
@@ -405,7 +404,7 @@ func (s *Service) dispatchDecodedEnvelope(ctx context.Context, env clusterEnvelo
 			}
 			unlock := s.lockClusterProject(env.Project)
 			defer unlock()
-			s.deliverWasmOps(ctx, env.Project, env.ClientID, env.AuthorID, p.Document, update, collaboration.CommitResult{
+			s.deliverWasmOps(ctx, env.Project, env.ClientID, env.AuthorID, p.Document, update, collab.CommitResult{
 				Version: p.Version, Changed: changed, Update: update, Before: p.Before, After: p.After, Tracked: p.Tracked, TrackedChanged: p.TrackedChanged,
 			}, p.Operations, true)
 		}
@@ -434,7 +433,7 @@ func (s *Service) dispatchDecodedEnvelope(ctx context.Context, env clusterEnvelo
 			}
 			unlock := s.lockClusterProject(env.Project)
 			defer unlock()
-			s.deliverTrackedChangesOps(ctx, env.Project, p.Document, env.AuthorID, collaboration.CommitResult{
+			s.deliverTrackedChangesOps(ctx, env.Project, p.Document, env.AuthorID, collab.CommitResult{
 				Version: p.Version, Changed: p.Changed, Update: update, Before: p.Before, After: p.After, Tracked: p.Tracked, TrackedChanged: p.TrackedChanged,
 			}, p.Operations)
 		}
@@ -590,7 +589,7 @@ func (s *Service) deliverCursor(ctx context.Context, projectID, clientID, userID
 	}
 }
 
-func (s *Service) deliverOT(ctx context.Context, projectID, sourceID, rawAuthor, document string, version int64, ops []textops.Operation, result collaboration.CommitResult, remote bool) {
+func (s *Service) deliverOT(ctx context.Context, projectID, sourceID, rawAuthor, document string, version int64, ops []crdt.Operation, result collab.CommitResult, remote bool) {
 	for _, other := range s.roomPeers(projectID) {
 		if !remote && other.id == sourceID {
 			continue

@@ -14,9 +14,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
@@ -39,8 +38,7 @@ type projectReader interface {
 
 type Service struct {
 	projects        projectReader
-	documents       *collaboration.Store
-	review          *annotations.Service
+	documents       *collab.Store
 	identity        *iam.Service
 	lifetime        context.Context
 	maintenance     *siteops.Service
@@ -90,7 +88,7 @@ type peer struct {
 	maintenanceWrites    sync.Mutex
 }
 
-func New(ctx context.Context, projects projectReader, documents *collaboration.Store, identity *iam.Service) *Service {
+func New(ctx context.Context, projects projectReader, documents *collab.Store, identity *iam.Service) *Service {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -350,7 +348,7 @@ func (s *Service) applyText(ctx context.Context, client *peer, args []json.RawMe
 	var update struct {
 		Document   string              `json:"doc"`
 		Version    *int64              `json:"v"`
-		Operations []textops.Operation `json:"op"`
+		Operations []crdt.Operation `json:"op"`
 	}
 	if len(args) != 2 || json.Unmarshal(args[0], &document) != nil || document == "" ||
 		json.Unmarshal(args[1], &update) != nil || update.Version == nil ||
@@ -364,9 +362,9 @@ func (s *Service) applyText(ctx context.Context, client *peer, args []json.RawMe
 
 	unlock := s.projects.LockProjectEvents(client.project)
 	defer unlock()
-	result, err := s.documents.CommitTextOperations(ctx, collaboration.Name(client.project, document),
+	result, err := s.documents.CommitTextOperations(ctx, collab.Name(client.project, document),
 		client.user.ID, *update.Version, update.Operations)
-	if errors.Is(err, collaboration.ErrTextVersionChanged) {
+	if errors.Is(err, collab.ErrTextVersionChanged) {
 		return editorError("document version needs a fresh connection")
 	}
 	if err != nil {

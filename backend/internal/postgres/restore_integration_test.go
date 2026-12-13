@@ -14,8 +14,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -61,14 +61,14 @@ func TestLocalLogicalBackupRestore(t *testing.T) {
 		t.Fatalf("fixture project could not be read: %v", err)
 	}
 	docID := *view.RootDocID
-	docName := collaboration.Name(project.ID, docID)
+	docName := collab.Name(project.ID, docID)
 	original, err := projectService.ReadDocument(ctx, owner, project.ID, docID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	change := "% Checked virtual-machine restore 中文🙂\n"
-	if _, err := collaboration.NewStore(source).CommitTextOperations(ctx, docName, owner, original.Version,
-		[]textops.Operation{{Position: 0, Insert: &change}}); err != nil {
+	if _, err := collab.NewStore(source).CommitTextOperations(ctx, docName, owner, original.Version,
+		[]crdt.Operation{{Position: 0, Insert: &change}}); err != nil {
 		t.Fatal(err)
 	}
 	const url = "https://fixture.example/data.csv"
@@ -95,7 +95,7 @@ func TestLocalLogicalBackupRestore(t *testing.T) {
 		"commit", "--quiet", "-m", "Preserved fixture commit")
 	gitCommand(t, gitCheckout, "push", "--quiet", "origin", "HEAD")
 	gitHead := gitCommand(t, gitCheckout, "rev-parse", "HEAD")
-	sourceSequence, sourceState, err := collaboration.NewStore(source).ReadState(ctx, docName)
+	sourceSequence, sourceState, err := collab.NewStore(source).ReadState(ctx, docName)
 	if err != nil || sourceSequence <= 0 || len(sourceState) == 0 {
 		t.Fatalf("fixture does not have a saved collaboration state: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestLocalLogicalBackupRestore(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("compile snapshot differs after restore: %v", err)
 	}
-	sequence, state, err := collaboration.NewStore(restored).ReadState(ctx, docName)
+	sequence, state, err := collab.NewStore(restored).ReadState(ctx, docName)
 	if err != nil || sequence != sourceSequence || !bytes.Equal(state, sourceState) {
 		t.Fatalf("saved collaboration state differs after restore: %v", err)
 	}

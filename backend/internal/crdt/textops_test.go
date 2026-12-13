@@ -1,4 +1,4 @@
-package textops
+package crdt
 
 import (
 	"errors"

@@ -340,8 +340,8 @@ flowchart TD
 - [x] **3.2** 在 `internal/projects/access.go` 实现完整动作守卫 `AuthorizeActionTx(ctx, tx, actor, projectID, action, lock)`，逐个替换 `compilejobs`、`dropboxsync`、`history`、`collab` 中剩余的手写成员/历史成员/封禁 SQL，保持各自 401/403/404 响应码 100% 一致。
 
 ### Phase 4：WASM 纯净提取 `internal/crdt` 与协同审阅域大合并 `internal/collab`
-- [ ] **4.1** 提取 `collaboration/anchors` + `collaboration/textops` -> `internal/crdt`，更新 `cmd/editor-wasm` 引用并跑通 `GOOS=js GOARCH=wasm go vet ./cmd/editor-wasm`。
-- [ ] **4.2** 合并 `collaboration` + `annotations` + `collaboration/tracked` + `collaboration/reviewhistory` + `chat` 为高内聚的 **`internal/collab`**（8 个核心源码文件），消除 `SetReview` / `SetTrackedChanges` 双向注入及跨 3 包的 `document_updates` / `review_threads` / `review_changes` 读写。
+- [x] **4.1** 提取 `collaboration/anchors` + `collaboration/textops` -> `internal/crdt`，更新 `cmd/editor-wasm` 引用并跑通 `GOOS=js GOARCH=wasm go vet ./cmd/editor-wasm`。
+- [x] **4.2** 合并 `collaboration` + `annotations` + `collaboration/tracked` + `collaboration/reviewhistory` + `chat` 为高内聚的 **`internal/collab`**（8 个核心源码文件），消除 `SetReview` / `SetTrackedChanges` 双向注入及跨 3 包的 `document_updates` / `review_threads` / `review_changes` 读写。
 
 ### Phase 5：表归属清零收官与 `compilejobs` 文件收敛
 - [ ] **5.1** 重构 `internal/admin`（消除全仓最后的 22 表跨界直连 SQL）：

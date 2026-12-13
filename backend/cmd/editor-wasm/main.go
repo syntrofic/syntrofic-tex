@@ -8,8 +8,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/Deln0r/ygo"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
 )
 
 const localEdit = "editor"
@@ -77,7 +76,7 @@ func newDocument(_ js.Value, args []js.Value) any {
 		update = nil
 		txn := doc.WriteTxn()
 		txn.Origin = localEdit
-		err := textops.Apply(txn, value, operations)
+		err := crdt.Apply(txn, value, operations)
 		txn.Commit()
 		if err != nil {
 			return err.Error()
@@ -93,7 +92,7 @@ func newDocument(_ js.Value, args []js.Value) any {
 		if err := applyUpdate(doc, args[0].String()); err != nil {
 			return err.Error()
 		}
-		ops := textops.FromDelta(before, delta)
+		ops := crdt.FromDelta(before, delta)
 		operations := make([]any, len(ops))
 		for i, op := range ops {
 			if op.Insert != nil {
@@ -106,9 +105,9 @@ func newDocument(_ js.Value, args []js.Value) any {
 	})
 	makeAnchor := js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if len(args) < 2 || args[0].Type() != js.TypeNumber || args[1].Type() != js.TypeNumber {
-			return anchors.ErrRange.Error()
+			return crdt.ErrRange.Error()
 		}
-		anchor, err := anchors.Create(value, args[0].Int(), args[1].Int())
+		anchor, err := crdt.CreateRange(value, args[0].Int(), args[1].Int())
 		if err != nil {
 			return err.Error()
 		}
@@ -118,7 +117,7 @@ func newDocument(_ js.Value, args []js.Value) any {
 		if len(args) < 2 || args[0].Type() != js.TypeString || args[1].Type() != js.TypeString {
 			return nil
 		}
-		anchor := anchors.Range{Start: args[0].String(), End: args[1].String()}
+		anchor := crdt.Range{Start: args[0].String(), End: args[1].String()}
 		position, text, err := anchor.Resolve(doc, value)
 		if err != nil {
 			return nil
@@ -147,7 +146,7 @@ func applyUpdate(doc *ygo.Doc, encoded string) error {
 	return ygo.ApplyUpdate(doc, data)
 }
 
-func readOperations(values js.Value) ([]textops.Operation, bool) {
+func readOperations(values js.Value) ([]crdt.Operation, bool) {
 	if values.Type() != js.TypeObject {
 		return nil, false
 	}
@@ -155,7 +154,7 @@ func readOperations(values js.Value) ([]textops.Operation, bool) {
 	if lengthVal.Type() != js.TypeNumber || lengthVal.Int() < 0 {
 		return nil, false
 	}
-	operations := make([]textops.Operation, lengthVal.Int())
+	operations := make([]crdt.Operation, lengthVal.Int())
 	for i := range operations {
 		value := values.Index(i)
 		if value.Type() != js.TypeObject {

@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -254,9 +254,9 @@ func reviewToolError(err error, forbidden, missing string) error {
 		return errors.New(missing)
 	case errors.Is(err, projects.ErrInvalid):
 		return errors.New("Invalid review tool arguments")
-	case errors.Is(err, annotations.ErrEmptySelection), errors.Is(err, annotations.ErrAmbiguousSelection), errors.Is(err, annotations.ErrSelectionContext):
+	case errors.Is(err, collab.ErrEmptySelection), errors.Is(err, collab.ErrAmbiguousSelection), errors.Is(err, collab.ErrSelectionContext):
 		return err
-	case errors.Is(err, anchors.ErrRange), errors.Is(err, projects.ErrConflict):
+	case errors.Is(err, crdt.ErrRange), errors.Is(err, projects.ErrConflict):
 		return errors.New("Comment selection is unavailable, read_file again")
 	default:
 		return errors.New("Project review is unavailable")

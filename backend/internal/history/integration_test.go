@@ -22,9 +22,8 @@ import (
 	"unicode/utf16"
 
 	"github.com/Deln0r/ygo"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
@@ -91,9 +90,8 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 	var events []string
 	router := http.NewServeMux()
 	projectService.Register(router, func(r *http.Request) (string, bool) { return iam.UserID(r.Context()) })
-	store := collaboration.NewStore(db)
-	review := annotations.New(db, nil)
-	review.SetTrackedChanges(store, projectService.LockProjectEvents, nil)
+	store := collab.NewStore(db)
+	review := collab.NewReviewService(db, store, collab.ReviewEvents{LockProject: projectService.LockProjectEvents})
 	review.Register(router)
 	versions := history.New(db, projectService, func(_ context.Context, id, event string, args ...any) {
 		if id != project.ID || len(args) == 0 {
@@ -128,7 +126,7 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 	main, err := projectService.ReadDocument(ctx, owner, project.ID, root)
 	require(t, err)
 	prefix := "% 历史🧪\n"
-	document := collaboration.Name(project.ID, root)
+	document := collab.Name(project.ID, root)
 	require(t, store.Seed(ctx, document))
 	_, initial, err := store.ReadState(ctx, document)
 	require(t, err)
@@ -232,7 +230,7 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 		view, err := projectService.OpenProject(ctx, owner, project.ID)
 		require(t, err)
 		root := *view.RootDocID
-		name := collaboration.Name(project.ID, root)
+		name := collab.Name(project.ID, root)
 		require(t, store.Seed(ctx, name))
 		_, update, err := store.ReadState(ctx, name)
 		require(t, err)
@@ -251,7 +249,7 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 		const deleted = "0123456789abcdef01234568"
 		for _, id := range []string{kept, deleted} {
 			start := offset("Language setting")
-			anchor, err := anchors.Create(text, start, start+len("Language setting"))
+			anchor, err := crdt.CreateRange(text, start, start+len("Language setting"))
 			require(t, err)
 			body, err := json.Marshal(map[string]any{"content": id, "documentId": root, "anchor": anchor})
 			require(t, err)

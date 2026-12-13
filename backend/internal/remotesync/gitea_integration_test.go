@@ -14,7 +14,7 @@ import (
 	git "github.com/go-git/go-git/v6"
 	gitconfig "github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -47,7 +47,7 @@ func TestRemoteSyncWithLocalGitea(t *testing.T) {
 		}
 	})
 	projectService := projects.NewWithImageStore(pg, nil)
-	backend := projectService.GitProjectBackend(collaboration.NewStore(pg).ReplaceGitDocumentInTx)
+	backend := projectService.GitProjectBackend(collab.NewStore(pg).ReplaceGitDocumentInTx)
 	s, err := New(pg, backend, Config{PublicURL: "http://127.0.0.1:8080", CacheDir: t.TempDir(), TokenKey: make([]byte, 32), Providers: []ProviderConfig{{Name: Gitea, WebURL: base, ClientID: "fixture-oauth-client", ClientSecret: "fixture-oauth-secret"}}})
 	check(t, err)
 	provider := s.providers[Gitea]

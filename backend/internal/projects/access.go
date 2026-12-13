@@ -572,35 +572,3 @@ func authorizeTx(ctx context.Context, tx *sql.Tx, projectID, userID string, lock
 	}
 	return grant, nil
 }
-
-// AccessOptions configures temporary AuthorizeProjectTx calls until all callers move to AuthorizeActionTx.
-type AccessOptions struct {
-	LockProject        ProjectLock
-	LockMember         bool
-	ForbidLegacyMember bool
-	NonMemberErr       error
-	LegacyMemberErr    error
-	Allowed            func(role string) bool
-}
-
-// AuthorizeProjectTx validates active project membership inside tx (transitional wrapper).
-func AuthorizeProjectTx(ctx context.Context, tx *sql.Tx, projectID, userID string, opts AccessOptions) (string, error) {
-	nonMember := opts.NonMemberErr
-	if nonMember == nil {
-		nonMember = ErrForbidden
-	}
-	legacyErr := opts.LegacyMemberErr
-	if legacyErr == nil {
-		legacyErr = ErrForbidden
-	}
-	grant, err := authorizeTx(ctx, tx, projectID, userID, opts.LockProject, actionRule{
-		lockMember:        opts.LockMember,
-		forbidLegacy:      opts.ForbidLegacyMember,
-		invalidUserErr:    ErrForbidden,
-		missingProjectErr: ErrNotFound,
-		nonMemberErr:      nonMember,
-		legacyMemberErr:   legacyErr,
-		allowed:           opts.Allowed,
-	})
-	return grant.Role, err
-}

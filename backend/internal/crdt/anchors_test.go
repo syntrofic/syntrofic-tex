@@ -1,4 +1,4 @@
-package anchors
+package crdt
 
 import (
 	"encoding/base64"
@@ -19,9 +19,9 @@ func TestCreateAndResolveAcrossConcurrentEdits(t *testing.T) {
 	txn.Commit()
 
 	// "前文🧪" = 2 + 2 = 4 UTF-16 units; "选区内容" = 4 UTF-16 units -> [4, 8)
-	r, err := Create(text, 4, 8)
+	r, err := CreateRange(text, 4, 8)
 	if err != nil {
-		t.Fatalf("Create valid range: %v", err)
+		t.Fatalf("CreateRange valid range: %v", err)
 	}
 
 	pos, selected, err := r.Resolve(doc, text)
@@ -78,16 +78,16 @@ func TestCreatePointAndValidationErrors(t *testing.T) {
 	}
 	txn.Commit()
 
-	if _, err := Create(text, -1, 2); !errors.Is(err, ErrRange) {
+	if _, err := CreateRange(text, -1, 2); !errors.Is(err, ErrRange) {
 		t.Fatalf("negative start = %v", err)
 	}
-	if _, err := Create(text, 2, 2); !errors.Is(err, ErrRange) {
+	if _, err := CreateRange(text, 2, 2); !errors.Is(err, ErrRange) {
 		t.Fatalf("empty range = %v", err)
 	}
-	if _, err := Create(text, 3, 2); !errors.Is(err, ErrRange) {
+	if _, err := CreateRange(text, 3, 2); !errors.Is(err, ErrRange) {
 		t.Fatalf("reversed range = %v", err)
 	}
-	if _, err := Create(text, 0, 7); !errors.Is(err, ErrRange) {
+	if _, err := CreateRange(text, 0, 7); !errors.Is(err, ErrRange) {
 		t.Fatalf("past-end range = %v", err)
 	}
 
@@ -132,7 +132,7 @@ func TestCreatePointAndValidationErrors(t *testing.T) {
 	txn = doc.WriteTxn()
 	_ = other.Insert(txn, 0, "hello")
 	txn.Commit()
-	otherRange, err := Create(other, 0, 3)
+	otherRange, err := CreateRange(other, 0, 3)
 	if err != nil {
 		t.Fatal(err)
 	}

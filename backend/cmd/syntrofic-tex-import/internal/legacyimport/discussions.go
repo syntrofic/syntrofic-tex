@@ -11,9 +11,8 @@ import (
 	"unicode/utf16"
 
 	"github.com/Deln0r/ygo"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
@@ -150,7 +149,7 @@ func (w *projectWriter) writeDiscussions(ctx context.Context) error {
 		}
 		changes := p.trackedChanges(e)
 		if len(changes) > 0 {
-			if _, err := tracked.Save(ctx, w.tx, p.ID, e.ID, text, changes); err != nil {
+			if _, err := collab.SaveTrackedChanges(ctx, w.tx, p.ID, e.ID, text, changes); err != nil {
 				return err
 			}
 		}
@@ -215,12 +214,12 @@ func (w *projectWriter) writeThread(ctx context.Context, docID, thread string, t
 	p := w.plan
 	start := mark.Op.Position
 	width := len(utf16.Encode([]rune(mark.Op.Text)))
-	var anchor anchors.Range
+	var anchor crdt.Range
 	var err error
 	if width == 0 {
-		anchor, err = anchors.CreatePoint(text, start)
+		anchor, err = crdt.CreatePoint(text, start)
 	} else {
-		anchor, err = anchors.Create(text, start, start+width)
+		anchor, err = crdt.CreateRange(text, start, start+width)
 	}
 	if err != nil {
 		return err
@@ -264,17 +263,17 @@ func (w *projectWriter) writeThread(ctx context.Context, docID, thread string, t
 
 func nullableTime(t time.Time) sql.NullTime { return sql.NullTime{Time: t, Valid: !t.IsZero()} }
 
-func (p *importPlan) trackedChanges(e entry) []tracked.Change {
-	changes := make([]tracked.Change, 0, len(e.Ranges.Changes))
+func (p *importPlan) trackedChanges(e entry) []collab.TrackedChange {
+	changes := make([]collab.TrackedChange, 0, len(e.Ranges.Changes))
 	for idx, change := range e.Ranges.Changes {
 		id := change.ID
 		if id == "" {
 			id = stableID(p.ID, e.ID, "tracked", fmt.Sprint(idx))
 		}
 		at, _ := time.Parse(time.RFC3339Nano, change.Meta.Date)
-		changes = append(changes, tracked.Change{ID: id,
-			Op:       textops.Operation{Position: change.Op.Position, Insert: change.Op.Insert, Delete: change.Op.Delete},
-			Metadata: tracked.Metadata{Author: p.AuthorMapping[change.Meta.User], At: at}})
+		changes = append(changes, collab.TrackedChange{ID: id,
+			Op:       crdt.Operation{Position: change.Op.Position, Insert: change.Op.Insert, Delete: change.Op.Delete},
+			Metadata: collab.TrackedMetadata{Author: p.AuthorMapping[change.Meta.User], At: at}})
 	}
 	return changes
 }

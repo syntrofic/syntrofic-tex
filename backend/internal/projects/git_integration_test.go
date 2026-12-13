@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -52,7 +52,7 @@ func TestGitPushUpdatesProjectAndHeadTogether(t *testing.T) {
 		VALUES ($1,$2,'readOnly')`, project.ID, reader); err != nil {
 		t.Fatal(err)
 	}
-	bridge := service.GitProjectBackend(collaboration.NewStore(db).ReplaceGitDocumentInTx)
+	bridge := service.GitProjectBackend(collab.NewStore(db).ReplaceGitDocumentInTx)
 	initial, err := bridge.Snapshot(ctx, project.ID, reader, false)
 	if err != nil || initial.State.Branch != "main" || len(initial.Files) != 1 || initial.Files[0].Path != "main.tex" {
 		t.Fatalf("unexpected initial snapshot %+v: %v", initial.State, err)

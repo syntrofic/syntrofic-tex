@@ -1,4 +1,4 @@
-package chat_test
+package collab_test
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/chat"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -122,7 +122,7 @@ func TestProjectChatLifecycleModerationAndClientAPI(t *testing.T) {
 		payload any
 	}
 	var events []publishedEvent
-	chatSvc := chat.New(db, func(_ context.Context, projectID, event string, args ...any) {
+	chatSvc := collab.NewChatService(db, func(_ context.Context, projectID, event string, args ...any) {
 		var payload any
 		if len(args) > 0 {
 			payload = args[0]

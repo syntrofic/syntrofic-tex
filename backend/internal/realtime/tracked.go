@@ -4,21 +4,20 @@ import (
 	"context"
 	"encoding/base64"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/crdt"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 func (s *Service) projectReviewPayload(ctx context.Context, project projects.ProjectView) (any, error) {
-	if s.review == nil || project.RestrictedTokenMember {
+	if s.documents == nil || !s.documents.HasDB() || project.RestrictedTokenMember {
 		return project, nil
 	}
 	project.Features.TrackChangesVisible = true
-	project.Features.TrackChanges = project.Features.TrackChanges && s.review.HasTrackedChanges()
 	if !project.Features.TrackChanges {
 		return project, nil
 	}
-	settings, err := s.review.TrackSettings(ctx, project.ID)
+	settings, err := s.documents.TrackSettings(ctx, project.ID)
 	return struct {
 		projects.ProjectView
 		Settings map[string]bool `json:"trackChangesState"`
@@ -27,14 +26,14 @@ func (s *Service) projectReviewPayload(ctx context.Context, project projects.Pro
 
 // PublishTrackedChanges runs under the project event lock after a reviewer
 // accepts marks or an editor rejects them through the review panel.
-func (s *Service) PublishTrackedChanges(ctx context.Context, project, document, author string, result collaboration.CommitResult) {
-	var legacy []textops.Operation
+func (s *Service) PublishTrackedChanges(ctx context.Context, project, document, author string, result collab.CommitResult) {
+	var legacy []crdt.Operation
 	var updateB64 string
 	if len(result.Update) > 0 {
 		updateB64 = base64.StdEncoding.EncodeToString(result.Update)
 	}
 	if result.Changed {
-		legacy = textops.Replacement(result.Before, result.After)
+		legacy = crdt.Replacement(result.Before, result.After)
 	}
 	s.deliverTrackedChangesOps(ctx, project, document, author, result, legacy)
 	s.publishCluster(ctx, "tracked", project, "", author, "", false, clusterTrackedPayload{
@@ -48,11 +47,11 @@ func (s *Service) PublishTrackedChanges(ctx context.Context, project, document, 
 	})
 }
 
-func (s *Service) deliverTrackedChanges(ctx context.Context, project, document, author string, result collaboration.CommitResult) {
+func (s *Service) deliverTrackedChanges(ctx context.Context, project, document, author string, result collab.CommitResult) {
 	s.deliverTrackedChangesOps(ctx, project, document, author, result, nil)
 }
 
-func (s *Service) deliverTrackedChangesOps(ctx context.Context, project, document, author string, result collaboration.CommitResult, legacy []textops.Operation) {
+func (s *Service) deliverTrackedChangesOps(ctx context.Context, project, document, author string, result collab.CommitResult, legacy []crdt.Operation) {
 	clients := s.roomPeers(project)
 	if len(clients) == 0 {
 		return
@@ -71,7 +70,7 @@ func (s *Service) deliverTrackedChangesOps(ctx context.Context, project, documen
 			}
 		} else if result.Changed {
 			if legacy == nil {
-				legacy = textops.Replacement(result.Before, result.After)
+				legacy = crdt.Replacement(result.Before, result.After)
 			}
 			_ = sendEvent(ctx, client.socket, "otUpdateApplied", map[string]any{
 				"v": result.Version - 1, "doc": document, "op": legacy,
@@ -82,7 +81,7 @@ func (s *Service) deliverTrackedChangesOps(ctx context.Context, project, documen
 	}
 }
 
-func (s *Service) sendTrackedChanges(ctx context.Context, target *peer, document string, result collaboration.CommitResult) {
+func (s *Service) sendTrackedChanges(ctx context.Context, target *peer, document string, result collab.CommitResult) {
 	if target.restricted || !result.TrackedChanged {
 		return
 	}

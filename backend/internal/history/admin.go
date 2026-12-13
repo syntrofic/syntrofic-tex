@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collab"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -60,7 +60,7 @@ func (s *Service) RestoreDeletedDocument(ctx context.Context, projectID, documen
 		return RestoredDocument{}, projects.ErrNotFound
 	}
 	restore.origin.Kind, restore.origin.Path = "file-restore", prior.pathname
-	restore.review, err = reviewhistory.Read(ctx, tx, projectID, version, documentID)
+	restore.review, err = collab.ReadHistoryReviewRanges(ctx, tx, projectID, version, documentID)
 	if err != nil {
 		return RestoredDocument{}, err
 	}
