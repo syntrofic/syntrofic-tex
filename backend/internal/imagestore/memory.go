@@ -1,4 +1,4 @@
-package projects
+package imagestore
 
 import (
 	"context"
@@ -7,9 +7,9 @@ import (
 	"sync"
 )
 
-// MemoryImages is an in-process (optionally directory-backed) image store for
-// tests and local development. Production uses NewS3ImageStore.
-type MemoryImages struct {
+// Memory is an in-process (optionally directory-backed) image store for
+// tests and local development. Production uses NewS3.
+type Memory struct {
 	mu       sync.Mutex
 	Dir      string
 	Objects  map[string][]byte
@@ -19,32 +19,42 @@ type MemoryImages struct {
 	Remove   func(ctx context.Context, id string) error
 }
 
-// NewMemoryImageStore returns a private image store backed by mem.
+// NewMemory returns a private image store backed by mem.
 // Callers may inspect or hook mem after construction.
-func NewMemoryImageStore(mem *MemoryImages) *ImageStore {
+func NewMemory(mem *Memory) *Store {
 	if mem == nil {
-		mem = &MemoryImages{}
+		mem = &Memory{}
 	}
 	if mem.Objects == nil {
 		mem.Objects = map[string][]byte{}
 	}
-	return newImageStore(mem)
+	return newStore(mem)
 }
 
-// NewDirectoryImageStore persists original bytes as one file per object id.
-func NewDirectoryImageStore(directory string) (*ImageStore, error) {
+// NewDirectory persists original bytes as one file per object id.
+func NewDirectory(directory string) (*Store, error) {
 	if directory == "" {
-		return nil, ErrImageStoreUnavailable
+		return nil, ErrUnavailable
 	}
 	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return nil, ErrImageStoreUnavailable
+		return nil, ErrUnavailable
 	}
-	return NewMemoryImageStore(&MemoryImages{Dir: directory, Objects: map[string][]byte{}}), nil
+	return NewMemory(&Memory{Dir: directory, Objects: map[string][]byte{}}), nil
 }
 
-func (m *MemoryImages) fixedSaveID() string { return m.SaveID }
+// Lock locks the in-memory store for inspecting fields safely in tests.
+func (m *Memory) Lock() { m.mu.Lock() }
 
-func (m *MemoryImages) put(_ context.Context, id string, data []byte) error {
+// Unlock unlocks the in-memory store after test inspection.
+func (m *Memory) Unlock() { m.mu.Unlock() }
+
+func (m *Memory) fixedSaveID() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.SaveID
+}
+
+func (m *Memory) put(_ context.Context, id string, data []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	copied := append([]byte(nil), data...)
@@ -55,17 +65,17 @@ func (m *MemoryImages) put(_ context.Context, id string, data []byte) error {
 	m.Writes++
 	if m.Dir != "" {
 		if err := os.WriteFile(filepath.Join(m.Dir, id), copied, 0o600); err != nil {
-			return ErrImageStoreUnavailable
+			return ErrUnavailable
 		}
 	}
 	return nil
 }
 
-func (m *MemoryImages) get(_ context.Context, id string) ([]byte, error) {
+func (m *Memory) get(_ context.Context, id string) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.FailRead {
-		return nil, ErrImageStoreUnavailable
+		return nil, ErrUnavailable
 	}
 	if data, ok := m.Objects[id]; ok {
 		return append([]byte(nil), data...), nil
@@ -73,14 +83,14 @@ func (m *MemoryImages) get(_ context.Context, id string) ([]byte, error) {
 	if m.Dir != "" {
 		data, err := os.ReadFile(filepath.Join(m.Dir, id))
 		if err != nil {
-			return nil, ErrImageStoreUnavailable
+			return nil, ErrUnavailable
 		}
 		return data, nil
 	}
-	return nil, ErrImageStoreUnavailable
+	return nil, ErrUnavailable
 }
 
-func (m *MemoryImages) delete(ctx context.Context, id string) error {
+func (m *Memory) delete(ctx context.Context, id string) error {
 	if m.Remove != nil {
 		if err := m.Remove(ctx, id); err != nil {
 			return err

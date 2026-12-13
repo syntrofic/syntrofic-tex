@@ -1,4 +1,4 @@
-package projects
+package imagestore
 
 import (
 	"bytes"
@@ -13,13 +13,13 @@ import (
 	"time"
 )
 
-func TestMemoryImageStoreRoundTrip(t *testing.T) {
+func TestMemoryRoundTrip(t *testing.T) {
 	ctx := t.Context()
-	mem := &MemoryImages{}
-	store := NewMemoryImageStore(mem)
+	mem := &Memory{}
+	store := NewMemory(mem)
 	const key = "12345678-1234-4abc-8abc-123456789abc"
 	original := []byte{0x89, 'P', 'N', 'G', 1, 2, 3, 4}
-	id, err := store.save(ctx, key, "figure.png", original)
+	id, err := store.Save(ctx, key, "figure.png", original)
 	if err != nil || id != key {
 		t.Fatalf("save: id=%s err=%v", id, err)
 	}
@@ -27,30 +27,30 @@ func TestMemoryImageStoreRoundTrip(t *testing.T) {
 	if err != nil || !bytes.Equal(got, original) {
 		t.Fatalf("read: %v %#v", err, got)
 	}
-	if err := store.remove(ctx, id); err != nil {
+	if err := store.Remove(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.ReadPrivate(ctx, id); err != ErrImageStoreUnavailable {
+	if _, err := store.ReadPrivate(ctx, id); err != ErrUnavailable {
 		t.Fatalf("expected missing object, got %v", err)
 	}
 }
 
-func TestMemoryImageStoreRejectsLargeImage(t *testing.T) {
-	_, err := NewMemoryImageStore(&MemoryImages{}).save(t.Context(), "12345678-1234-4abc-8abc-123456789abc", "huge.png", make([]byte, maxImageBytes+1))
-	if err != errImageRejected {
+func TestMemoryRejectsLargeImage(t *testing.T) {
+	_, err := NewMemory(&Memory{}).Save(t.Context(), "12345678-1234-4abc-8abc-123456789abc", "huge.png", make([]byte, MaxImageBytes+1))
+	if err != ErrRejected {
 		t.Fatalf("got %v", err)
 	}
 }
 
-func TestDirectoryImageStorePersistsOriginalBytes(t *testing.T) {
+func TestDirectoryPersistsOriginalBytes(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := NewDirectoryImageStore(dir)
+	store, err := NewDirectory(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	original := []byte("plain-image-bytes")
-	id, err := store.save(ctx, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "a.bin", original)
+	id, err := store.Save(ctx, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "a.bin", original)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestDirectoryImageStorePersistsOriginalBytes(t *testing.T) {
 	if err != nil || !bytes.Equal(disk, original) {
 		t.Fatalf("directory did not keep original bytes: %v", err)
 	}
-	reopened, err := NewDirectoryImageStore(dir)
+	reopened, err := NewDirectory(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestDirectoryImageStorePersistsOriginalBytes(t *testing.T) {
 	}
 }
 
-func TestS3ImageStoreRoundTripAndSignature(t *testing.T) {
+func TestS3RoundTripAndSignature(t *testing.T) {
 	ctx := t.Context()
 	objects := map[string][]byte{}
 	var sawAuth, sawPath string
@@ -95,7 +95,7 @@ func TestS3ImageStoreRoundTripAndSignature(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	store, err := NewS3ImageStore(S3Config{
+	store, err := NewS3(S3Config{
 		Endpoint:  server.URL,
 		Region:    "us-east-1",
 		Bucket:    "media",
@@ -109,7 +109,7 @@ func TestS3ImageStoreRoundTripAndSignature(t *testing.T) {
 	backend := store.backend.(*s3Backend)
 	backend.now = func() time.Time { return time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC) }
 	original := []byte{0xff, 0xd8, 0xff, 0, 1, 2, 3}
-	id, err := store.save(ctx, "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff", "photo.jpg", original)
+	id, err := store.Save(ctx, "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff", "photo.jpg", original)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,15 +123,15 @@ func TestS3ImageStoreRoundTripAndSignature(t *testing.T) {
 	if err != nil || !bytes.Equal(got, original) {
 		t.Fatalf("s3 read: %v %#v", err, got)
 	}
-	if err := store.remove(ctx, id); err != nil {
+	if err := store.Remove(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.ReadPrivate(ctx, id); err != ErrImageStoreUnavailable {
+	if _, err := store.ReadPrivate(ctx, id); err != ErrUnavailable {
 		t.Fatalf("expected missing after delete, got %v", err)
 	}
 }
 
-func TestS3ImageStorePathPrefixedEndpoint(t *testing.T) {
+func TestS3PathPrefixedEndpoint(t *testing.T) {
 	ctx := t.Context()
 	var sawAuth, sawPath, sawDate, sawHash string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +143,7 @@ func TestS3ImageStorePathPrefixedEndpoint(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	store, err := NewS3ImageStore(S3Config{
+	store, err := NewS3(S3Config{
 		Endpoint:  server.URL + "/s3-proxy/",
 		Region:    "us-east-1",
 		Bucket:    "media",
@@ -158,7 +158,7 @@ func TestS3ImageStorePathPrefixedEndpoint(t *testing.T) {
 	backend.now = func() time.Time { return time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC) }
 
 	payload := []byte("prefixed-image-bytes")
-	id, err := store.save(ctx, "dddddddd-eeee-4fff-8000-111111111111", "fig.png", payload)
+	id, err := store.Save(ctx, "dddddddd-eeee-4fff-8000-111111111111", "fig.png", payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestS3ImageStorePathPrefixedEndpoint(t *testing.T) {
 	}
 }
 
-func TestImageStoreFromEnv(t *testing.T) {
+func TestFromEnv(t *testing.T) {
 	t.Setenv("SYNTROFIC_TEX_S3_ENDPOINT", "")
 	t.Setenv("SYNTROFIC_TEX_S3_BUCKET", "")
 	t.Setenv("SYNTROFIC_TEX_S3_ACCESS_KEY_ID", "")
@@ -198,13 +198,13 @@ func TestImageStoreFromEnv(t *testing.T) {
 	t.Setenv("SYNTROFIC_TEX_S3_SECRET_ACCESS_KEY_FILE", "")
 	t.Setenv("SYNTROFIC_TEX_IMAGE_STORE_DIR", "")
 
-	store, err := ImageStoreFromEnv()
+	store, err := FromEnv()
 	if err != nil || store != nil {
 		t.Fatalf("empty env: %v %#v", err, store)
 	}
 
 	t.Setenv("SYNTROFIC_TEX_S3_ENDPOINT", "http://127.0.0.1:18190")
-	store, err = ImageStoreFromEnv()
+	store, err = FromEnv()
 	if err == nil || store != nil || !strings.Contains(err.Error(), "incomplete") {
 		t.Fatalf("partial s3: %v %#v", err, store)
 	}
@@ -212,11 +212,11 @@ func TestImageStoreFromEnv(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("SYNTROFIC_TEX_S3_ENDPOINT", "")
 	t.Setenv("SYNTROFIC_TEX_IMAGE_STORE_DIR", dir)
-	store, err = ImageStoreFromEnv()
+	store, err = FromEnv()
 	if err != nil || store == nil {
 		t.Fatalf("dir store: %v", err)
 	}
-	id, err := store.save(t.Context(), "cccccccc-dddd-4eee-8fff-000000000000", "a.png", []byte("x"))
+	id, err := store.Save(t.Context(), "cccccccc-dddd-4eee-8fff-000000000000", "a.png", []byte("x"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestImageStoreFromEnv(t *testing.T) {
 	t.Setenv("SYNTROFIC_TEX_S3_BUCKET", "media")
 	t.Setenv("SYNTROFIC_TEX_S3_ACCESS_KEY_ID", "ak")
 	t.Setenv("SYNTROFIC_TEX_S3_SECRET_ACCESS_KEY_FILE", keyFile)
-	store, err = ImageStoreFromEnv()
+	store, err = FromEnv()
 	if err != nil || store == nil {
 		t.Fatalf("s3 from file: %v", err)
 	}

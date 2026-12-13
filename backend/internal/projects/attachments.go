@@ -55,7 +55,7 @@ func (s *Service) insertImportedAttachment(ctx context.Context, tx *sql.Tx, proj
 			return "", ErrImageStoreUnavailable
 		}
 		var err error
-		objectID, err = s.images.save(ctx, entryID, filename, data)
+		objectID, err = s.images.Save(ctx, entryID, filename, data)
 		if err != nil {
 			return objectID, err
 		}
@@ -81,7 +81,7 @@ func (s *Service) discardStagedImages(ids []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, objectID := range ids {
-		if err := s.images.remove(ctx, objectID); err != nil {
+		if err := s.images.Remove(ctx, objectID); err != nil {
 			slog.Warn("failed to remove an image after aborted project import")
 		}
 	}

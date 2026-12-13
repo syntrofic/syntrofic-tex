@@ -56,7 +56,7 @@ flowchart TD
 
 ---
 
-## 2. 内部 Go 包全量依赖图（Cycle 1：`42` 包）
+## 2. 内部 Go 包全量依赖图（Cycle 2：`43` 包）
 
 ```mermaid
 flowchart LR
@@ -85,7 +85,7 @@ flowchart LR
     end
 
     subgraph ProjectCore["核心项目与历史域"]
-        projects["internal/projects (37 files, 7863 lines)"]
+        projects["internal/projects (36 files, 7423 lines)"]
         history["internal/history"]
         templates["internal/templates"]
         accfeat["internal/accountfeatures"]
@@ -113,6 +113,7 @@ flowchart LR
         auth["internal/auth"]
         postgres["internal/postgres"]
         httpapp["internal/httpapp (+JSON/Origin)"]
+        imagestore["internal/imagestore (S3/目录/内存叶包)"]
         objectid["internal/objectid (零依赖叶包)"]
         secretbox["internal/secretbox (零依赖叶包)"]
         siteops["internal/siteops"]
@@ -142,7 +143,7 @@ flowchart LR
     chat --> auth & objectid & projects
 
     %% 核心项目与历史依赖
-    projects --> accfeat & auth & gitbridge & objectid & secretbox & texprofiles
+    projects --> accfeat & auth & gitbridge & imagestore & objectid & secretbox & texprofiles
     history --> accfeat & annotations & auth & projects & reviewhist & texprofiles
     templates --> auth & httpapp & objectid & postgres & projects
 
@@ -167,8 +168,8 @@ flowchart LR
     postgres --> objectid
 
     %% 入口与离线导入
-    cmd_srv --> accfeat & admin & annotations & auth & buildinfo & chat & collab & compilejobs & connstats & dropboxsync & errassist & gitaccess & gitbridge & history & httpapp & learn & notifications & openin & postgres & preferences & projectmcp & projects & realtime & references & remotefiles & remotesync & siteops & sourceoffer & templates & texexec & texprofiles & webpages & workbench
-    cmd_imp --> legacyimport & postgres & projects
+    cmd_srv --> accfeat & admin & annotations & auth & buildinfo & chat & collab & compilejobs & connstats & dropboxsync & errassist & gitaccess & gitbridge & history & httpapp & imagestore & learn & notifications & openin & postgres & preferences & projectmcp & projects & realtime & references & remotefiles & remotesync & siteops & sourceoffer & templates & texexec & texprofiles & webpages & workbench
+    cmd_imp --> imagestore & legacyimport & postgres & projects
     legacyimport --> accfeat & anchors & textops & tracked & objectid & preferences & projects
 ```
 
@@ -286,4 +287,5 @@ flowchart LR
 | 周期 | Commit | 主要变更与指标改善 | 验证状态 |
 | --- | --- | --- | --- |
 | Baseline | `c2165cd661` | 完成 P0–P3 全量修复并通过本地 PG + Chrome 全量验收（39 包，41,501 非测试行） | `go vet` / `go test -race` 全绿 |
-| Cycle 1 | `pending` | 抽取 `internal/objectid`（收口 13 处 `^[0-9a-f]{24}$` 与多处 12B ID 生成）、`internal/secretbox`（统一 4 处 AES-256-GCM 密盒）、`httpapp.WriteJSON/ReadJSON/PublicOrigin`（收口 10 处 JSON helper 与 Origin 校验）；42 包，41,428 行 | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
+| Cycle 1 | `0c95af810b` | 抽取 `internal/objectid`（收口 13 处 `^[0-9a-f]{24}$` 与多处 12B ID 生成）、`internal/secretbox`（统一 4 处 AES-256-GCM 密盒）、`httpapp.WriteJSON/ReadJSON/PublicOrigin`（收口 10 处 JSON helper 与 Origin 校验）；42 包，41,428 行 | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
+| Cycle 2 | `pending` | 抽取零内部依赖存储包 `internal/imagestore`（S3 SigV4 / 目录 / 内存实现及环境变量装载，497 行），`internal/projects` 通过兼容别名保持接口无损并拆分 `projects.go`（743→326 行）为 `projects.go` + `tree.go`（289 行）+ `snapshot.go`（143 行）；43 包，7,423 行 | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |

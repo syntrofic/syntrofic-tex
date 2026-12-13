@@ -1,4 +1,4 @@
-package projects
+package imagestore
 
 import (
 	"fmt"
@@ -16,19 +16,19 @@ const (
 	envImageStoreDir = "SYNTROFIC_TEX_IMAGE_STORE_DIR"
 )
 
-// ImageStoreFromEnv builds the private image store from process environment.
+// FromEnv builds the private image store from process environment.
 // Production uses path-style S3 (s3lite). SYNTROFIC_TEX_IMAGE_STORE_DIR is a
 // local fixture for tests.
-func ImageStoreFromEnv() (*ImageStore, error) {
+func FromEnv() (*Store, error) {
 	cfg, err := s3ConfigFromEnv()
 	if err != nil {
 		return nil, err
 	}
 	if cfg != nil {
-		return NewS3ImageStore(*cfg)
+		return NewS3(*cfg)
 	}
 	if dir := strings.TrimSpace(os.Getenv(envImageStoreDir)); dir != "" {
-		return NewDirectoryImageStore(dir)
+		return NewDirectory(dir)
 	}
 	return nil, nil
 }

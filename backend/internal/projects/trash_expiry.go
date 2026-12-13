@@ -172,7 +172,7 @@ func (s *Service) retireProjectImage(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if !inUse {
-		if err := s.images.remove(ctx, id); err != nil {
+		if err := s.images.Remove(ctx, id); err != nil {
 			_, retryErr := tx.ExecContext(ctx, `UPDATE syntrofic_tex.project_image_retirements
 				SET next_attempt_at=CURRENT_TIMESTAMP+interval '15 minutes' WHERE object_id=$1`, id)
 			if retryErr == nil {

@@ -27,7 +27,7 @@ func (s *Service) PrepareLegacyAttachment(ctx context.Context, key, filename str
 	if dryRun {
 		return LegacyAttachment{ContentType: contentType}, nil
 	}
-	object, err := s.images.save(ctx, key, filename, data)
+	object, err := s.images.Save(ctx, key, filename, data)
 	result := LegacyAttachment{ContentType: contentType, ImageObject: object}
 	if err != nil {
 		return result, err

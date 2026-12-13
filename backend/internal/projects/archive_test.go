@@ -200,9 +200,9 @@ func TestProjectZIPArchiveImport(t *testing.T) {
 	if err != nil || binaryCount != 1 || referenceCount != 1 {
 		t.Fatalf("unexpected attachment storage %d %d %v", binaryCount, referenceCount, err)
 	}
-	mock.mu.Lock()
+	mock.Lock()
 	imageVerified := mock.Writes == 1 && bytes.Equal(mock.Objects[imageFixtureID], pngData.Bytes())
-	mock.mu.Unlock()
+	mock.Unlock()
 	if !imageVerified {
 		t.Fatal("private object did not preserve uploaded bytes")
 	}
@@ -213,17 +213,17 @@ func TestProjectZIPArchiveImport(t *testing.T) {
 	}
 
 	// Verify compensation on upload rollback independently of the committed object.
-	mock.mu.Lock()
+	mock.Lock()
 	mock.FailRead = true
 	mock.SaveID = "12345678-1234-4abc-8abc-123456789abd"
-	mock.mu.Unlock()
+	mock.Unlock()
 	failed := doUpload(archive)
 	if failed.Code != 503 {
 		t.Fatalf("failed private verification: %d %s", failed.Code, failed.Body.String())
 	}
-	mock.mu.Lock()
+	mock.Lock()
 	imageCleaned := len(mock.Objects) == 1 && bytes.Equal(mock.Objects[imageFixtureID], pngData.Bytes())
-	mock.mu.Unlock()
+	mock.Unlock()
 	if !imageCleaned {
 		t.Fatal("failed archive left its staged image")
 	}

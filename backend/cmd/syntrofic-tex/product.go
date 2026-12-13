@@ -23,6 +23,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/imagestore"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/notifications"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/openin"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
@@ -355,7 +356,7 @@ func newProjects(db *sql.DB) (*projects.Service, error) {
 		return nil, fmt.Errorf("configure TeX Live profiles: %w", err)
 	}
 	service := projects.New(db)
-	images, err := projects.ImageStoreFromEnv()
+	images, err := imagestore.FromEnv()
 	if err != nil {
 		return nil, fmt.Errorf("configure private project image storage: %w", err)
 	}

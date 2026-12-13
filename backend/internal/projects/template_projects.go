@@ -198,7 +198,7 @@ func (s *Service) StoreTemplatePreview(ctx context.Context, key, filename string
 	if s.images == nil {
 		return "", ErrImageStoreUnavailable
 	}
-	return s.images.save(ctx, key, filename, data)
+	return s.images.Save(ctx, key, filename, data)
 }
 
 func (s *Service) ReadTemplatePreview(ctx context.Context, objectID string) ([]byte, error) {
