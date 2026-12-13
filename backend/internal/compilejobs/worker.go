@@ -71,7 +71,9 @@ func (w *compileWorker) Work(ctx context.Context, job *river.Job[compileArgs]) e
 }
 
 func (w *compileWorker) execute(ctx context.Context, input Input) (Result, error) {
-	if err := resolveSnapshotImages(ctx, w.service.projects, &input.Snapshot); err != nil {
+	if se, ok := w.executor.(StreamingImageExecutor); ok && se.StreamsSnapshotImages() {
+		input.ResolveImage = w.service.projects.ResolveImage
+	} else if err := resolveSnapshotImages(ctx, w.service.projects, &input.Snapshot); err != nil {
 		return Result{}, err
 	}
 	result, err := w.executor.Compile(ctx, input)

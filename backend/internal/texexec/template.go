@@ -32,7 +32,7 @@ func (e *Executor) WithTemplatePreviews(ctx context.Context, image string) (*Tem
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if _, err := e.docker(ctx, "image", "inspect", "--format", "{{.ID}}", image); err != nil {
+	if err := e.api().imageExists(ctx, image); err != nil {
 		return nil, fmt.Errorf("pinned Poppler image must be present locally: %w", err)
 	}
 	return &TemplateExecutor{Executor: e, popplerImage: image}, nil
@@ -58,8 +58,8 @@ func (e *TemplateExecutor) RenderTemplatePreviews(ctx context.Context, pdf []byt
 		return nil, nil, err
 	}
 	defer os.RemoveAll(directory)
-	archive, err := e.runSandboxInImage(ctx, directory, 30*time.Second, 8<<20,
-		e.popplerImage, "65534:65534", "/bin/sh", "-c", templatePreviewScript)
+	archive, err := e.runSandboxTiered(ctx, directory, 30*time.Second, 8<<20,
+		e.popplerImage, "65534:65534", tierLightTool(), "/bin/sh", "-c", templatePreviewScript)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -124,6 +124,50 @@ func (w *syncWorker) Work(ctx context.Context, job *river.Job[syncArgs]) error {
 	return river.RecordOutput(ctx, syncResult{Available: true, Positions: positions})
 }
 
+func (s *Service) evalSyncDirect(ctx context.Context, userID, projectID, buildID string, query SyncQuery) (syncResult, error) {
+	var input, syncMap []byte
+	err := s.db.QueryRowContext(ctx, `SELECT b.input, a.content`+readableArtifacts+`
+		AND a.name = 'output.synctex.gz'`, buildID, projectID, userID).Scan(&input, &syncMap)
+	if errors.Is(err, sql.ErrNoRows) {
+		return syncResult{}, nil
+	}
+	if err != nil {
+		return syncResult{}, errors.New("cannot load SyncTeX input")
+	}
+	var captured struct {
+		Snapshot struct {
+			Files []struct {
+				Kind string
+				Path string
+			}
+		}
+	}
+	if err := json.Unmarshal(input, &captured); err != nil {
+		return syncResult{}, errors.New("invalid SyncTeX snapshot")
+	}
+	documents := make(map[string]bool)
+	for _, file := range captured.Snapshot.Files {
+		if file.Kind == "doc" {
+			documents[file.Path] = true
+		}
+	}
+	if query.File != "" && !documents[query.File] {
+		return syncResult{}, nil
+	}
+	positions, err := EvalSyncTeX(syncMap, query)
+	if err != nil {
+		return syncResult{}, errors.New("SyncTeX execution failed")
+	}
+	code := make([]CodePosition, 0, len(positions.Code))
+	for _, item := range positions.Code {
+		if documents[item.File] {
+			code = append(code, item)
+		}
+	}
+	positions.Code = code
+	return syncResult{Available: true, Positions: positions}, nil
+}
+
 func (s *Service) syncHTTP(fromCode bool) func(http.ResponseWriter, *http.Request, string) {
 	return func(w http.ResponseWriter, r *http.Request, userID string) {
 		params := r.URL.Query()
@@ -137,15 +181,10 @@ func (s *Service) syncHTTP(fromCode bool) func(http.ResponseWriter, *http.Reques
 			writeHTTPError(w, err)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		payload := syncArgs{BuildID: buildID, ProjectID: projectID, UserID: userID, Query: query}
-		var result syncResult
-		if err := s.runTool(ctx, syncQueue, payload, &result); err != nil {
-			writeHTTPError(w, err)
-			return
-		}
-		if _, err := s.get(r.Context(), userID, projectID, buildID); err != nil {
+		result, err := s.evalSyncDirect(ctx, userID, projectID, buildID, query)
+		if err != nil {
 			writeHTTPError(w, err)
 			return
 		}

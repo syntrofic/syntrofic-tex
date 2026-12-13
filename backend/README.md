@@ -132,7 +132,9 @@ Zotero 和 Mendeley 各自设置客户端 ID 和密钥，主服务会在账户�
 
 ## 编译 worker
 
-在本地 Linux 或 Linux 虚拟机配置 Docker 与 gVisor `runsc`，提前拉取 [固定 TeX Live 镜像](../prototypes/compile-sandbox/README.md)。使用与主服务相同的 PostgreSQL 数据库，通过 `go run ./cmd/syntrofic-tex worker` 启动编译进程。默认 Docker socket 为 `/var/run/docker.sock`，可以通过 `SYNTROFIC_TEX_DOCKER_SOCKET` 指定本地 Unix socket。使用 `SYNTROFIC_TEX_COMPILE_CONCURRENCY` 调整并行任务数，默认 2。
+在本地 Linux 或 Linux 虚拟机配置 Docker 与 gVisor `runsc`，提前拉取 [固定 TeX Live 镜像](../prototypes/compile-sandbox/README.md)。使用与主服务相同的 PostgreSQL 数据库，通过 `go run ./cmd/syntrofic-tex worker`（或合进程 `all`）启动编译调度。默认 Docker socket 为 `/var/run/docker.sock`（通过纯 Go Docker Engine Unix Socket 直连与 `stdin`/`stdout` TAR 流传输），可以通过 `SYNTROFIC_TEX_DOCKER_SOCKET` 指定本地 Unix socket。使用 `SYNTROFIC_TEX_COMPILE_CONCURRENCY` 调整并行任务数（默认 `2`），同时 worker 根据 `/proc/meminfo` `MemAvailable` 自适应限流并发沙箱。
+
+可选并发与内存调优变量：`SYNTROFIC_TEX_WARM_POOL_SIZE`（一次性 `runsc` 待命池大小，默认 `1`，设 `0` 关闭）、`SYNTROFIC_TEX_SANDBOX_MEMORY_MB`（标准 `pdflatex`/`latex` 内存上限 MB，默认 `512`）、`SYNTROFIC_TEX_SANDBOX_HEAVY_MEMORY_MB`（`xelatex`/`lualatex`/Python 内存上限 MB，默认 `768`）、`SYNTROFIC_TEX_MIN_FREE_MEMORY_MB`（开启并发沙箱前需保留的系统可用内存下限 MB，默认 `256`）、`SYNTROFIC_TEX_FONT_CACHE_DIR`（只读预热 `lualatex` 字体缓存目录）及 `SYNTROFIC_TEX_DISABLE_FONT_CACHE=true`。
 
 `SYNTROFIC_TEX_COMPILE_TIMEOUT_SECONDS` 设置 TeX 执行时限，默认与自托管上游相同，为 180 秒。主服务和 worker 使用相同配置，队列保存任务提交时的值，浏览器与 MCP 等待状态时另留出沙箱准备和收尾时间。
 

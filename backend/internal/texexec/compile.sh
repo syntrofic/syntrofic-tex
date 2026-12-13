@@ -6,7 +6,9 @@ stop_first=$4
 line_errors=$5
 
 mkdir -p /work/project /work/result
-cp -a /input/. /work/project/
+if [ -d /input ]; then
+  cp -a /input/. /work/project/
+fi
 if [ -d /converted ]; then
   cp -a /converted/. /work/project/
 fi

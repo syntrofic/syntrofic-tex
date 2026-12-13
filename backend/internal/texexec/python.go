@@ -44,7 +44,7 @@ func (e *Executor) CheckPython(ctx context.Context, image string) error {
 	}
 	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if _, err := e.docker(probe, "image", "inspect", "--format", "{{.ID}}", "--", image); err != nil {
+	if err := e.api().imageExists(probe, image); err != nil {
 		return fmt.Errorf("pinned Python image must be present locally: %w", err)
 	}
 	e.pythonImage = image
@@ -72,8 +72,11 @@ func (e *Executor) RunPython(ctx context.Context, input compilejobs.PythonInput,
 		user = "tex"
 	}
 	logs := &pythonLogStream{publish: publish}
-	output, err := e.runSandboxCustom(ctx, directory, pythonDuration, pythonArchiveBytes, image, user, logs,
-		[]string{"--tmpfs", "/project:size=192m,mode=1777,nosuid,nodev,noexec", "--env", "HOME=/tmp"},
+	output, err := e.runSandboxCustom(ctx, directory, pythonDuration, pythonArchiveBytes, image, user, tierPythonTool(), logs,
+		sandboxExtra{
+			tmpfs: map[string]string{"/project": "rw,nosuid,nodev,noexec,size=192m,mode=1777"},
+			env:   []string{"HOME=/tmp"},
+		},
 		"python3", "-I", "-u", "-B", "-c", pythonScript, input.Script)
 	if err != nil {
 		return compilejobs.PythonResult{}, err

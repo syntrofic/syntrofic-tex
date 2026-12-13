@@ -43,66 +43,120 @@ type pngCandidate struct {
 	key  pngCacheKey
 }
 
-func (e *Executor) optimizePNG(ctx context.Context, config texprofiles.PNG, snapshot projects.Snapshot, directory string) ([]string, error) {
+type pngPlan struct {
+	cached   map[string]pngCacheKey
+	fallback map[string][]byte
+}
+
+func (p *pngPlan) lookup(cache *pngCache, filePath string) ([]byte, bool) {
+	if p == nil {
+		return nil, false
+	}
+	if raw, ok := p.fallback[filePath]; ok {
+		return raw, true
+	}
+	if key, ok := p.cached[filePath]; ok {
+		if raw := cache.get(key); raw != nil {
+			return raw, true
+		}
+	}
+	return nil, false
+}
+
+func (e *Executor) preparePNGOverlays(
+	ctx context.Context,
+	config texprofiles.PNG,
+	snapshot projects.Snapshot,
+	resolve func(context.Context, projects.SnapshotFile) ([]byte, error),
+) (*pngPlan, error) {
+	plan := &pngPlan{
+		cached:   make(map[string]pngCacheKey),
+		fallback: make(map[string][]byte),
+	}
 	candidates := make(map[string]pngCandidate)
 	args := []string{"-c", pngConverter, "png2pdf"}
-	overlay := filepath.Join(directory, "converted")
+	var conversionDir, inputDir string
+	defer func() {
+		if conversionDir != "" {
+			_ = os.RemoveAll(conversionDir)
+		}
+	}()
+
 	for i, file := range snapshot.Files {
-		if !strings.EqualFold(path.Ext(file.Path), ".png") || len(file.Content) < config.MinBytes {
+		if !strings.EqualFold(path.Ext(file.Path), ".png") {
 			continue
 		}
-		if slow, xdpi, ydpi := inspectPNG(file.Content); slow {
-			candidate := pngCandidate{path: filepath.FromSlash(file.Path), key: pngCacheKey{
-				project: snapshot.ProjectID, converter: config.Image, source: sha256.Sum256(file.Content),
-			}}
-			if optimized := e.pngCache.get(candidate.key); optimized != nil {
-				if err := writePNGConversion(overlay, candidate.path, optimized); err != nil {
-					return nil, err
-				}
+		content, err := resolveSnapshotFile(ctx, file, resolve)
+		if err != nil {
+			return nil, err
+		}
+		if len(content) < config.MinBytes {
+			continue
+		}
+		if slow, xdpi, ydpi := inspectPNG(content); slow {
+			key := pngCacheKey{
+				project: snapshot.ProjectID, converter: config.Image, source: sha256.Sum256(content),
+			}
+			if e.pngCache.has(key) {
+				plan.cached[file.Path] = key
 				continue
 			}
+			if conversionDir == "" {
+				conversionDir, err = os.MkdirTemp("", "syntrofic-tex-png-")
+				if err != nil {
+					return nil, err
+				}
+				inputDir = filepath.Join(conversionDir, "input")
+				if err := os.Mkdir(inputDir, 0755); err != nil {
+					return nil, err
+				}
+			}
 			name := fmt.Sprintf("%d.png", i)
-			candidates[name] = candidate
+			if err := os.WriteFile(filepath.Join(inputDir, name), content, 0644); err != nil {
+				return nil, err
+			}
+			candidates[name] = pngCandidate{path: file.Path, key: key}
 			args = append(args, fmt.Sprintf("%s:%ddpix%ddpi", name, xdpi, ydpi))
 		}
 	}
 	if len(candidates) > 0 {
-		if err := e.convertPNGs(ctx, config, directory, overlay, candidates, args); err != nil {
+		output, err := e.runSandboxTiered(ctx, conversionDir, 18*time.Second, maxInputBytes/4,
+			config.Image, "65534:65534", tierLightTool(), "/bin/sh", args...)
+		if err != nil {
 			return nil, err
 		}
-	}
-	if _, err := os.Stat(overlay); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	return []string{"--mount", "type=bind,source=" + overlay + ",target=/converted,readonly"}, nil
-}
-
-func (e *Executor) convertPNGs(ctx context.Context, config texprofiles.PNG, directory, overlay string, candidates map[string]pngCandidate, args []string) error {
-	conversion, err := os.MkdirTemp("", "syntrofic-tex-png-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(conversion)
-	input := filepath.Join(conversion, "input")
-	if err := os.Mkdir(input, 0755); err != nil {
-		return err
-	}
-	for name, candidate := range candidates {
-		if err := os.Link(filepath.Join(directory, "input", candidate.path), filepath.Join(input, name)); err != nil {
-			return err
+		if len(output) > 0 {
+			err = readPNGArchive(output, candidates, func(candidate pngCandidate, data []byte) error {
+				e.pngCache.put(candidate.key, data)
+				if e.pngCache.has(candidate.key) {
+					plan.cached[candidate.path] = candidate.key
+				} else {
+					plan.fallback[candidate.path] = data
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
-	output, err := e.runSandboxInImage(ctx, conversion, 18*time.Second, maxInputBytes/4,
-		config.Image, "65534:65534", "/bin/sh", args...)
-	if err != nil || len(output) == 0 {
-		return err
+	if len(plan.cached) == 0 && len(plan.fallback) == 0 {
+		return nil, nil
 	}
-	return e.unpackPNGConversions(output, overlay, candidates)
+	return plan, nil
 }
 
 func (e *Executor) unpackPNGConversions(archive []byte, overlay string, candidates map[string]pngCandidate) error {
+	return readPNGArchive(archive, candidates, func(candidate pngCandidate, data []byte) error {
+		if err := writePNGConversion(overlay, candidate.path, data); err != nil {
+			return err
+		}
+		e.pngCache.put(candidate.key, data)
+		return nil
+	})
+}
+
+func readPNGArchive(archive []byte, candidates map[string]pngCandidate, onFile func(candidate pngCandidate, data []byte) error) error {
 	reader := tar.NewReader(bytes.NewReader(archive))
 	for {
 		header, err := reader.Next()
@@ -122,10 +176,9 @@ func (e *Executor) unpackPNGConversions(archive []byte, overlay string, candidat
 		if err != nil || !bytes.HasPrefix(data, []byte("%PDF-")) {
 			return errors.New("PNG conversion did not produce a PDF")
 		}
-		if err := writePNGConversion(overlay, candidate.path, data); err != nil {
+		if err := onFile(candidate, data); err != nil {
 			return err
 		}
-		e.pngCache.put(candidate.key, data)
 	}
 }
 

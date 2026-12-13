@@ -45,7 +45,7 @@ func (s *Service) compileProject(ctx context.Context, userID, projectID string, 
 	if result.Status != "" {
 		return result, nil
 	}
-	id, err := s.submit(ctx, userID, input, allowCached)
+	current, err := s.submitAndWait(ctx, userID, input, allowCached)
 	switch {
 	case errors.Is(err, errUnsupportedImage):
 		result.Status = StatusError
@@ -53,17 +53,11 @@ func (s *Service) compileProject(ctx context.Context, userID, projectID string, 
 	case errors.Is(err, errBusy):
 		result.Status = "too-recently-compiled"
 		return result, nil
-	case err != nil:
-		return result, err
-	}
-	waitCtx, cancel := context.WithTimeout(ctx, s.compileWaitTimeout(input))
-	defer cancel()
-	current, err := s.wait(waitCtx, userID, projectID, id)
-	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		result.BuildID, result.Status = id, StatusTimedOut
+	case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+		active, _ := s.latestActiveForUser(ctx, userID, projectID)
+		result.BuildID, result.Status = active.ID, StatusTimedOut
 		return result, nil
-	}
-	if err != nil {
+	case err != nil:
 		return result, err
 	}
 	result.BuildID, result.Status = current.ID, current.Status

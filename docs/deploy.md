@@ -66,7 +66,7 @@ export SYNTROFIC_TEX_FRONTEND_DIR=/srv/syntrofic-tex/current/frontend
 # 或在 serve 上设置 SYNTROFIC_TEX_EMBED_WORKER=true ./syntrofic-tex serve
 ```
 
-`serve` 与 `all` 默认监听 `127.0.0.1:8080`。`SYNTROFIC_TEX_ADDR` 可改监听地址。`worker` 与 `all` 连接本机 Docker。未设置 `SYNTROFIC_TEX_DOCKER_SOCKET` 时使用 `/var/run/docker.sock`。若设置该变量，值必须是绝对路径。可通过 `SYNTROFIC_TEX_DB_MAX_OPEN_CONNS`（默认 `16`）和 `SYNTROFIC_TEX_DB_MAX_IDLE_CONNS`（默认 `4`）调节 PostgreSQL 连接池上限，并可选配置 `GOMEMLIMIT`（例如 `GOMEMLIMIT=384MiB`）约束小内存主机上的 Go 堆峰值。
+`serve` 与 `all` 默认监听 `127.0.0.1:8080`。`SYNTROFIC_TEX_ADDR` 可改监听地址。`worker` 与 `all` 通过纯 Go Docker Engine Unix Socket 客户端连接本机 Docker（默认 `/var/run/docker.sock`，设置 `SYNTROFIC_TEX_DOCKER_SOCKET` 必须为绝对路径）。可通过 `SYNTROFIC_TEX_DB_MAX_OPEN_CONNS`（默认 `16`）和 `SYNTROFIC_TEX_DB_MAX_IDLE_CONNS`（默认 `4`）调节 PostgreSQL 连接池上限，配置 `GOMEMLIMIT`（例如 `GOMEMLIMIT=384MiB`）约束小内存主机上的 Go 堆峰值；多用户并发沙箱可通过 `SYNTROFIC_TEX_WARM_POOL_SIZE`（默认 `1`）、`SYNTROFIC_TEX_SANDBOX_MEMORY_MB`（标准 TeX 默认 `512`）、`SYNTROFIC_TEX_SANDBOX_HEAVY_MEMORY_MB`（XeLaTeX/LuaLaTeX/Python 默认 `768`）、`SYNTROFIC_TEX_MIN_FREE_MEMORY_MB`（自适应并发最低预留空闲内存，默认 `256`）与 `SYNTROFIC_TEX_FONT_CACHE_DIR`（默认 `$TMPDIR/syntrofic-tex-fontcache`）按主机资源调优。
 
 使用 systemd 时可安装 `deploy/systemd/syntrofic-tex.service` + `deploy/systemd/syntrofic-tex-worker.service`（双进程），或安装 `deploy/systemd/syntrofic-tex-all.service`（单进程合并模式）。特别注意：`worker` 与 `all` 单元**不能**开启 `PrivateTmp`——compile worker 把编译输入暂存在临时目录并 bind mount 进 Docker 沙箱，私有 `/tmp` 命名空间会让 Docker 守护进程看不到这些文件，表现为每次编译都报 `compile executor temporarily unavailable`。
 

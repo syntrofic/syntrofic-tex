@@ -100,7 +100,7 @@ func (s *Service) compileHTTP(w http.ResponseWriter, r *http.Request, userID str
 	// previous successful result for identical input. ColdCompile stays the
 	// escape hatch the editor's "recompile from scratch" action sets.
 	allowCache := !input.ColdCompile
-	id, err := s.submit(r.Context(), userID, input, allowCache)
+	completed, err := s.submitAndWait(r.Context(), userID, input, allowCache)
 	if errors.Is(err, errUnsupportedImage) {
 		writeJSON(w, response{Status: StatusError})
 		return
@@ -109,15 +109,9 @@ func (s *Service) compileHTTP(w http.ResponseWriter, r *http.Request, userID str
 		writeJSON(w, response{Status: "too-recently-compiled"})
 		return
 	}
-	if err != nil {
-		writeHTTPError(w, err)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.compileWaitTimeout(input))
-	defer cancel()
-	completed, err := s.wait(ctx, userID, projectID, id)
 	if errors.Is(err, context.DeadlineExceeded) && r.Context().Err() == nil {
-		writeJSON(w, response{Status: StatusTimedOut, BuildID: id})
+		current, _ := s.latestActiveForUser(r.Context(), userID, projectID)
+		writeJSON(w, response{Status: StatusTimedOut, BuildID: current.ID})
 		return
 	}
 	if err != nil {

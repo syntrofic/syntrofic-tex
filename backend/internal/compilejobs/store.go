@@ -34,9 +34,38 @@ type build struct {
 func (b build) active() bool { return b.Status == statusQueued || b.Status == statusRunning }
 
 func (s *Service) submit(ctx context.Context, userID string, input Input, allowCache bool) (string, error) {
+	id, _, err := s.submitOrCoalesce(ctx, userID, input, allowCache, false)
+	return id, err
+}
+
+func (s *Service) submitAndWait(ctx context.Context, userID string, input Input, allowCache bool) (build, error) {
+	id, coalesced, err := s.submitOrCoalesce(ctx, userID, input, allowCache, allowCache)
+	if err != nil {
+		return build{}, err
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, s.compileWaitTimeout(input))
+	defer cancel()
+	completed, err := s.wait(waitCtx, userID, input.Snapshot.ProjectID, id)
+	if err != nil {
+		return build{}, err
+	}
+	if !coalesced {
+		return completed, nil
+	}
+	if ctx.Err() != nil {
+		return build{}, ctx.Err()
+	}
+	ownID, _, err := s.submitOrCoalesce(ctx, userID, input, allowCache, false)
+	if err != nil {
+		return build{}, err
+	}
+	return s.wait(waitCtx, userID, input.Snapshot.ProjectID, ownID)
+}
+
+func (s *Service) submitOrCoalesce(ctx context.Context, userID string, input Input, allowCache, coalesce bool) (string, bool, error) {
 	execution, ok := s.projects.CompileProfiles().Execution(input.Snapshot.ImageName, input.Snapshot.Compiler, input.Snapshot.Png2PDF && !input.Draft)
 	if !ok {
-		return "", errUnsupportedImage
+		return "", false, errUnsupportedImage
 	}
 	input.Execution = execution
 	input.TimeoutSeconds = input.Snapshot.CompileTimeoutSeconds
@@ -52,31 +81,29 @@ func (s *Service) submit(ctx context.Context, userID string, input Input, allowC
 	}
 	auxKey, err := auxiliaryKey(input)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	data, err := json.Marshal(input)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	// Bump the cache version if the bundled engine or output semantics change.
-	previewInput := input
-	previewInput.ColdCompile = false
-	previewData := data
-	if input.ColdCompile {
-		previewData, err = json.Marshal(previewInput)
-		if err != nil {
-			return "", err
-		}
+	cacheKey, err := previewKeyHash(input)
+	if err != nil {
+		return "", false, err
 	}
-	cacheKey := previewKey(previewData)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer tx.Rollback()
 	projectID := input.Snapshot.ProjectID
 	if err := lockMembership(ctx, tx, userID, projectID); err != nil {
-		return "", err
+		return "", false, err
+	}
+	// Serialize concurrent submissions for the same project revision so stampeding
+	// collaborators see the first transaction's row and coalesce onto one build.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, projectID, cacheKey); err != nil {
+		return "", false, err
 	}
 	if allowCache {
 		var id string
@@ -85,10 +112,26 @@ func (s *Service) submit(ctx context.Context, userID string, input Input, allowC
 			WHERE project_id = $1 AND user_id = $2 AND cache_key = $3 AND status = 'success'
 			ORDER BY finished_at DESC LIMIT 1`, projectID, userID, cacheKey).Scan(&id)
 		if err == nil {
-			return id, tx.Commit()
+			return id, false, tx.Commit()
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return "", err
+			return "", false, err
+		}
+		var donorID string
+		err = tx.QueryRowContext(ctx, `
+			SELECT b.id FROM syntrofic_tex.compile_builds b
+			WHERE b.project_id = $1 AND b.cache_key = $2 AND b.status = 'success'
+			ORDER BY b.finished_at DESC LIMIT 1
+			FOR SHARE SKIP LOCKED`, projectID, cacheKey).Scan(&donorID)
+		if err == nil {
+			clonedID, err := cloneCachedBuildTx(ctx, tx, donorID, projectID, userID, input.Snapshot.Revision, data, cacheKey, auxKey)
+			if err != nil {
+				return "", false, err
+			}
+			return clonedID, false, tx.Commit()
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", false, err
 		}
 	}
 	// Close a stranded build before checking the active-build constraint. River
@@ -100,8 +143,65 @@ func (s *Service) submit(ctx context.Context, userID string, input Input, allowC
 		FROM syntrofic_tex.river_job r
 		WHERE b.project_id = $1 AND b.user_id = $2 AND b.status IN ('queued', 'running')
 		  AND r.id = b.river_job_id AND r.state IN ('completed', 'discarded', 'cancelled')`, projectID, userID); err != nil {
-		return "", err
+		return "", false, err
 	}
+
+	var activeID, activeStatus string
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, status FROM syntrofic_tex.compile_builds
+		WHERE project_id = $1 AND user_id = $2 AND status IN ('queued', 'running')
+		FOR UPDATE`, projectID, userID).Scan(&activeID, &activeStatus)
+	if err == nil {
+		if activeStatus == statusRunning {
+			return "", false, errBusy
+		}
+		// Replace an unstarted queued snapshot in-place so the worker runs the latest edit.
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE syntrofic_tex.compile_builds
+			   SET revision = $2, input = $3, cache_key = $4, auxiliary_key = $5
+			 WHERE id = $1 AND status = 'queued'`, activeID, input.Snapshot.Revision, data, cacheKey, auxKey); err != nil {
+			return "", false, err
+		}
+		return activeID, false, tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", false, err
+	}
+
+	if coalesce && allowCache {
+		var inflightID string
+		err = tx.QueryRowContext(ctx, `
+			SELECT b.id FROM syntrofic_tex.compile_builds b
+			WHERE b.project_id = $1 AND b.user_id <> $2 AND b.cache_key = $3
+			  AND b.status IN ('queued', 'running')
+			ORDER BY (b.status = 'running') DESC, b.created_at ASC LIMIT 1`, projectID, userID, cacheKey).Scan(&inflightID)
+		if err == nil && inflightID != "" {
+			return inflightID, true, tx.Commit()
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", false, err
+		}
+	}
+
+	var hasWarmAux bool
+	var recentUserBuilds int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM syntrofic_tex.compile_auxiliaries WHERE project_id = $1 AND user_id = $2 AND source_key = $3),
+			(SELECT count(*) FROM syntrofic_tex.compile_builds WHERE user_id = $2 AND created_at > CURRENT_TIMESTAMP - interval '60 seconds')`,
+		projectID, userID, auxKey).Scan(&hasWarmAux, &recentUserBuilds); err != nil {
+		return "", false, err
+	}
+	priority := 2
+	switch {
+	case recentUserBuilds >= 6 || (input.ColdCompile && recentUserBuilds >= 3):
+		priority = 4
+	case recentUserBuilds >= 3:
+		priority = 3
+	case !input.ColdCompile && (input.Draft || hasWarmAux):
+		priority = 1
+	}
+
 	var random [12]byte
 	rand.Read(random[:])
 	buildID := hex.EncodeToString(random[:])
@@ -112,26 +212,77 @@ func (s *Service) submit(ctx context.Context, userID string, input Input, allowC
 		ON CONFLICT (project_id, user_id) WHERE status IN ('queued', 'running') DO NOTHING
 		RETURNING id`, buildID, projectID, userID, input.Snapshot.Revision, data, cacheKey, auxKey).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", errBusy
+		return "", false, errBusy
 	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	job, err := s.queue.InsertTx(ctx, tx, compileArgs{BuildID: id, TimeoutSeconds: input.TimeoutSeconds}, &river.InsertOpts{Queue: queueName, MaxAttempts: 3})
+	job, err := s.queue.InsertTx(ctx, tx, compileArgs{BuildID: id, TimeoutSeconds: input.TimeoutSeconds}, &river.InsertOpts{
+		Queue: queueName, MaxAttempts: 3, Priority: priority,
+	})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE syntrofic_tex.compile_builds SET river_job_id = $1 WHERE id = $2`, job.Job.ID, id); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return id, tx.Commit()
+	return id, false, tx.Commit()
 }
 
-func previewKey(input []byte) string {
+func cloneCachedBuildTx(ctx context.Context, tx *sql.Tx, donorID, projectID, userID string, revision int64, inputData []byte, cacheKey, auxKey string) (string, error) {
+	var random [12]byte
+	rand.Read(random[:])
+	newID := hex.EncodeToString(random[:])
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO syntrofic_tex.compile_builds
+			(id, project_id, user_id, revision, input, cache_key, auxiliary_key, status, started_at, finished_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'success', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+		newID, projectID, userID, revision, inputData, cacheKey, auxKey); err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO syntrofic_tex.compile_artifacts (build_id, name, content, sha256)
+		SELECT $1, name, content, sha256 FROM syntrofic_tex.compile_artifacts WHERE build_id = $2`,
+		newID, donorID); err != nil {
+		return "", err
+	}
+	if err := pruneUserBuildsTx(ctx, tx, projectID, userID); err != nil {
+		return "", err
+	}
+	return newID, nil
+}
+
+func pruneUserBuildsTx(ctx context.Context, tx *sql.Tx, projectID, userID string) error {
+	_, err := tx.ExecContext(ctx, `
+		DELETE FROM syntrofic_tex.compile_builds
+		 WHERE project_id = $1 AND user_id = $2
+		   AND status NOT IN ('queued', 'running')
+		   AND id NOT IN (
+		       SELECT id FROM (
+		           (SELECT id FROM syntrofic_tex.compile_builds
+		             WHERE project_id = $1 AND user_id = $2
+		               AND status NOT IN ('queued', 'running')
+		             ORDER BY finished_at DESC NULLS LAST, created_at DESC, id DESC
+		             LIMIT 3)
+		           UNION
+		           (SELECT id FROM syntrofic_tex.compile_builds
+		             WHERE project_id = $1 AND user_id = $2
+		               AND status = 'success'
+		             ORDER BY finished_at DESC NULLS LAST, created_at DESC, id DESC
+		             LIMIT 1)
+		       ) retained
+		   )`, projectID, userID)
+	return err
+}
+
+func previewKeyHash(input Input) (string, error) {
+	input.ColdCompile = false
 	hash := sha256.New()
-	hash.Write([]byte("tex-sandbox-v2\x00"))
-	hash.Write(input)
-	return hex.EncodeToString(hash.Sum(nil))
+	hash.Write([]byte("tex-sandbox-v3\x00"))
+	if err := json.NewEncoder(hash).Encode(input); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func (s *Service) clearPreview(ctx context.Context, userID, projectID string) error {
@@ -147,7 +298,7 @@ func (s *Service) clearPreview(ctx context.Context, userID, projectID string) er
 	// while leaving old build identifiers and their authorized downloads valid.
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE syntrofic_tex.compile_builds SET cache_key = NULL, auxiliary_key = NULL
-		WHERE project_id = $1 AND user_id = $2 AND cache_key IS NOT NULL`, projectID, userID); err != nil {
+		WHERE project_id = $1 AND cache_key IS NOT NULL`, projectID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -182,6 +333,17 @@ func (s *Service) get(ctx context.Context, userID, projectID, buildID string) (b
 		    AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
 		LEFT JOIN syntrofic_tex.river_job r ON r.id = b.river_job_id
 		WHERE b.id = $1 AND b.project_id = $2`, buildID, projectID, userID).Scan(
+		&current.ID, &current.UserID, &current.Status, &current.Revision, &current.StartedAt, &current.FinishedAt)
+	return current, err
+}
+
+func (s *Service) latestActiveForUser(ctx context.Context, userID, projectID string) (build, error) {
+	var current build
+	err := s.db.QueryRowContext(ctx, `
+		SELECT b.id, b.user_id, b.status, b.revision, b.started_at, b.finished_at
+		FROM syntrofic_tex.compile_builds b
+		WHERE b.project_id = $1 AND b.user_id = $2 AND b.status IN ('queued', 'running')
+		LIMIT 1`, projectID, userID).Scan(
 		&current.ID, &current.UserID, &current.Status, &current.Revision, &current.StartedAt, &current.FinishedAt)
 	return current, err
 }
@@ -315,25 +477,7 @@ func (s *Service) finish(ctx context.Context, buildID string, attempt int, resul
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM syntrofic_tex.compile_builds
-		 WHERE project_id = $1 AND user_id = $2
-		   AND status NOT IN ('queued', 'running')
-		   AND id NOT IN (
-		       SELECT id FROM (
-		           (SELECT id FROM syntrofic_tex.compile_builds
-		             WHERE project_id = $1 AND user_id = $2
-		               AND status NOT IN ('queued', 'running')
-		             ORDER BY finished_at DESC NULLS LAST, created_at DESC, id DESC
-		             LIMIT 3)
-		           UNION
-		           (SELECT id FROM syntrofic_tex.compile_builds
-		             WHERE project_id = $1 AND user_id = $2
-		               AND status = 'success'
-		             ORDER BY finished_at DESC NULLS LAST, created_at DESC, id DESC
-		             LIMIT 1)
-		       ) retained
-		   )`, projectID, userID); err != nil {
+	if err := pruneUserBuildsTx(ctx, tx, projectID, userID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

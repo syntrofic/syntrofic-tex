@@ -5,62 +5,19 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"math"
-	"os"
 	"path"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 )
 
-const syncPDF = "/input/output.pdf"
-
-func (e *Executor) SyncTeX(ctx context.Context, query compilejobs.SyncQuery, syncMap []byte) (compilejobs.SyncPositions, error) {
+func (e *Executor) SyncTeX(_ context.Context, query compilejobs.SyncQuery, syncMap []byte) (compilejobs.SyncPositions, error) {
 	if len(syncMap) == 0 || len(syncMap) > maxOutputBytes {
 		return compilejobs.SyncPositions{}, errors.New("invalid SyncTeX artifact")
 	}
-	var args []string
-	if query.File != "" {
-		if !validPath(query.File) || query.Line < 0 || query.Column < 0 {
-			return compilejobs.SyncPositions{}, errors.New("invalid source position")
-		}
-		args = []string{"view", "-i", fmt.Sprintf("%d:%d:%s", query.Line, query.Column, query.File), "-o", syncPDF}
-	} else {
-		if query.Page <= 0 || !finite(query.H) || !finite(query.V) {
-			return compilejobs.SyncPositions{}, errors.New("invalid PDF position")
-		}
-		h := strconv.FormatFloat(query.H, 'f', -1, 64)
-		v := strconv.FormatFloat(query.V, 'f', -1, 64)
-		args = []string{"edit", "-o", fmt.Sprintf("%d:%s:%s:%s", query.Page, h, v, syncPDF)}
-	}
-	directory, err := os.MkdirTemp("", "syntrofic-tex-sync-")
-	if err != nil {
-		return compilejobs.SyncPositions{}, err
-	}
-	defer os.RemoveAll(directory)
-	input := filepath.Join(directory, "input")
-	if err := os.Mkdir(input, 0755); err != nil {
-		return compilejobs.SyncPositions{}, err
-	}
-	if err := os.WriteFile(filepath.Join(input, "output.synctex.gz"), syncMap, 0644); err != nil {
-		return compilejobs.SyncPositions{}, err
-	}
-	profile := e.profiles.Default()
-	for _, available := range e.profiles.Profiles() {
-		if available.Image == query.Execution.Image && available.User == query.Execution.User {
-			profile = available
-			break
-		}
-	}
-	output, err := e.runSandboxInImage(ctx, directory, 6*time.Second, 256<<10, profile.Image, profile.User, "synctex", args...)
-	if err != nil {
-		return compilejobs.SyncPositions{}, err
-	}
-	return parseSyncOutput(output, query.File != "")
+	return compilejobs.EvalSyncTeX(syncMap, query)
 }
 
 func parseSyncOutput(output []byte, fromCode bool) (compilejobs.SyncPositions, error) {

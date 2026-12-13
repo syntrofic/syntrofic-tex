@@ -2,6 +2,7 @@ package texexec
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -36,6 +37,7 @@ func TestSandboxCompileProfilesAndPNG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = executor.Close(context.Background()) })
 	executor.SetCompileProfiles(catalog)
 	if err := executor.Check(t.Context()); err != nil {
 		t.Fatal(err)
@@ -102,13 +104,9 @@ func TestSandboxCompileProfilesAndPNG(t *testing.T) {
 	if len(before) != 2 || len(after) != 2 || !bytes.Equal(before[1], after[1]) {
 		t.Fatalf("optimization changed the natural width: %q vs %q", before, after)
 	}
-	warm, err := stage(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(warm)
 	executor.socket = "/nonexistent/docker.sock"
-	if mount, err := executor.optimizePNG(t.Context(), catalog.PNG(), project, warm); err != nil || len(mount) == 0 {
+	executor.dockerAPI = newDockerAPIClient("/nonexistent/docker.sock")
+	if plan, err := executor.preparePNGOverlays(t.Context(), catalog.PNG(), project, nil); err != nil || plan == nil || len(plan.cached) == 0 {
 		t.Fatalf("a repeated compile reopened the converter sandbox: %v", err)
 	}
 }

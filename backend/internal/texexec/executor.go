@@ -5,14 +5,12 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -41,11 +39,21 @@ type Executor struct {
 	socket      string
 	pythonImage string
 	profiles    texprofiles.Catalog
+	dockerAPI   *dockerAPIClient
 	pngCache    pngCache
+	fonts       fontCache
+	pool        sandboxPool
+	gate        memoryGate
+	baseCtx     context.Context
+	cancelBase  context.CancelFunc
+	apiOnce     sync.Once
 	cleanupWG   sync.WaitGroup
 }
 
-var _ compilejobs.Executor = (*Executor)(nil)
+var (
+	_ compilejobs.Executor               = (*Executor)(nil)
+	_ compilejobs.StreamingImageExecutor = (*Executor)(nil)
+)
 
 var errOutputLimit = errors.New("sandbox output exceeds size limit")
 
@@ -60,7 +68,37 @@ func New(socket string) (*Executor, error) {
 	if !filepath.IsAbs(socket) || strings.ContainsAny(socket, "\r\n\x00") {
 		return nil, errors.New("Docker socket must be an absolute local Unix socket path")
 	}
-	return &Executor{socket: socket}, nil
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	return &Executor{
+		socket:     socket,
+		dockerAPI:  newDockerAPIClient(socket),
+		baseCtx:    baseCtx,
+		cancelBase: cancelBase,
+	}, nil
+}
+
+func (e *Executor) api() *dockerAPIClient {
+	e.apiOnce.Do(func() {
+		if e.dockerAPI == nil {
+			sock := e.socket
+			if sock == "" {
+				sock = DefaultSocket
+			}
+			e.dockerAPI = newDockerAPIClient(sock)
+		}
+	})
+	return e.dockerAPI
+}
+
+func (e *Executor) bgCtx() context.Context {
+	if e.baseCtx != nil {
+		return e.baseCtx
+	}
+	return context.Background()
+}
+
+func (e *Executor) StreamsSnapshotImages() bool {
+	return true
 }
 
 // SetCompileProfiles applies the same configured catalog used by the web process.
@@ -68,36 +106,36 @@ func (e *Executor) SetCompileProfiles(catalog texprofiles.Catalog) { e.profiles 
 
 // Close waits for asynchronous sandbox container removals launched by completed builds.
 func (e *Executor) Close(ctx context.Context) error {
+	if e.cancelBase != nil {
+		e.cancelBase()
+	}
+	api := e.api()
+	e.pool.close(ctx, api)
+	fontErr := e.fonts.wait(ctx)
+	e.pngCache.close()
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		e.cleanupWG.Wait()
 	}()
+	var cleanupErr error
 	select {
 	case <-done:
-		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		cleanupErr = ctx.Err()
 	}
+	api.closeIdle()
+	return errors.Join(fontErr, cleanupErr)
 }
 
 func (e *Executor) Check(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	var info struct {
-		OSType      string
-		Runtimes    map[string]json.RawMessage
-		MemoryLimit bool
-		SwapLimit   bool
-		CPUQuota    bool `json:"CpuCfsQuota"`
-		PidsLimit   bool
-	}
-	out, err := e.docker(ctx, "info", "--format", "{{json .}}")
+	api := e.api()
+	info, err := api.engineInfo(ctx)
 	if err != nil {
 		return fmt.Errorf("query local Docker capabilities: %w", err)
-	}
-	if err := json.Unmarshal(out, &info); err != nil {
-		return fmt.Errorf("parse Docker capabilities: %w", err)
 	}
 	if _, ok := info.Runtimes["runsc"]; !ok || info.OSType != "linux" {
 		return errors.New("gVisor runsc runtime on Linux is required")
@@ -106,15 +144,24 @@ func (e *Executor) Check(ctx context.Context) error {
 		return errors.New("Docker Engine must honor memory, swap, CPU and PID limits")
 	}
 	for _, profile := range e.profiles.Profiles() {
-		if _, err := e.docker(ctx, "image", "inspect", "--format", "{{.ID}}", "--", profile.Image); err != nil {
+		if err := api.imageExists(ctx, profile.Image); err != nil {
 			return fmt.Errorf("pinned image for TeX Live profile %q must be present locally: %w", profile.Name, err)
 		}
 	}
 	if image := e.profiles.PNG().Image; image != "" {
-		if _, err := e.docker(ctx, "image", "inspect", "--format", "{{.ID}}", "--", image); err != nil {
+		if err := api.imageExists(ctx, image); err != nil {
 			return fmt.Errorf("pinned PNG converter image must be present locally: %w", err)
 		}
 	}
+
+	def := e.profiles.Default()
+	e.fonts.warmupAsync(e.bgCtx(), api, def.Image, def.User)
+	e.pool.replenishAsync(e.bgCtx(), api, sandboxSpec{
+		image:        def.Image,
+		user:         def.User,
+		tier:         tierForCompiler("pdflatex"),
+		fontCacheDir: e.fonts.getIfReady(def.Image, def.User),
+	})
 	return nil
 }
 
@@ -129,128 +176,315 @@ func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (compil
 	if !ok || input.Execution.Image != "" && input.Execution != execution {
 		return compilejobs.Result{}, errors.New("captured TeX Live toolchain is unavailable")
 	}
+	if err := validateSnapshotMetadata(snapshot); err != nil {
+		return compilejobs.Result{}, err
+	}
+	auxiliaries := input.AuxiliaryFiles
+	if err := validateAuxiliaries(auxiliaries); err != nil {
+		return compilejobs.Result{}, err
+	}
 
-	directory, err := stage(snapshot)
-	if err != nil {
-		return compilejobs.Result{}, err
-	}
-	defer os.RemoveAll(directory)
-	cacheMount, err := stageAuxiliaries(directory, input.AuxiliaryFiles)
-	if err != nil {
-		return compilejobs.Result{}, err
-	}
 	var optimizationFallback bool
+	var overlays *pngPlan
 	if execution.PNG.Image != "" {
-		mount, err := e.optimizePNG(ctx, execution.PNG, snapshot, directory)
+		plan, err := e.preparePNGOverlays(ctx, execution.PNG, snapshot, input.ResolveImage)
 		if err != nil {
 			optimizationFallback = true
 			// Auxiliaries can reference images from a prior optimised build.
-			cacheMount = nil
+			auxiliaries = nil
 		} else {
-			cacheMount = append(cacheMount, mount...)
+			overlays = plan
 		}
 	}
+
 	seconds := input.TimeoutSeconds
 	if seconds <= 0 {
 		seconds = e.profiles.CompileTimeoutSeconds()
 	}
+	timeout := time.Duration(seconds) * time.Second
+
+	api := e.api()
+	tier := tierForCompiler(snapshot.Compiler)
+	var fontDir string
+	if snapshot.Compiler == "lualatex" {
+		fontDir = e.fonts.ensure(ctx, api, execution.Image, execution.User)
+	} else {
+		fontDir = e.fonts.getIfReady(execution.Image, execution.User)
+	}
+	spec := sandboxSpec{
+		image:        execution.Image,
+		user:         execution.User,
+		tier:         tier,
+		fontCacheDir: fontDir,
+	}
+
+	releaseGate, err := e.gate.acquire(ctx, tier)
+	if err != nil {
+		return compilejobs.Result{}, err
+	}
+	defer releaseGate()
+
+	containerID, wasWarm, err := e.pool.acquire(ctx, e.bgCtx(), api, spec)
+	if err != nil {
+		return compilejobs.Result{}, fmt.Errorf("create TeX sandbox: %w", err)
+	}
+	syncCleanup := true
+	defer func() {
+		e.removeSandbox(ctx, containerID, syncCleanup)
+	}()
+
 	sandboxStart := time.Now()
-	output, err := e.runSandboxCustom(ctx, directory, time.Duration(seconds)*time.Second, maxOutputBytes+compilejobs.MaxAuxiliaryBytes,
-		execution.Image, execution.User, nil, cacheMount, "/bin/sh", "-c", compileScript, "syntrofic-tex", snapshot.Compiler, snapshot.RootDocumentPath,
-		strconv.FormatBool(input.Draft), strconv.FormatBool(input.StopOnFirstError), strconv.FormatBool(input.FileLineErrors))
-	slog.Info("compile sandbox finished", "compiler", snapshot.Compiler,
-		"auxiliary_files", len(input.AuxiliaryFiles), "sandbox_ms", time.Since(sandboxStart).Milliseconds())
+	runCtx, cancelRun := context.WithTimeout(ctx, timeout)
+	defer cancelRun()
+
+	maxOut := maxOutputBytes + compilejobs.MaxAuxiliaryBytes
+	pr, pw := io.Pipe()
+	outPipe := &limitedPipeWriter{pw: pw, limit: maxOut}
+	type parseOutcome struct {
+		result compilejobs.Result
+		err    error
+	}
+	resCh := make(chan parseOutcome, 1)
+	go func() {
+		res, parseErr := readResultStream(pr, maxOut)
+		if parseErr != nil {
+			_ = pr.CloseWithError(parseErr)
+		} else {
+			_ = pr.Close()
+		}
+		resCh <- parseOutcome{result: res, err: parseErr}
+	}()
+
+	writeStdin := func(w io.Writer) error {
+		return e.streamCompileInputTar(runCtx, w, input, snapshot, overlays, auxiliaries)
+	}
+	streamErr := api.streamContainer(runCtx, containerID, !wasWarm, writeStdin, outPipe, io.Discard)
+	_ = pw.Close()
+	parsed := <-resCh
+
+	slog.Info("compile sandbox finished",
+		"compiler", snapshot.Compiler,
+		"warm_pool", wasWarm,
+		"font_cache", fontDir != "",
+		"auxiliary_files", len(auxiliaries),
+		"sandbox_ms", time.Since(sandboxStart).Milliseconds(),
+	)
+
 	switch {
 	case ctx.Err() != nil:
 		return compilejobs.Result{}, ctx.Err()
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded) || errors.Is(streamErr, context.DeadlineExceeded):
 		return compilejobs.Result{Status: compilejobs.StatusTimedOut}, nil
-	case errors.Is(err, errOutputLimit):
+	case outPipe.exceeded:
 		return compilejobs.Result{Status: compilejobs.StatusFailure}, nil
-	case err != nil:
-		return compilejobs.Result{}, err
+	case streamErr != nil:
+		return compilejobs.Result{}, fmt.Errorf("execute TeX sandbox: %w", streamErr)
+	case parsed.err != nil:
+		return compilejobs.Result{}, parsed.err
 	}
-	result, err := readResult(output)
-	result.OptimizationFallback = optimizationFallback
-	return result, err
+	syncCleanup = false
+	parsed.result.OptimizationFallback = optimizationFallback
+	return parsed.result, nil
 }
 
-func (e *Executor) runSandbox(ctx context.Context, directory string, timeout time.Duration, maxOutput int,
-	entrypoint string, args ...string) ([]byte, error) {
-	profile := e.profiles.Default()
-	return e.runSandboxInImage(ctx, directory, timeout, maxOutput, profile.Image, profile.User, entrypoint, args...)
+func (e *Executor) streamCompileInputTar(
+	ctx context.Context,
+	w io.Writer,
+	input compilejobs.Input,
+	snapshot projects.Snapshot,
+	overlays *pngPlan,
+	auxiliaries map[string][]byte,
+) error {
+	tw := tar.NewWriter(w)
+	wrapper := fmt.Sprintf("set -- %s %s %s %s %s\n%s",
+		shellQuote(snapshot.Compiler),
+		shellQuote(snapshot.RootDocumentPath),
+		strconv.FormatBool(input.Draft),
+		strconv.FormatBool(input.StopOnFirstError),
+		strconv.FormatBool(input.FileLineErrors),
+		compileScript,
+	)
+	if err := writeTarEntry(tw, ".compile.sh", []byte(wrapper), stagedFileTime); err != nil {
+		return err
+	}
+	for name, content := range auxiliaries {
+		if err := writeTarEntry(tw, "result/"+name, content, stagedFileTime); err != nil {
+			return err
+		}
+	}
+	total := 0
+	for _, file := range snapshot.Files {
+		var content []byte
+		if data, ok := overlays.lookup(&e.pngCache, file.Path); ok {
+			content = data
+		} else {
+			var err error
+			content, err = resolveSnapshotFile(ctx, file, input.ResolveImage)
+			if err != nil {
+				return err
+			}
+		}
+		if len(content) > maxInputBytes-total {
+			return errors.New("invalid or oversized project snapshot")
+		}
+		total += len(content)
+		stamp := stagedFileTime.Add(time.Duration(crc32.ChecksumIEEE(content)%86400) * time.Second)
+		if err := writeTarEntry(tw, "project/"+file.Path, content, stamp); err != nil {
+			return err
+		}
+	}
+	return tw.Close()
+}
+
+func writeTarEntry(tw *tar.Writer, name string, data []byte, modTime time.Time) error {
+	hdr := &tar.Header{
+		Name:    name,
+		Mode:    0644,
+		Size:    int64(len(data)),
+		ModTime: modTime,
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	_, err := tw.Write(data)
+	return err
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+func resolveSnapshotFile(
+	ctx context.Context,
+	file projects.SnapshotFile,
+	resolve func(context.Context, projects.SnapshotFile) ([]byte, error),
+) ([]byte, error) {
+	if file.Image == nil || file.Content != nil || resolve == nil {
+		return file.Content, nil
+	}
+	return resolve(ctx, file)
+}
+
+func validateSnapshotMetadata(snapshot projects.Snapshot) error {
+	if !validPath(snapshot.RootDocumentPath) {
+		return errors.New("invalid project root document")
+	}
+	total := 0
+	hasRoot := false
+	for _, file := range snapshot.Files {
+		if !validPath(file.Path) || len(file.Content) > maxInputBytes-total {
+			return errors.New("invalid or oversized project snapshot")
+		}
+		total += len(file.Content)
+		hasRoot = hasRoot || file.Path == snapshot.RootDocumentPath
+	}
+	if !hasRoot {
+		return errors.New("root document is missing from the project snapshot")
+	}
+	return nil
+}
+
+type sandboxExtra struct {
+	binds []string
+	tmpfs map[string]string
+	env   []string
+}
+
+func (e *Executor) runSandboxTiered(ctx context.Context, directory string, timeout time.Duration,
+	maxOutput int, image, user string, tier sandboxTier, entrypoint string, args ...string) ([]byte, error) {
+	return e.runSandboxCustom(ctx, directory, timeout, maxOutput, image, user, tier, nil, sandboxExtra{}, entrypoint, args...)
 }
 
 func (e *Executor) runSandboxInImage(ctx context.Context, directory string, timeout time.Duration,
-	maxOutput int, image, user, entrypoint string, args ...string) (output []byte, err error) {
-	return e.runSandboxCustom(ctx, directory, timeout, maxOutput, image, user, nil, nil, entrypoint, args...)
+	maxOutput int, image, user, entrypoint string, args ...string) ([]byte, error) {
+	return e.runSandboxCustom(ctx, directory, timeout, maxOutput, image, user, tierForCompiler("pdflatex"), nil, sandboxExtra{}, entrypoint, args...)
 }
 
 func (e *Executor) runSandboxCustom(ctx context.Context, directory string, timeout time.Duration,
-	maxOutput int, image, user string, logs io.Writer, options []string, entrypoint string, args ...string) (output []byte, err error) {
+	maxOutput int, image, user string, tier sandboxTier, logs io.Writer, extra sandboxExtra, entrypoint string, args ...string) ([]byte, error) {
 	name := filepath.Base(directory)
+	api := e.api()
 
-	// A deadline during create or start can leave a container still running on
-	// the bind-mounted directory. On errors/timeouts/cancellations, remove the
-	// container synchronously before returning so os.RemoveAll never races a
-	// live container; on clean exit, remove asynchronously tracked by cleanupWG.
-	syncCleanup := true
-	defer func() {
-		if syncCleanup {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			_, _ = e.docker(cleanup, "rm", "--force", name)
-			return
-		}
-		e.cleanupWG.Add(1)
-		go func() {
-			defer e.cleanupWG.Done()
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			_, _ = e.docker(cleanup, "rm", "--force", name)
-		}()
-	}()
+	releaseGate, err := e.gate.acquire(ctx, tier)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseGate()
 
-	sandbox := []string{"create",
-		"--name=" + name, "--pull=never", "--runtime=runsc", "--network=none", "--ipc=none",
-		"--read-only", "--user=" + user, "--cap-drop=ALL", "--security-opt=no-new-privileges",
-		"--cpus=1", "--memory=768m", "--memory-swap=768m", "--pids-limit=128", "--log-driver=none",
-		"--mount", "type=bind,source=" + filepath.Join(directory, "input") + ",target=/input,readonly",
-		"--tmpfs", "/work:size=192m,mode=1777,nosuid,nodev,noexec",
-		"--tmpfs", "/tmp:size=32m,mode=1777,nosuid,nodev,noexec",
-		"--env", "TEXMFVAR=/work/texmf-var", "--env", "TEXMFCONFIG=/work/texmf-config",
-		"--env", "XDG_CACHE_HOME=/work/cache"}
-	sandbox = append(sandbox, options...)
-	sandbox = append(sandbox, "--entrypoint", entrypoint, image)
+	binds := make([]string, 0, 1+len(extra.binds))
+	binds = append(binds, filepath.Join(directory, "input")+":/input:ro")
+	binds = append(binds, extra.binds...)
+
+	env := make([]string, 0, 3+len(extra.env))
+	env = append(env, "TEXMFVAR=/work/texmf-var", "TEXMFCONFIG=/work/texmf-config", "XDG_CACHE_HOME=/work/cache")
+	env = append(env, extra.env...)
+
+	cfg := dockerContainerConfig{
+		Image:           image,
+		User:            user,
+		AttachStdout:    true,
+		AttachStderr:    true,
+		Env:             env,
+		Entrypoint:      []string{entrypoint},
+		Cmd:             args,
+		NetworkDisabled: true,
+		HostConfig:      tier.hostConfigBase(binds, extra.tmpfs),
+	}
+
 	createCtx, cancelCreate := context.WithTimeout(ctx, 15*time.Second)
-	_, err = e.docker(createCtx, append(sandbox, args...)...)
+	id, err := api.createContainer(createCtx, name, cfg)
 	cancelCreate()
 	if err != nil {
 		return nil, fmt.Errorf("create TeX sandbox: %w", err)
 	}
 
+	// A deadline during start or run can leave a container still running on the
+	// bind-mounted directory. Remove synchronously on failure/cancel so host
+	// cleanup never races a live container; on clean exit, clean asynchronously.
+	syncCleanup := true
+	defer func() {
+		e.removeSandbox(ctx, id, syncCleanup)
+	}()
+
 	runCtx, cancelRun := context.WithTimeout(ctx, timeout)
 	defer cancelRun()
-	cmd := e.command(runCtx, "start", "--attach", name)
 	stdout, stderr := boundedOutput{limit: maxOutput}, boundedOutput{limit: maxRuntimeLog}
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	var errWriter io.Writer = &stderr
 	if logs != nil {
-		cmd.Stderr = logs
+		errWriter = logs
 	}
-	if err := cmd.Run(); err != nil {
-		switch {
-		case runCtx.Err() != nil:
+	if err := api.streamContainer(runCtx, id, true, nil, &stdout, errWriter); err != nil {
+		if runCtx.Err() != nil {
 			return nil, runCtx.Err()
-		default:
-			// The attached output can include private source and file names.
-			return nil, fmt.Errorf("execute TeX sandbox: %w", err)
 		}
+		// The attached output can include private source and file names.
+		return nil, fmt.Errorf("execute TeX sandbox: %w", err)
 	}
 	if stdout.exceeded {
 		return nil, errOutputLimit
 	}
 	syncCleanup = false
 	return stdout.data.Bytes(), nil
+}
+
+func (e *Executor) removeSandbox(ctx context.Context, id string, synchronous bool) {
+	if id == "" {
+		return
+	}
+	remove := func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		_ = e.api().removeContainer(cleanup, id)
+	}
+	if synchronous {
+		remove()
+		return
+	}
+	e.cleanupWG.Add(1)
+	go func() {
+		defer e.cleanupWG.Done()
+		remove()
+	}()
 }
 
 func stage(snapshot projects.Snapshot) (string, error) {
@@ -327,23 +561,40 @@ func (b *boundedOutput) Write(value []byte) (int, error) {
 	return len(value), nil
 }
 
-func (e *Executor) command(ctx context.Context, args ...string) *exec.Cmd {
-	command := exec.CommandContext(ctx, "docker", append([]string{"--host=unix://" + e.socket}, args...)...)
-	command.WaitDelay = 2 * time.Second
-	return command
+type limitedPipeWriter struct {
+	pw       *io.PipeWriter
+	limit    int
+	written  int
+	exceeded bool
 }
 
-func (e *Executor) docker(ctx context.Context, args ...string) ([]byte, error) {
-	cmd := e.command(ctx, args...)
-	result := boundedOutput{limit: 1 << 20}
-	cmd.Stdout, cmd.Stderr = &result, &result
-	err := cmd.Run()
-	return result.data.Bytes(), err
+func (w *limitedPipeWriter) Write(p []byte) (int, error) {
+	if w.exceeded {
+		return len(p), nil
+	}
+	if len(p) > w.limit-w.written {
+		w.exceeded = true
+		_ = w.pw.CloseWithError(errOutputLimit)
+		return len(p), nil
+	}
+	n, err := w.pw.Write(p)
+	w.written += n
+	if err != nil {
+		// Swallow pipe closure triggered by readResultStream rejecting an
+		// invalid entry so streamContainer can finish cleanly and report
+		// parsed.err instead of a generic stream error.
+		return len(p), nil
+	}
+	return n, nil
 }
 
 func readResult(archive []byte) (compilejobs.Result, error) {
+	return readResultStream(bytes.NewReader(archive), len(archive))
+}
+
+func readResultStream(src io.Reader, limit int) (compilejobs.Result, error) {
 	result := compilejobs.Result{Files: make(map[string][]byte), AuxiliaryFiles: make(map[string][]byte)}
-	reader := tar.NewReader(bytes.NewReader(archive))
+	reader := tar.NewReader(src)
 	auxiliaryBytes, publicBytes := 0, 0
 	for {
 		header, err := reader.Next()
@@ -396,6 +647,9 @@ func readResult(archive []byte) (compilejobs.Result, error) {
 			}
 			result.Files[header.Name] = data
 		}
+	}
+	if limit > 0 {
+		_, _ = io.CopyN(io.Discard, src, int64(limit))
 	}
 
 	if auxiliaryBytes > compilejobs.MaxAuxiliaryBytes || result.Status != compilejobs.StatusSuccess {

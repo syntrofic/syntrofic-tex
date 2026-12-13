@@ -220,15 +220,15 @@ sequenceDiagram
 
     UI->>CJ: POST /project/{id}/compile
     CJ->>Prj: SnapshotForCompile(userID, projectID)
-    Prj-->>CJ: 源码 + 缓存图像引用 (ObjectID, Size, content_sha256，零 S3/磁盘读)
-    CJ->>River: 插入 compileJob 事务队列 (状态 queuing)
-    River->>Exec: Execute(BuildPlan, AuxiliaryFiles)
-    Exec->>Prj: imagestore.ReadPrivate(objectID)
-    Prj-->>Exec: S3 SigV4 GET 原始图片字节 + SHA-256 校验
-    Exec->>Exec: 挂载输入与辅助缓存目录运行 gVisor latexmk (-norc -no-shell-escape)
-    Exec-->>CJ: 回传 output.pdf / log / .idx / .gls / .bcf 等白名单产物
-    CJ->>River: finish 写回 compile_builds / artifacts（按用户保留最近 3 次 + 1 次最新成功）并进程内唤醒 wait()
-    UI->>CJ: GET /project/{id}/build/{id}/output/output.pdf (If-None-Match 命中零字节直返 304)
+    Prj-->>CJ: 源码 + 图像引用 (零 S3/磁盘预读)
+    CJ->>CJ: previewKeyHash 同项目跨用户复用 / 进行中合并(coalesce) / queued 原地替换 + Priority 1..4
+    CJ->>River: 插入或复用 compileJob 事务队列
+    River->>Exec: Compile(BuildPlan, ResolveImage 惰性回调, AuxiliaryFiles)
+    Exec->>Exec: memoryGate 评估 /proc/meminfo MemAvailable + 领取 warm gVisor 待命沙箱
+    Exec->>Prj: stdin 流式写 tar 时逐张按需 imagestore.ReadPrivate
+    Exec-->>CJ: Docker Unix Socket stdout 流式直解 output.pdf / log / .synctex.gz（零主机中间磁盘）
+    CJ->>River: finish 写回 compile_builds / artifacts（按用户所有权隔离）并进程内唤醒 wait()
+    UI->>CJ: GET /project/{id}/sync/code|pdf (Go 进程内 EvalSyncTeX 直接求值，零容器)
 ```
 
 ---
@@ -291,4 +291,5 @@ flowchart LR
 | Cycle 3 | `932b3c1343` | 收口 `webpages.Service` 的 12 个 `Set*` 为单结构体 `Configure(webpages.Options)` 并以 `webpages.DropboxFlash` 移除 `webpages → dropboxsync` 依赖；在 `accountfeatures` 提供默认编译超时常量，裁剪 `admin` / `gitaccess` / `history` / `messages` 的 4 条冗余 `texprofiles` 边（内部边降至 162） | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
 | Cycle 4 | `5367c12159` | 将 `cmd/syntrofic-tex/product.go` 367 行单体函数重构为 `productApp` 分阶段装配结构（`initCore` / `initIntegrations` / `initEditorAndCompile` / `initAdminAndTemplates` / `initWebPages` / `startBackgroundWorkers` / `buildHandler`），完成全量单元测试、竞态检测及 PostgreSQL 17.2 + Chrome 集成验收 | `go vet` / `go build` / `go test -race` + 15 个 PG17/Chrome 集成包全绿 |
 | Cycle 5 | `c190c5c595` | 全量代码与测试深度审查修复（5 批次）：新增 `00049` 迁移（封禁用户鉴权拦截、附件 `byte_size`、集群 `realtime_cluster_events` Outbox 补放）、Yjs CRDT 结构清洗与因果时钟同步、24h 历史记录后端强约束、gVisor 容器同步清理、Git/Dropbox/RemoteSync/References/Workbench 配额与特性门禁闭环、进程后台协程优雅收尾及备份脚本加固 | 本地 43 包 `-race -cover` + PG17.2 + Chrome 全绿；Contabo gVisor `texexec.test` + 10 项在线 E2E 全绿 |
-| Cycle 6 | 本次优化 | 内存与性能深度优化（7 项）：①`webpages` 按语言懒加载与负缓存（消除启动千余 `.gohtml` 解析常驻堆）；②`00050` 缓存 `project_attachments/history_entries.content_sha256`、`SnapshotForCompile` 零 S3/零哈希读取与 `readEntries` 四模式按需裁剪 TOAST；③`CommitEditorUpdate` 单次 Yjs CRDT 应用；④`compile_artifacts` `If-None-Match`/`HEAD` 零字节 `304`/`200` 与 `compile_builds` 有界保留（最近 3 次终端构建 + 最新 1 次成功）；⑤`realtime.watchEditorMaintenance` 零在线连接挂起；⑥`compilejobs` 进程内事件通知 + 指数退避轮询；⑦PostgreSQL 有界连接池与单进程 `syntrofic-tex all`（`deploy/systemd/syntrofic-tex-all.service` + `GOMEMLIMIT`） | 见本次验收结果 |
+| Cycle 6 | `4c910...` / Cycle 6 | 内存与性能深度优化（7 项）：①`webpages` 按语言懒加载与负缓存；②`00050` 缓存 `content_sha256`、`SnapshotForCompile` 零 S3/零哈希与按需裁剪 TOAST；③`CommitEditorUpdate` 单次 Yjs CRDT 应用；④`If-None-Match` 零字节 `304` 与构建历史有界保留；⑤`watchEditorMaintenance` 零连接挂起；⑥`compilejobs` 进程内事件通知；⑦有界连接池与单进程 `syntrofic-tex all` | 本地 43 包全绿 + Contabo 对比压测 |
+| Cycle 7 | 本次优化 | 多用户并发编译双层优化（9 项）：①不可变同快照跨用户预览缓存克隆与 `pg_advisory_xact_lock` 进行中编译合并（保留用户 `buildId` 与 `compile_auxiliaries` 所有权隔离）；②未启动 `queued` 快照原地替换与 River `Priority 1..4` 快慢车道；③`StreamingImageExecutor` 惰性逐图流式写入 tar；④纯 Go 进程内 SyncTeX v1 求值（零容器）；⑤纯 Go Docker Engine Unix Socket HTTP/Upgrade 客户端（消除 CLI fork）；⑥按编译器分级沙箱配额与 `/proc/meminfo` `MemAvailable` 自适应并发门控；⑦磁盘内容寻址跨项目 PNG 缓存；⑧一次性 gVisor 待命热容器池与 `stdin/stdout` tar 直通流；⑨只读挂载预热 `lualatex` 字体缓存（`ctexart` 冷启动由 50.8s 降至 ~2s） | 见本次双机压测结果 |

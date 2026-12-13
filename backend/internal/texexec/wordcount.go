@@ -24,7 +24,7 @@ func (e *Executor) WordCount(ctx context.Context, snapshot projects.Snapshot) (c
 		return compilejobs.WordCount{}, err
 	}
 	defer os.RemoveAll(directory)
-	output, err := e.runSandboxInImage(ctx, directory, 45*time.Second, 512<<10, profile.Image, profile.User,
+	output, err := e.runSandboxTiered(ctx, directory, 45*time.Second, 512<<10, profile.Image, profile.User, tierLightTool(),
 		"/bin/sh", "-c", "cd /input && exec texcount -nocol -inc \"./$1\"", "texcount", snapshot.RootDocumentPath)
 	if err != nil {
 		return compilejobs.WordCount{}, err

@@ -45,8 +45,9 @@ type Input struct {
 	Draft            bool
 	StopOnFirstError bool
 	FileLineErrors   bool
-	ColdCompile      bool              `json:",omitempty"`
-	AuxiliaryFiles   map[string][]byte `json:"-"`
+	ColdCompile      bool                                                        `json:",omitempty"`
+	AuxiliaryFiles   map[string][]byte                                           `json:"-"`
+	ResolveImage     func(context.Context, projects.SnapshotFile) ([]byte, error) `json:"-"`
 }
 
 // Result describes a terminal compilation. Files use the upstream output names.
@@ -61,6 +62,13 @@ type Result struct {
 
 type Executor interface {
 	Compile(ctx context.Context, input Input) (Result, error)
+}
+
+// StreamingImageExecutor opts out of eagerly loading every project image into
+// memory before Compile runs; executors load each image while streaming inputs.
+type StreamingImageExecutor interface {
+	Executor
+	StreamsSnapshotImages() bool
 }
 
 var errUnsupportedImage = errors.New("project TeX Live image is not configured")

@@ -114,6 +114,7 @@ func TestPinnedSandboxCompiler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = executor.Close(context.Background()) })
 	if err := executor.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -212,6 +213,7 @@ func TestPinnedSandboxUsesPriorAuxiliaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = executor.Close(context.Background()) })
 	input := compilejobs.Input{StopOnFirstError: true, Snapshot: projects.Snapshot{
 		RootDocumentPath: "main.tex", Compiler: "pdflatex",
 		Files: []projects.SnapshotFile{{Path: "main.tex", Content: []byte(`\documentclass{article}
