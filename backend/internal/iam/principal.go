@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
@@ -131,6 +132,42 @@ func (s *Service) IsAdmin(userID string) bool {
 // IsTemplateManager reports whether userID is configured as a template manager or site admin.
 func (s *Service) IsTemplateManager(userID string) bool {
 	return s != nil && (s.templateManagerIDs[userID] || s.adminIDs[userID])
+}
+
+// AdminIDsString returns the configured site administrator user IDs joined by commas.
+func (s *Service) AdminIDsString() string {
+	if s == nil || len(s.adminIDs) == 0 {
+		return ""
+	}
+	ids := make([]string, 0, len(s.adminIDs))
+	for id := range s.adminIDs {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return strings.Join(ids, ",")
+}
+
+// MergedTemplateManagerIDs returns validated template manager and site admin IDs joined by commas.
+func (s *Service) MergedTemplateManagerIDs() string {
+	if s == nil {
+		return ""
+	}
+	set := make(map[string]struct{}, len(s.templateManagerIDs)+len(s.adminIDs))
+	for id := range s.templateManagerIDs {
+		set[id] = struct{}{}
+	}
+	for id := range s.adminIDs {
+		set[id] = struct{}{}
+	}
+	if len(set) == 0 {
+		return ""
+	}
+	ids := make([]string, 0, len(set))
+	for id := range set {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return strings.Join(ids, ",")
 }
 
 // RegisterFeatureRoutes mounts /editingSession/{projectID}, /user/features, and /system/features.

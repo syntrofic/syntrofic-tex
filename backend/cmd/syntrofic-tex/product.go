@@ -3,12 +3,18 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"math"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,26 +37,33 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/remotesync"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/webpages"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/workbench"
 )
+
+type productIntegrationClients struct {
+	openInFetch     func(context.Context, string, int64) ([]byte, error)
+	linkedFileFetch func(context.Context, string, int64) ([]byte, error)
+	learnFetch      func(context.Context, string, int64) ([]byte, error)
+	references      *http.Client
+	dropbox         *http.Client
+}
 
 type productApp struct {
 	db          *sql.DB
 	clients     productIntegrationClients
 	connections *httpapp.ConnTracker
 	router      *http.ServeMux
-	userID      func(*http.Request) (string, bool)
-	csrf        func(*http.Request) string
 
-	identity            *iam.Service
-	siteOperations      *siteops.Service
-	userPreferences     *iam.PreferencesService
-	projectService      *projects.Service
-	documents           *collab.Store
-	projectGit          *projects.GitProjectBackend
-	liveEditor          *realtime.Service
-	prefill             *openin.Service
+	identity        *iam.Service
+	siteOperations  *siteops.Service
+	userPreferences *iam.PreferencesService
+	projectService  *projects.Service
+	documents       *collab.Store
+	projectGit      *projects.GitProjectBackend
+	liveEditor      *realtime.Service
+	prefill         *openin.Service
 
 	gitBridgeEnabled bool
 	gitTokens        *iam.PATService
@@ -86,12 +99,19 @@ func (h productHandler) Close() error {
 	return h.close()
 }
 
+func requestUserID(r *http.Request) (string, bool) { return iam.UserID(r.Context()) }
+func requestCSRF(r *http.Request) string           { return iam.CSRFToken(r.Context()) }
+
 func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
-	return newProductWithReferencesClient(ctx, db, nil)
+	return newProductWithClients(ctx, db, productIntegrationClients{})
 }
 
 func newProductWithReferencesClient(ctx context.Context, db *sql.DB, referenceClient *http.Client) (http.Handler, error) {
 	return newProductWithClients(ctx, db, productIntegrationClients{references: referenceClient})
+}
+
+func newProductWithDropboxClient(ctx context.Context, db *sql.DB, client *http.Client) (http.Handler, error) {
+	return newProductWithClients(ctx, db, productIntegrationClients{dropbox: client})
 }
 
 func newProductWithClients(ctx context.Context, db *sql.DB, clients productIntegrationClients) (http.Handler, error) {
@@ -123,8 +143,6 @@ func buildProduct(ctx context.Context, db *sql.DB, clients productIntegrationCli
 		clients:          clients,
 		connections:      httpapp.ConnTrackerFromContext(ctx),
 		router:           http.NewServeMux(),
-		userID:           func(r *http.Request) (string, bool) { return iam.UserID(r.Context()) },
-		csrf:             func(r *http.Request) string { return iam.CSRFToken(r.Context()) },
 		gitBridgeEnabled: os.Getenv("SYNTROFIC_TEX_ENABLE_GIT_BRIDGE") == "true",
 		workerCtx:        workerCtx,
 		cancelWorkers:    cancelWorkers,
@@ -176,6 +194,9 @@ func (a *productApp) initCore(ctx context.Context, authConfig iam.Config) error 
 	if err := a.identity.ConfigureRoles(os.Getenv("SYNTROFIC_TEX_ADMIN_USER_IDS"), os.Getenv("SYNTROFIC_TEX_TEMPLATE_MANAGER_IDS")); err != nil {
 		return fmt.Errorf("configure IAM roles: %w", err)
 	}
+	a.identity.RegisterCredentialRevoker(dropboxsync.RevokeUserCredentialsTx)
+	a.identity.RegisterCredentialRevoker(remotesync.RevokeUserCredentialsTx)
+	a.identity.RegisterCredentialRevoker(references.RevokeUserCredentialsTx)
 	a.identity.Register(a.router)
 
 	a.siteOperations = siteops.New(a.db)
@@ -206,7 +227,7 @@ func (a *productApp) initCore(ctx context.Context, authConfig iam.Config) error 
 		return fmt.Errorf("configure project sharing: %w", err)
 	}
 	a.projectService.ConfigureGuestSharing(a.identity.SecureCookies(), os.Getenv("SYNTROFIC_TEX_ALLOW_ANONYMOUS_READ_AND_WRITE_SHARING") == "true")
-	a.projectService.Register(a.router, a.userID)
+	a.projectService.Register(a.router, requestUserID)
 
 	fetchPrefill := a.clients.openInFetch
 	if fetchPrefill == nil {
@@ -305,13 +326,13 @@ func (a *productApp) initIntegrations() error {
 	} else {
 		dropboxsync.RegisterUnlinkOnly(a.router, a.db)
 	}
-	a.siteOperations.RegisterSystemRoutes(a.router, a.userID)
-	iam.RegisterFeatureRoutes(a.router, a.db, a.userID, features, a.canUseWorkbench)
+	a.siteOperations.RegisterSystemRoutes(a.router, requestUserID)
+	iam.RegisterFeatureRoutes(a.router, a.db, requestUserID, features, a.canUseWorkbench)
 	return nil
 }
 
 func (a *productApp) initEditorAndCompile() error {
-	collab.RegisterDocumentRoutes(a.router, a.documents, a.projectService, a.userID, a.liveEditor.PublishTrackedChanges)
+	collab.RegisterDocumentRoutes(a.router, a.documents, a.projectService, requestUserID, a.liveEditor.PublishTrackedChanges)
 	a.review = collab.NewReviewService(a.db, a.documents, collab.ReviewEvents{
 		PublishReview:  a.liveEditor.PublishReviewEvent,
 		LockProject:    a.projectService.LockProjectEvents,
@@ -345,9 +366,8 @@ func (a *productApp) initEditorAndCompile() error {
 }
 
 func (a *productApp) initAdminAndTemplates() error {
-	templateManagers := os.Getenv("SYNTROFIC_TEX_TEMPLATE_MANAGER_IDS")
-	if templateManagers != "" || os.Getenv("SYNTROFIC_TEX_ENABLE_TEMPLATES") == "true" {
-		mergedManagers := strings.TrimSpace(templateManagers + "," + os.Getenv("SYNTROFIC_TEX_ADMIN_USER_IDS"))
+	mergedManagers := a.identity.MergedTemplateManagerIDs()
+	if os.Getenv("SYNTROFIC_TEX_TEMPLATE_MANAGER_IDS") != "" || os.Getenv("SYNTROFIC_TEX_ENABLE_TEMPLATES") == "true" {
 		gallery, err := templates.New(a.db, a.projectService, a.compilations.TemplateBuild, a.compilations.RenderTemplatePreviews,
 			mergedManagers, os.Getenv("SYNTROFIC_TEX_TEMPLATE_CATEGORIES"))
 		if err != nil {
@@ -357,12 +377,21 @@ func (a *productApp) initAdminAndTemplates() error {
 		a.gallery.Register(a.router)
 	}
 
-	admins, err := newAdmin(a.db, a.projectService, a.ai, a.gallery, a.projectHistory, a.siteOperations, a.liveEditor.SignalEditorMaintenance,
-		func() []httpapp.ConnGroup { return a.connections.Snapshot(a.liveEditor.ActiveConnections()) })
-	if err != nil {
-		return fmt.Errorf("configure site administration: %w", err)
-	}
-	if admins != nil {
+	if adminIDs := a.identity.AdminIDsString(); adminIDs != "" {
+		profiles := a.projectService.CompileProfiles().Options()
+		images := make([]admin.ImageName, 0, len(profiles))
+		for _, profile := range profiles {
+			images = append(images, admin.ImageName{ImageName: profile.Name, ImageDesc: profile.Description})
+		}
+		admins, err := admin.New(a.db, admin.Config{
+			IDs: adminIDs, AllowOpenAnyProject: os.Getenv("SYNTROFIC_TEX_ADMIN_OPEN_ANY_PROJECT") == "true",
+			Projects: a.projectService, Workbench: a.ai, Gallery: a.gallery, History: a.projectHistory, ImageNames: images,
+			SiteOperations: a.siteOperations, DisconnectEditors: a.liveEditor.SignalEditorMaintenance,
+			SocketGroups: func() []httpapp.ConnGroup { return a.connections.Snapshot(a.liveEditor.ActiveConnections()) },
+		})
+		if err != nil {
+			return fmt.Errorf("configure site administration: %w", err)
+		}
 		a.admins = admins
 		a.admins.Register(a.router)
 	}
@@ -375,7 +404,7 @@ func (a *productApp) initWebPages(frontendDir string) error {
 		return webpages.User{
 			ID: u.ID, Email: u.Email, FirstName: u.FirstName, LastName: u.LastName,
 		}, ok
-	}, a.csrf)
+	}, requestCSRF)
 	if err != nil {
 		return fmt.Errorf("configure upstream pages: %w", err)
 	}
@@ -521,7 +550,7 @@ func (a *productApp) buildHandler() http.Handler {
 		if r.Method == http.MethodPost && r.URL.Path == "/docs" {
 			return "" // The external form stages requests. The resume form checks CSRF itself.
 		}
-		return a.csrf(r)
+		return iam.CSRFToken(r.Context())
 	}
 	webRoutes := a.siteOperations.Guard(httpapp.ProtectSessionWrites(browserCSRF, a.router), a.identity.CallbackPath(), a.maintenancePage)
 	browser := a.identity.Middleware(a.projectService.GuestMiddleware(webRoutes))
@@ -531,13 +560,12 @@ func (a *productApp) buildHandler() http.Handler {
 	public := http.NewServeMux()
 	public.Handle("/", browser)
 	mcpConfig := projectmcp.Config{
-		PublicURL: os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"), DownloadKey: a.downloadKey,
+		PublicURL:  os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"),
+		DownloadKey: a.downloadKey,
 		EditorOpen: a.siteOperations.EditorOpen,
+		IsAdmin:    a.identity.IsAdmin,
 		Projects:   a.projectService, Documents: a.documents, Review: a.review, History: a.projectHistory,
 		Chat: a.projectChat, Compile: a.compilations,
-	}
-	if a.admins != nil {
-		mcpConfig.IsAdmin = a.admins.IsAdmin
 	}
 	projectmcp.New(a.db, a.gitTokens, mcpConfig).Register(public)
 	return public
@@ -558,4 +586,175 @@ func newProjects(db *sql.DB) (*projects.Service, error) {
 	}
 	service.SetCompileProfiles(catalog)
 	return service, nil
+}
+
+func configuredCompileProfiles() (texprofiles.Catalog, error) {
+	catalog, err := texprofiles.Parse(
+		os.Getenv("SYNTROFIC_TEX_TEXLIVE_PROFILES"), os.Getenv("SYNTROFIC_TEX_TEXLIVE_DEFAULT"),
+		os.Getenv("SYNTROFIC_TEX_PNG2PDF_IMAGE"), os.Getenv("SYNTROFIC_TEX_PNG2PDF_MIN_BYTES"),
+	)
+	if err != nil {
+		return texprofiles.Catalog{}, err
+	}
+	return catalog.WithCompileTimeout(os.Getenv("SYNTROFIC_TEX_COMPILE_TIMEOUT_SECONDS"))
+}
+
+func startProjectTrashMaintenance(ctx context.Context, wg *sync.WaitGroup, projectService *projects.Service) error {
+	var retention time.Duration
+	if value := os.Getenv("SYNTROFIC_TEX_PROJECT_RETENTION_DAYS"); value != "" {
+		const day = 24 * time.Hour
+		days, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || days < 0 || days > math.MaxInt64/int64(day) {
+			return errors.New("SYNTROFIC_TEX_PROJECT_RETENTION_DAYS must be a valid nonnegative number of days")
+		}
+		retention = time.Duration(days) * day
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		projectService.RunTrashMaintenance(ctx, retention, slog.Default())
+	}()
+	return nil
+}
+
+func registerAdminPages(router *http.ServeMux, pages *webpages.Service, admins *admin.Service) error {
+	return pages.RegisterAdminPages(router, admins.IsAdmin,
+		func(ctx context.Context, view, id string, query url.Values) (webpages.AdminView, error) {
+			var page webpages.AdminView
+			var err error
+			switch view {
+			case "admin-site":
+				var site admin.SiteView
+				site, err = admins.SitePage(ctx)
+				page.Detail, page.Options = site.Messages, site.SocketGroups
+			case "admin-users":
+				page.Result, page.Options, err = admins.UsersPage(ctx, query)
+			case "admin-user":
+				var user admin.UserDetailsPage
+				user, err = admins.UserPage(ctx, id)
+				page.Detail = user
+				page.Options = admin.UsersOptions{
+					SessionUserID: user.SessionUserID, CasdoorManaged: true, ProjectAdminRestricted: !admins.AllowOpenAnyProject(),
+					CanPurgeProjects: true,
+				}
+			case "admin-projects":
+				page.Options, err = admins.ProjectsPage(ctx)
+			case "admin-project":
+				page.Detail, err = admins.ProjectPage(ctx, id)
+			}
+			if errors.Is(err, admin.ErrNotFound) {
+				return webpages.AdminView{}, fs.ErrNotExist
+			}
+			return page, err
+		})
+}
+
+func registerLearnPages(router *http.ServeMux, pages *webpages.Service, fetch func(context.Context, string, int64) ([]byte, error)) error {
+	if os.Getenv("SYNTROFIC_TEX_ENABLE_LEARN") != "true" {
+		return nil
+	}
+	var age time.Duration
+	if value := os.Getenv("SYNTROFIC_TEX_LEARN_CACHE_AGE"); value != "" {
+		var err error
+		age, err = time.ParseDuration(value)
+		if err != nil || age <= 0 {
+			return fmt.Errorf("SYNTROFIC_TEX_LEARN_CACHE_AGE must be a positive duration")
+		}
+	}
+	wiki, err := webpages.NewLearnWiki(webpages.LearnConfig{
+		BaseURL: os.Getenv("SYNTROFIC_TEX_LEARN_URL"), CacheDir: os.Getenv("SYNTROFIC_TEX_LEARN_CACHE_DIR"),
+		CacheAge: age, Fetch: fetch,
+	})
+	if err != nil {
+		return err
+	}
+	return pages.RegisterLearn(router, wiki)
+}
+
+func newWorkbench(db *sql.DB, client *http.Client) (*workbench.Service, error) {
+	var maxSteps int
+	var webSearchResults int
+	var tokenQuota int64
+	var err error
+	if steps := os.Getenv("SYNTROFIC_TEX_AI_MAX_STEPS"); steps != "" {
+		maxSteps, err = strconv.Atoi(steps)
+		if err != nil || maxSteps <= 0 {
+			return nil, errors.New("SYNTROFIC_TEX_AI_MAX_STEPS must be a positive integer")
+		}
+	}
+	if results := os.Getenv("SYNTROFIC_TEX_AI_WEB_SEARCH_MAX_RESULTS"); results != "" {
+		webSearchResults, err = strconv.Atoi(results)
+		if err != nil || webSearchResults <= 0 {
+			return nil, errors.New("SYNTROFIC_TEX_AI_WEB_SEARCH_MAX_RESULTS must be a positive integer")
+		}
+	}
+	if quota := os.Getenv("SYNTROFIC_TEX_AI_TOKEN_QUOTA"); quota != "" {
+		tokenQuota, err = strconv.ParseInt(quota, 10, 64)
+		if err != nil || tokenQuota < 0 {
+			return nil, errors.New("SYNTROFIC_TEX_AI_TOKEN_QUOTA must be a nonnegative integer")
+		}
+	}
+	return workbench.New(db, workbench.Config{
+		Enabled:          os.Getenv("SYNTROFIC_TEX_AI_ENABLED") == "true",
+		BaseURL:          os.Getenv("SYNTROFIC_TEX_AI_BASE_URL"),
+		APIKey:           os.Getenv("SYNTROFIC_TEX_AI_API_KEY"),
+		Model:            os.Getenv("SYNTROFIC_TEX_AI_MODEL"),
+		ImageModel:       os.Getenv("SYNTROFIC_TEX_AI_IMAGE_MODEL"),
+		PDFModel:         os.Getenv("SYNTROFIC_TEX_AI_PDF_MODEL"),
+		APIMode:          os.Getenv("SYNTROFIC_TEX_AI_API_MODE"),
+		ProxyURL:         os.Getenv("SYNTROFIC_TEX_AI_PROXY_URL"),
+		HTTPClient:       client,
+		MaxSteps:         maxSteps,
+		TokenQuota:       tokenQuota,
+		TokenQuotaPeriod: os.Getenv("SYNTROFIC_TEX_AI_TOKEN_QUOTA_PERIOD"),
+		WebSearchURL:     os.Getenv("SYNTROFIC_TEX_AI_WEB_SEARCH_URL"),
+		WebSearchKey:     os.Getenv("SYNTROFIC_TEX_AI_WEB_SEARCH_KEY"),
+		WebSearchDepth:   os.Getenv("SYNTROFIC_TEX_AI_WEB_SEARCH_DEPTH"),
+		WebSearchResults: webSearchResults,
+		DocsMCPURL:       os.Getenv("SYNTROFIC_TEX_AI_DOCS_MCP_URL"),
+		WebFetchProxyURL: os.Getenv("SYNTROFIC_TEX_AI_WEB_FETCH_PROXY_URL"),
+	})
+}
+
+func newRemoteGit(db *sql.DB, backend *projects.GitProjectBackend, client *http.Client) (*remotesync.Service, error) {
+	providers := make([]remotesync.ProviderConfig, 0, 3)
+	for _, name := range []string{remotesync.GitHub, remotesync.GitLab, remotesync.Gitea} {
+		prefix := "SYNTROFIC_TEX_" + strings.ToUpper(name) + "_SYNC_"
+		clientID, secret := os.Getenv(prefix+"CLIENT_ID"), os.Getenv(prefix+"CLIENT_SECRET")
+		if clientID == "" && secret == "" {
+			continue
+		}
+		providers = append(providers, remotesync.ProviderConfig{
+			Name: name, ClientID: clientID, ClientSecret: secret,
+			WebURL:            os.Getenv(prefix + "WEB_URL"),
+			APIURL:            os.Getenv(prefix + "API_URL"),
+			AllowInsecureHTTP: os.Getenv(prefix+"ALLOW_INSECURE_HTTP") == "true",
+			ProxyURL:          os.Getenv(prefix + "PROXY_URL"),
+		})
+	}
+	if len(providers) == 0 {
+		return nil, nil
+	}
+	cache := os.Getenv("SYNTROFIC_TEX_REMOTE_GIT_DIR")
+	if bridge := os.Getenv("SYNTROFIC_TEX_GIT_BRIDGE_DIR"); cache == "" && bridge != "" {
+		cache = filepath.Join(bridge, "remotes")
+	}
+	key, err := base64.RawURLEncoding.DecodeString(os.Getenv("SYNTROFIC_TEX_REMOTE_GIT_KEY"))
+	if err != nil {
+		return nil, fmt.Errorf("decode the remote Git token encryption key")
+	}
+	return remotesync.New(db, backend, remotesync.Config{
+		PublicURL: os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"), CacheDir: cache, TokenKey: key, Providers: providers, HTTPClient: client,
+	})
+}
+
+func newDropbox(db *sql.DB, projectService *projects.Service, backend *projects.GitProjectBackend, client *http.Client) (*dropboxsync.Service, error) {
+	return dropboxsync.New(db, projectService, backend, dropboxsync.Config{
+		PublicURL:     os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"),
+		AppKey:        os.Getenv("SYNTROFIC_TEX_DROPBOX_APP_KEY"),
+		AppSecret:     os.Getenv("SYNTROFIC_TEX_DROPBOX_APP_SECRET"),
+		AppName:       os.Getenv("SYNTROFIC_TEX_DROPBOX_APP_NAME"),
+		EncryptionKey: os.Getenv("SYNTROFIC_TEX_DROPBOX_ENCRYPTION_KEY"),
+		HTTPClient:    client,
+	})
 }

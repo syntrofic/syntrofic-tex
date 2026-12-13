@@ -352,8 +352,8 @@ flowchart TD
 - [x] **5.3** 整理 `internal/compilejobs` 的 19 个生产文件合并为 8 个高内聚文件，并用 `httpapp.DecodeJSONStrict` 收口剩余 HTTP 包的请求解码。
 
 ### Phase 6：装配瘦身、全量 `-race` 与架构文档同步
-- [ ] **6.1** 清理 `cmd/syntrofic-tex/product.go` 中冗余回调与函数闭包（保留纯粹初始化顺序与路由挂载）。
-- [ ] **6.2** 全量检查脚本确认：
+- [x] **6.1** 清理 `cmd/syntrofic-tex/product.go` 中冗余回调与函数闭包（保留纯粹初始化顺序与路由挂载）。
+- [x] **6.2** 全量检查脚本确认：
   - `go list ./...` 包数收敛至 ~`31`；
   - `syntrofic_tex.*` 表名正则扫描确认除唯一宿主包与离线 `legacyimport` 外无跨包业务 SQL；
   - 全量 31 包通过本地 PG 17.2 `go test -race -cover -count=1 ./...`、`GOOS=js GOARCH=wasm go vet ./cmd/editor-wasm`、Linux amd64 交叉编译及 Contabo 实机冒烟测试；
