@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 type RequestView struct {
@@ -316,7 +318,7 @@ func (s *Service) transferOwnership(ctx context.Context, owner, projectID, membe
 	return err
 }
 
-// ProjectLock specifies how AuthorizeProjectTx locks the parent project row.
+// ProjectLock specifies how AuthorizeActionTx locks the parent project row.
 type ProjectLock int
 
 const (
@@ -325,7 +327,253 @@ const (
 	ProjectWriteLock
 )
 
-// AccessOptions configures AuthorizeProjectTx row locking and membership rules.
+// Action identifies a project operation with fixed role, legacy-member, and error semantics.
+type Action uint8
+
+const (
+	ActionView Action = iota
+	ActionCompile
+	ActionEditContent
+	ActionEditOrReviewContent
+	ActionResolveTrackedChanges
+	ActionViewReview
+	ActionWriteReview
+	ActionViewChat
+	ActionWriteChat
+	ActionViewHistory
+	ActionWriteHistory
+)
+
+// AccessGrant summarizes verified project membership, owner, revision, and features.
+type AccessGrant struct {
+	ProjectID             string
+	ProjectName           string
+	OwnerID               string
+	Revision              int64
+	Role                  string
+	RestrictedTokenMember bool
+	Features              iam.EffectiveFeatures
+}
+
+type actionRule struct {
+	lockMember        bool
+	forbidLegacy      bool
+	loadFeatures      bool
+	invalidUserErr    error
+	missingProjectErr error
+	nonMemberErr      error
+	legacyMemberErr   error
+	allowed           func(role string) bool
+}
+
+func ruleForAction(action Action) actionRule {
+	canEdit := func(r string) bool { return r == "owner" || r == "readAndWrite" }
+	canEditOrReview := func(r string) bool { return r == "owner" || r == "readAndWrite" || r == "review" }
+	canWriteReview := func(r string) bool { return r != "readOnly" }
+	switch action {
+	case ActionCompile:
+		return actionRule{
+			lockMember:        true,
+			invalidUserErr:    ErrForbidden,
+			missingProjectErr: ErrForbidden,
+			nonMemberErr:      ErrForbidden,
+		}
+	case ActionEditContent:
+		return actionRule{
+			lockMember:        true,
+			invalidUserErr:    ErrForbidden,
+			missingProjectErr: ErrNotFound,
+			nonMemberErr:      ErrForbidden,
+			allowed:           canEdit,
+		}
+	case ActionEditOrReviewContent:
+		return actionRule{
+			lockMember:        true,
+			invalidUserErr:    ErrForbidden,
+			missingProjectErr: ErrNotFound,
+			nonMemberErr:      ErrForbidden,
+			allowed:           canEditOrReview,
+		}
+	case ActionResolveTrackedChanges:
+		return actionRule{
+			lockMember:        true,
+			forbidLegacy:      true,
+			invalidUserErr:    ErrForbidden,
+			missingProjectErr: ErrNotFound,
+			nonMemberErr:      ErrNotFound,
+			legacyMemberErr:   ErrForbidden,
+			allowed:           canEdit,
+		}
+	case ActionViewReview:
+		return actionRule{
+			forbidLegacy:      true,
+			loadFeatures:      true,
+			invalidUserErr:    ErrNotFound,
+			missingProjectErr: ErrNotFound,
+			nonMemberErr:      ErrNotFound,
+			legacyMemberErr:   ErrNotFound,
+		}
+	case ActionWriteReview:
+		return actionRule{
+			lockMember:        true,
+			forbidLegacy:      true,
+			loadFeatures:      true,
+			invalidUserErr:    ErrNotFound,
+			missingProjectErr: ErrNotFound,
+			nonMemberErr:      ErrNotFound,
+			legacyMemberErr:   ErrNotFound,
+			allowed:           canWriteReview,
+		}
+	case ActionViewChat, ActionWriteChat:
+		return actionRule{
+			lockMember:        true,
+			forbidLegacy:      true,
+			invalidUserErr:    ErrForbidden,
+			missingProjectErr: ErrNotFound,
+			nonMemberErr:      ErrNotFound,
+			legacyMemberErr:   ErrForbidden,
+		}
+	case ActionViewHistory:
+		return actionRule{
+			forbidLegacy:      true,
+			loadFeatures:      true,
+			invalidUserErr:    ErrForbidden,
+			missingProjectErr: ErrNotFound,
+			nonMemberErr:      ErrNotFound,
+			legacyMemberErr:   ErrNotFound,
+		}
+	case ActionWriteHistory:
+		return actionRule{
+			lockMember:        true,
+			forbidLegacy:      true,
+			loadFeatures:      true,
+			invalidUserErr:    ErrForbidden,
+			missingProjectErr: ErrNotFound,
+			nonMemberErr:      ErrNotFound,
+			legacyMemberErr:   ErrNotFound,
+		}
+	default: // ActionView
+		return actionRule{
+			invalidUserErr:    ErrForbidden,
+			missingProjectErr: ErrNotFound,
+			nonMemberErr:      ErrNotFound,
+		}
+	}
+}
+
+// FeaturesForProject loads effective features owned by projectID's owner.
+// Returns sql.ErrNoRows if the project is missing or soft-deleted.
+func FeaturesForProject(ctx context.Context, q postgres.DBTX, projectID string, defaultCompileTimeout int) (iam.EffectiveFeatures, error) {
+	if !kernel.ValidObjectID(projectID) {
+		return iam.EffectiveFeatures{}, sql.ErrNoRows
+	}
+	var ownerID string
+	err := q.QueryRowContext(ctx, `
+		SELECT owner_id FROM syntrofic_tex.projects
+		 WHERE id = $1 AND deleted_at IS NULL`, projectID).Scan(&ownerID)
+	if err != nil {
+		return iam.EffectiveFeatures{}, err
+	}
+	return iam.FeaturesForUser(ctx, q, ownerID, defaultCompileTimeout)
+}
+
+// AuthorizeActionTx checks active project membership and action policy inside tx.
+func AuthorizeActionTx(ctx context.Context, tx *sql.Tx, projectID, userID string, action Action, lock ProjectLock) (AccessGrant, error) {
+	rule := ruleForAction(action)
+	if lock != ProjectNoLock && action == ActionView {
+		rule.lockMember = true
+	}
+	return authorizeTx(ctx, tx, projectID, userID, lock, rule)
+}
+
+// AuthorizeActionTx checks active project membership and action policy inside tx for actor.
+func (s *Service) AuthorizeActionTx(ctx context.Context, tx *sql.Tx, actor iam.Principal, projectID string, action Action, lock ProjectLock) (AccessGrant, error) {
+	return AuthorizeActionTx(ctx, tx, projectID, actor.UserID, action, lock)
+}
+
+func authorizeTx(ctx context.Context, tx *sql.Tx, projectID, userID string, lock ProjectLock, rule actionRule) (AccessGrant, error) {
+	if !kernel.ValidObjectID(projectID) {
+		return AccessGrant{}, rule.missingProjectErr
+	}
+	if invalidOwner(userID) != nil {
+		return AccessGrant{}, rule.invalidUserErr
+	}
+	var grant AccessGrant
+	var isLegacy, isGuest bool
+	if lock != ProjectNoLock || rule.missingProjectErr != rule.nonMemberErr {
+		lockClause := ""
+		if lock == ProjectShareLock {
+			lockClause = " FOR SHARE"
+		} else if lock == ProjectWriteLock {
+			lockClause = " FOR UPDATE"
+		}
+		err := tx.QueryRowContext(ctx, `
+			SELECT id, owner_id, name, revision
+			  FROM syntrofic_tex.projects
+			 WHERE id = $1 AND deleted_at IS NULL`+lockClause, projectID).
+			Scan(&grant.ProjectID, &grant.OwnerID, &grant.ProjectName, &grant.Revision)
+		if errors.Is(err, sql.ErrNoRows) {
+			return AccessGrant{}, rule.missingProjectErr
+		}
+		if err != nil {
+			return AccessGrant{}, err
+		}
+		query := `
+			SELECT m.role,
+			       EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE l.project_id = m.project_id AND l.user_id = m.user_id),
+			       EXISTS (SELECT 1 FROM syntrofic_tex.project_guest_grants g WHERE g.project_id = m.project_id AND g.user_id = m.user_id)
+			  FROM syntrofic_tex.project_members m
+			 WHERE m.project_id = $1 AND m.user_id = $2
+			   AND syntrofic_tex.project_membership_active(m.project_id, m.user_id)`
+		if rule.lockMember {
+			query += ` FOR SHARE OF m`
+		}
+		err = tx.QueryRowContext(ctx, query, projectID, userID).Scan(&grant.Role, &isLegacy, &isGuest)
+		if errors.Is(err, sql.ErrNoRows) {
+			return AccessGrant{}, rule.nonMemberErr
+		}
+		if err != nil {
+			return AccessGrant{}, err
+		}
+	} else {
+		query := `
+			SELECT p.id, p.owner_id, p.name, p.revision, m.role,
+			       EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE l.project_id = m.project_id AND l.user_id = m.user_id),
+			       EXISTS (SELECT 1 FROM syntrofic_tex.project_guest_grants g WHERE g.project_id = m.project_id AND g.user_id = m.user_id)
+			  FROM syntrofic_tex.projects p
+			  JOIN syntrofic_tex.project_members m ON m.project_id = p.id AND m.user_id = $2
+			 WHERE p.id = $1 AND p.deleted_at IS NULL
+			   AND syntrofic_tex.project_membership_active(p.id, m.user_id)`
+		if rule.lockMember {
+			query += ` FOR SHARE OF m`
+		}
+		err := tx.QueryRowContext(ctx, query, projectID, userID).
+			Scan(&grant.ProjectID, &grant.OwnerID, &grant.ProjectName, &grant.Revision, &grant.Role, &isLegacy, &isGuest)
+		if errors.Is(err, sql.ErrNoRows) {
+			return AccessGrant{}, rule.nonMemberErr
+		}
+		if err != nil {
+			return AccessGrant{}, err
+		}
+	}
+	grant.RestrictedTokenMember = isLegacy || isGuest
+	if rule.forbidLegacy && isLegacy {
+		return AccessGrant{}, rule.legacyMemberErr
+	}
+	if rule.allowed != nil && !rule.allowed(grant.Role) {
+		return AccessGrant{}, ErrForbidden
+	}
+	if rule.loadFeatures {
+		features, err := iam.FeaturesForUser(ctx, tx, grant.OwnerID, iam.DefaultCompileTimeout)
+		if err != nil {
+			return AccessGrant{}, err
+		}
+		grant.Features = features
+	}
+	return grant, nil
+}
+
+// AccessOptions configures temporary AuthorizeProjectTx calls until all callers move to AuthorizeActionTx.
 type AccessOptions struct {
 	LockProject        ProjectLock
 	LockMember         bool
@@ -335,60 +583,24 @@ type AccessOptions struct {
 	Allowed            func(role string) bool
 }
 
-// AuthorizeProjectTx locks (if requested) and verifies an active non-suspended
-// project membership inside an existing PostgreSQL transaction.
+// AuthorizeProjectTx validates active project membership inside tx (transitional wrapper).
 func AuthorizeProjectTx(ctx context.Context, tx *sql.Tx, projectID, userID string, opts AccessOptions) (string, error) {
-	if !kernel.ValidObjectID(projectID) {
-		return "", ErrNotFound
+	nonMember := opts.NonMemberErr
+	if nonMember == nil {
+		nonMember = ErrForbidden
 	}
-	if invalidOwner(userID) != nil {
-		return "", ErrForbidden
+	legacyErr := opts.LegacyMemberErr
+	if legacyErr == nil {
+		legacyErr = ErrForbidden
 	}
-	if opts.LockProject != ProjectNoLock {
-		lockClause := " FOR SHARE"
-		if opts.LockProject == ProjectWriteLock {
-			lockClause = " FOR UPDATE"
-		}
-		var lockedID string
-		err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id = $1 AND deleted_at IS NULL`+lockClause, projectID).Scan(&lockedID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", ErrNotFound
-		}
-		if err != nil {
-			return "", err
-		}
-	}
-	query := `
-		SELECT m.role, EXISTS (
-			SELECT 1 FROM syntrofic_tex.project_legacy_members l
-			 WHERE l.project_id = m.project_id AND l.user_id = m.user_id
-		)
-		  FROM syntrofic_tex.project_members m
-		 WHERE m.project_id = $1 AND m.user_id = $2
-		   AND syntrofic_tex.project_membership_active(m.project_id, m.user_id)`
-	if opts.LockMember {
-		query += ` FOR SHARE`
-	}
-	var role string
-	var restricted bool
-	err := tx.QueryRowContext(ctx, query, projectID, userID).Scan(&role, &restricted)
-	if errors.Is(err, sql.ErrNoRows) {
-		if opts.NonMemberErr != nil {
-			return "", opts.NonMemberErr
-		}
-		return "", ErrForbidden
-	}
-	if err != nil {
-		return "", err
-	}
-	if opts.ForbidLegacyMember && restricted {
-		if opts.LegacyMemberErr != nil {
-			return "", opts.LegacyMemberErr
-		}
-		return "", ErrForbidden
-	}
-	if opts.Allowed != nil && !opts.Allowed(role) {
-		return "", ErrForbidden
-	}
-	return role, nil
+	grant, err := authorizeTx(ctx, tx, projectID, userID, opts.LockProject, actionRule{
+		lockMember:        opts.LockMember,
+		forbidLegacy:      opts.ForbidLegacyMember,
+		invalidUserErr:    ErrForbidden,
+		missingProjectErr: ErrNotFound,
+		nonMemberErr:      nonMember,
+		legacyMemberErr:   legacyErr,
+		allowed:           opts.Allowed,
+	})
+	return grant.Role, err
 }

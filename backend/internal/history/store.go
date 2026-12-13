@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -77,6 +78,7 @@ type label struct {
 type projectAccess struct {
 	id, userID, role, name string
 	version                int64
+	features               iam.EffectiveFeatures
 }
 
 func projectTransaction(ctx context.Context, db *sql.DB, project, userID string, write bool) (*sql.Tx, projectAccess, error) {
@@ -89,29 +91,21 @@ func projectTransaction(ctx context.Context, db *sql.DB, project, userID string,
 	if err != nil {
 		return nil, access, err
 	}
-	lock := projects.ProjectNoLock
+	action, lock := projects.ActionViewHistory, projects.ProjectNoLock
 	if write {
-		lock = projects.ProjectWriteLock
+		action, lock = projects.ActionWriteHistory, projects.ProjectWriteLock
 	}
-	role, err := projects.AuthorizeProjectTx(ctx, tx, project, userID, projects.AccessOptions{
-		LockProject:        lock,
-		LockMember:         write,
-		ForbidLegacyMember: true,
-		NonMemberErr:       projects.ErrNotFound,
-		LegacyMemberErr:    projects.ErrNotFound,
-	})
+	grant, err := projects.AuthorizeActionTx(ctx, tx, project, userID, action, lock)
 	if err != nil {
-		tx.Rollback()
-		return nil, access, normalizeMissing(err)
-	}
-	if err := tx.QueryRowContext(ctx, `SELECT revision, name FROM syntrofic_tex.projects WHERE id = $1 AND deleted_at IS NULL`, project).
-		Scan(&access.version, &access.name); err != nil {
 		tx.Rollback()
 		return nil, access, normalizeMissing(err)
 	}
 	access.id = project
 	access.userID = userID
-	access.role = role
+	access.role = grant.Role
+	access.version = grant.Revision
+	access.name = grant.ProjectName
+	access.features = grant.Features
 	return tx, access, nil
 }
 

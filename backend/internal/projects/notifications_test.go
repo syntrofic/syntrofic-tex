@@ -1,4 +1,4 @@
-package notifications
+package projects
 
 import (
 	"context"
@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 func TestRenderNotificationHTML_EscapesOptions(t *testing.T) {
@@ -32,8 +31,8 @@ func TestRenderNotificationHTML_EscapesOptions(t *testing.T) {
 	}
 }
 
-func TestDefaultAndFilterProjectPreferences(t *testing.T) {
-	defaults := DefaultProjectPreferences()
+func TestDefaultAndFilterProjectNotificationPreferences(t *testing.T) {
+	defaults := DefaultProjectNotificationPreferences()
 	if len(defaults) != 10 {
 		t.Fatalf("expected 10 default preference keys, got %d", len(defaults))
 	}
@@ -42,7 +41,7 @@ func TestDefaultAndFilterProjectPreferences(t *testing.T) {
 			t.Fatalf("expected %s to default true", k)
 		}
 	}
-	filtered := filterProjectPreferences(map[string]bool{
+	filtered := filterProjectNotificationPreferences(map[string]bool{
 		"commentCreatedOnProject": false,
 		"unknownKey":              false,
 	})
@@ -54,7 +53,7 @@ func TestDefaultAndFilterProjectPreferences(t *testing.T) {
 func TestNotificationsHTTP_AuthAndValidation(t *testing.T) {
 	svc := New(nil)
 	mux := http.NewServeMux()
-	svc.Register(mux)
+	svc.Register(mux, nil)
 
 	for _, tc := range []struct {
 		method string
@@ -78,7 +77,7 @@ func TestNotificationsHTTP_AuthAndValidation(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/notifications/preferences/project/0123456789abcdef01234567", strings.NewReader(`{"commentCreatedOnProject":"bad"}`))
 	req.SetPathValue("projectID", "0123456789abcdef01234567")
 	res := httptest.NewRecorder()
-	svc.saveProjectPrefsHTTP(res, req, userID)
+	svc.saveProjectNotificationPrefsHTTP(res, req, userID)
 	if res.Code != http.StatusBadRequest {
 		t.Fatalf("POST invalid preference type = %d, want 400", res.Code)
 	}
@@ -86,19 +85,19 @@ func TestNotificationsHTTP_AuthAndValidation(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/notifications/preferences/project/0123456789abcdef01234567", strings.NewReader(`{"unknown":false}`))
 	req.SetPathValue("projectID", "0123456789abcdef01234567")
 	res = httptest.NewRecorder()
-	svc.saveProjectPrefsHTTP(res, req, userID)
+	svc.saveProjectNotificationPrefsHTTP(res, req, userID)
 	if res.Code != http.StatusBadRequest {
 		t.Fatalf("POST unknown preference keys = %d, want 400", res.Code)
 	}
 
 	// Nil DB must fail closed with 503 rather than masking unavailability as 200 [].
 	listRec := httptest.NewRecorder()
-	svc.listHTTP(listRec, httptest.NewRequest(http.MethodGet, "/notifications", nil), userID)
+	svc.listNotificationsHTTP(listRec, httptest.NewRequest(http.MethodGet, "/notifications", nil), userID)
 	if listRec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("nil-DB GET /notifications = %d, want 503", listRec.Code)
 	}
 	dismissRec := httptest.NewRecorder()
-	svc.dismissHTTP(dismissRec, httptest.NewRequest(http.MethodDelete, "/notifications/"+userID, nil), userID)
+	svc.dismissNotificationHTTP(dismissRec, httptest.NewRequest(http.MethodDelete, "/notifications/"+userID, nil), userID)
 	if dismissRec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("nil-DB DELETE /notifications = %d, want 503", dismissRec.Code)
 	}
@@ -134,8 +133,8 @@ func TestNotificationsAndProjectPrefsWithPostgreSQL(t *testing.T) {
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM syntrofic_tex.users WHERE id IN ($1, $2)`, ownerID, outsiderID)
 	}()
 
-	projSvc := projects.New(db)
-	proj, err := projSvc.Create(ctx, ownerID, "Notifications PG Test", "blank")
+	svc := New(db)
+	proj, err := svc.Create(ctx, ownerID, "Notifications PG Test", "blank")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,41 +142,40 @@ func TestNotificationsAndProjectPrefsWithPostgreSQL(t *testing.T) {
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM syntrofic_tex.projects WHERE id = $1`, proj.ID)
 	}()
 
-	svc := New(db)
-	if err := svc.Create(ctx, ownerID, "k1", "notification_project_invite", map[string]any{"projectName": "First"}); err != nil {
+	if err := svc.CreateNotification(ctx, ownerID, "k1", "notification_project_invite", map[string]any{"projectName": "First"}); err != nil {
 		t.Fatal(err)
 	}
 	// Upsert same key refreshes options rather than creating a duplicate row.
-	if err := svc.Create(ctx, ownerID, "k1", "notification_project_invite", map[string]any{"projectName": "Updated"}); err != nil {
+	if err := svc.CreateNotification(ctx, ownerID, "k1", "notification_project_invite", map[string]any{"projectName": "Updated"}); err != nil {
 		t.Fatal(err)
 	}
-	list, err := svc.List(ctx, ownerID)
+	list, err := svc.ListNotifications(ctx, ownerID)
 	if err != nil || len(list) != 1 || list[0].MessageOpts["projectName"] != "Updated" {
 		t.Fatalf("List after upsert = %+v, err=%v", list, err)
 	}
-	got, err := svc.Get(ctx, ownerID, list[0].ID)
+	got, err := svc.GetNotification(ctx, ownerID, list[0].ID)
 	if err != nil || got.Key != "k1" || !strings.Contains(got.HTML, "Updated") {
 		t.Fatalf("Get = %+v, err=%v", got, err)
 	}
-	if err := svc.Dismiss(ctx, ownerID, list[0].ID); err != nil {
+	if err := svc.DismissNotification(ctx, ownerID, list[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Get(ctx, ownerID, list[0].ID); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.GetNotification(ctx, ownerID, list[0].ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound after Dismiss, got %v", err)
 	}
 
-	prefs, err := svc.ProjectPreferences(ctx, ownerID, proj.ID)
+	prefs, err := svc.ProjectNotificationPreferences(ctx, ownerID, proj.ID)
 	if err != nil || len(prefs) != 10 || !prefs["commentCreatedOnProject"] {
-		t.Fatalf("default ProjectPreferences = %+v, err=%v", prefs, err)
+		t.Fatalf("default ProjectPrefs = %+v, err=%v", prefs, err)
 	}
-	if err := svc.SaveProjectPreferences(ctx, ownerID, proj.ID, map[string]bool{"commentCreatedOnProject": false}); err != nil {
+	if err := svc.SaveProjectNotificationPreferences(ctx, ownerID, proj.ID, map[string]bool{"commentCreatedOnProject": false}); err != nil {
 		t.Fatal(err)
 	}
-	updatedPrefs, err := svc.ProjectPreferences(ctx, ownerID, proj.ID)
+	updatedPrefs, err := svc.ProjectNotificationPreferences(ctx, ownerID, proj.ID)
 	if err != nil || updatedPrefs["commentCreatedOnProject"] || !updatedPrefs["trackChangesCreatedOnProject"] {
-		t.Fatalf("updated ProjectPreferences = %+v, err=%v", updatedPrefs, err)
+		t.Fatalf("updated ProjectPrefs = %+v, err=%v", updatedPrefs, err)
 	}
-	if _, err := svc.ProjectPreferences(ctx, outsiderID, proj.ID); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.ProjectNotificationPreferences(ctx, outsiderID, proj.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for non-member, got %v", err)
 	}
 }

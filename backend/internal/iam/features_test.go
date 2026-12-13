@@ -3,9 +3,7 @@ package iam
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/hex"
-	"errors"
 	"log/slog"
 	"os"
 	"testing"
@@ -58,15 +56,11 @@ func TestForUserForProjectUpdateAndImportPostgreSQL(t *testing.T) {
 		_, _ = rand.Read(b[:])
 		return hex.EncodeToString(b[:])
 	}
-	userID, projID := randID(), randID()
+	userID := randID()
 	if _, err := db.ExecContext(ctx, `INSERT INTO syntrofic_tex.users (id, issuer, subject) VALUES ($1, 'feat-test', $1)`, userID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO syntrofic_tex.projects (id, owner_id, name) VALUES ($1, $2, 'Feature Test')`, projID, userID); err != nil {
-		t.Fatal(err)
-	}
 	defer func() {
-		_, _ = db.ExecContext(context.Background(), `DELETE FROM syntrofic_tex.projects WHERE id = $1`, projID)
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM syntrofic_tex.users WHERE id = $1`, userID)
 	}()
 
@@ -100,19 +94,11 @@ func TestForUserForProjectUpdateAndImportPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	eff, err := FeaturesForProject(ctx, db, projID, 180)
+	eff, err := FeaturesForUser(ctx, db, userID, 180)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if eff.CompileTimeout != 240 || eff.Collaborators != 3 || eff.Dropbox || eff.Versioning {
-		t.Fatalf("unexpected effective project features after Update+Import: %+v", eff)
-	}
-
-	// Soft-deleted project must return sql.ErrNoRows from ForProject.
-	if _, err := db.ExecContext(ctx, `UPDATE syntrofic_tex.projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = $1`, projID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := FeaturesForProject(ctx, db, projID, 180); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("soft-deleted ForProject = %v, want sql.ErrNoRows", err)
+		t.Fatalf("unexpected effective user features after Update+Import: %+v", eff)
 	}
 }

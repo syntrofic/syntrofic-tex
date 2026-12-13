@@ -20,80 +20,81 @@ func enqueueUser(ctx context.Context, db postgres.DBTX, userID string) error {
 	return err
 }
 
-type project struct {
-	ID, Name, Role string
-	Revision       int64
-}
-
-const allowedMembership = `m.role IN ('owner','readAndWrite','readOnly','review')
-	AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
-	AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_guest_grants g WHERE g.project_id=m.project_id AND g.user_id=m.user_id)
-	AND (m.role IN ('owner','readAndWrite') OR NOT EXISTS (
-		SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE l.project_id=m.project_id AND l.user_id=m.user_id))`
-
-func (s *Service) project(ctx context.Context, userID, projectID string) (project, error) {
-	var result project
-	err := s.db.QueryRowContext(ctx, `
-		SELECT p.id,p.name,m.role,p.revision FROM syntrofic_tex.projects p
-		JOIN syntrofic_tex.project_members m ON p.id=m.project_id
-		WHERE p.id=$1 AND m.user_id=$2 AND `+allowedMembership, projectID, userID).
-		Scan(&result.ID, &result.Name, &result.Role, &result.Revision)
-	if errors.Is(err, sql.ErrNoRows) {
-		return result, projects.ErrNotFound
-	}
-	return result, err
-}
-
-func (s *Service) projectList(ctx context.Context, userID string) ([]project, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT p.id,p.name,m.role,p.revision FROM syntrofic_tex.projects p
-		JOIN syntrofic_tex.project_members m ON p.id=m.project_id
-		WHERE m.user_id=$1 AND NOT m.archived AND NOT m.trashed AND `+allowedMembership+` ORDER BY p.id`, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var result []project
-	for rows.Next() {
-		var entry project
-		if err := rows.Scan(&entry.ID, &entry.Name, &entry.Role, &entry.Revision); err != nil {
-			return nil, err
-		}
-		result = append(result, entry)
-	}
-	return result, rows.Err()
-}
-
-func (s *Service) duplicateNames(ctx context.Context, userID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT min(p.name) FROM syntrofic_tex.projects p
-		JOIN syntrofic_tex.project_members m ON p.id=m.project_id
-		WHERE m.user_id=$1 AND m.role IN ('owner','readAndWrite') AND `+allowedMembership+`
-		GROUP BY lower(p.name) HAVING count(*)>1 ORDER BY min(p.name)`, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		names = append(names, name)
-	}
-	return names, rows.Err()
-}
-
 func (s *Service) scanChanges(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `
-		UPDATE syntrofic_tex.dropbox_jobs j SET pending=true, next_run=now(), generation=generation+1
-		 WHERE NOT j.pending AND NOT j.failed AND j.running_until IS NULL AND EXISTS (
-			SELECT 1 FROM syntrofic_tex.project_members m JOIN syntrofic_tex.projects p ON p.id=m.project_id
-			LEFT JOIN syntrofic_tex.dropbox_projects d ON d.user_id=m.user_id AND d.project_id=p.id
-			WHERE m.user_id=j.user_id AND NOT m.archived AND NOT m.trashed
-			  AND `+allowedMembership+` AND (d.revision IS NULL OR d.revision<p.revision))`)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT user_id FROM syntrofic_tex.dropbox_jobs
+		 WHERE NOT pending AND NOT failed AND running_until IS NULL`)
+	if err != nil {
+		return err
+	}
+	var idleUsers []string
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		idleUsers = append(idleUsers, uid)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(idleUsers) == 0 {
+		return nil
+	}
+
+	var dirtyUsers []string
+	for _, uid := range idleUsers {
+		revs, err := s.projects.ListSyncableProjectRevisions(ctx, s.db, uid)
+		if err != nil {
+			return err
+		}
+		if len(revs) == 0 {
+			continue
+		}
+		synced, err := s.dropboxProjectRevisions(ctx, uid)
+		if err != nil {
+			return err
+		}
+		for projID, rev := range revs {
+			if syncedRev, ok := synced[projID]; !ok || syncedRev < rev {
+				dirtyUsers = append(dirtyUsers, uid)
+				break
+			}
+		}
+	}
+	if len(dirtyUsers) == 0 {
+		return nil
+	}
+	_, err = s.db.ExecContext(ctx, `
+		UPDATE syntrofic_tex.dropbox_jobs
+		   SET pending=true, next_run=now(), generation=generation+1
+		 WHERE user_id = ANY($1::text[])
+		   AND NOT pending AND NOT failed AND running_until IS NULL`, dirtyUsers)
 	return err
+}
+
+func (s *Service) dropboxProjectRevisions(ctx context.Context, userID string) (map[string]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT project_id, revision FROM syntrofic_tex.dropbox_projects WHERE user_id = $1`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	revs := make(map[string]int64)
+	for rows.Next() {
+		var id string
+		var rev int64
+		if err := rows.Scan(&id, &rev); err != nil {
+			return nil, err
+		}
+		revs[id] = rev
+	}
+	return revs, rows.Err()
 }
 
 // Run performs durable work across server restarts. The row lock claims a job,
@@ -157,14 +158,14 @@ func (s *Service) runOne(ctx context.Context) error {
 			err = errors.Join(err, unlinkErr)
 		} else {
 			_ = s.setFlash(finished, userID, "dropbox_unlinked_error", "", false)
-			if s.notify != nil {
-				_ = s.notify(finished, userID, "dropbox-unlinked", "dropbox_unlinked_error", nil)
+			if s.projects != nil {
+				_ = s.projects.CreateNotification(finished, userID, "dropbox-unlinked", "dropbox_unlinked_error", nil)
 			}
 		}
 		return err
 	}
-	if errors.Is(err, errFilesConflict) && s.notify != nil {
-		_ = s.notify(finished, userID, "dropbox-files-conflict", "dropbox_files_conflict", nil)
+	if errors.Is(err, errFilesConflict) && s.projects != nil {
+		_ = s.projects.CreateNotification(finished, userID, "dropbox-files-conflict", "dropbox_files_conflict", nil)
 	}
 	_, stateErr := s.db.ExecContext(finished, `
 		UPDATE syntrofic_tex.dropbox_jobs SET running_until=NULL,running_token=NULL,

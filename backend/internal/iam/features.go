@@ -79,13 +79,6 @@ func FeaturesForUser(ctx context.Context, q postgres.DBTX, user string, defaultC
 	return features, err
 }
 
-func FeaturesForProject(ctx context.Context, q postgres.DBTX, project string, defaultCompileTimeout int) (EffectiveFeatures, error) {
-	row := q.QueryRowContext(ctx, `SELECT f.compile_timeout,f.collaborators,f.versioning,f.track_changes,f.symbol_palette,f.git_bridge,f.dropbox,f.github,f.gitlab,f.gitea,f.zotero,f.mendeley
-		FROM syntrofic_tex.projects p LEFT JOIN syntrofic_tex.account_feature_overrides f ON f.user_id=p.owner_id
-		WHERE p.id=$1 AND p.deleted_at IS NULL`, project)
-	return effective(row, defaultCompileTimeout)
-}
-
 func effective(row *sql.Row, defaultCompileTimeout int) (EffectiveFeatures, error) {
 	if defaultCompileTimeout <= 0 {
 		defaultCompileTimeout = DefaultCompileTimeout

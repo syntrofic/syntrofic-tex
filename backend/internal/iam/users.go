@@ -8,6 +8,9 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
+// GuestIssuer identifies synthetic per-project anonymous guest users.
+const GuestIssuer = "syntrofic:project-guest"
+
 // UserProfile is the public identity projection stored in syntrofic_tex.users.
 type UserProfile struct {
 	ID        string `json:"_id"`
@@ -28,6 +31,13 @@ func LockActiveUserTx(ctx context.Context, tx *sql.Tx, userID string) error {
 		return ErrSuspended
 	}
 	return nil
+}
+
+// IsGuestUser reports whether userID is a synthetic project-guest account.
+func IsGuestUser(ctx context.Context, q postgres.DBTX, userID string) (bool, error) {
+	var guest bool
+	err := q.QueryRowContext(ctx, `SELECT issuer = $2 FROM syntrofic_tex.users WHERE id = $1`, userID, GuestIssuer).Scan(&guest)
+	return guest, err
 }
 
 // LockUserExistsTx takes a FOR UPDATE row lock on userID regardless of suspension.

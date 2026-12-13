@@ -41,7 +41,7 @@ func (s *Service) syncAccount(ctx context.Context, userID string) error {
 	if err != nil {
 		return err
 	}
-	local, err := s.projectList(ctx, userID)
+	local, err := s.projects.ListSyncableProjects(ctx, s.db, userID)
 	if err != nil {
 		return err
 	}
@@ -201,7 +201,7 @@ type localFile struct {
 	Hash string
 }
 
-func (s *Service) syncProject(ctx context.Context, conn connection, entry project, folder remoteEntry, link projectLink) error {
+func (s *Service) syncProject(ctx context.Context, conn connection, entry projects.SyncableProject, folder remoteEntry, link projectLink) error {
 	if err := lockAccount(ctx, s.db, conn); err != nil {
 		return err
 	}
@@ -403,7 +403,7 @@ func (s *Service) importFolder(ctx context.Context, conn connection, folder remo
 	return err
 }
 
-func (s *Service) removeMissingFolder(ctx context.Context, conn connection, entry project, link projectLink) error {
+func (s *Service) removeMissingFolder(ctx context.Context, conn connection, entry projects.SyncableProject, link projectLink) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -421,10 +421,7 @@ func (s *Service) removeMissingFolder(ctx context.Context, conn connection, entr
 	if entry.Role == "owner" || entry.Role == "readAndWrite" {
 		// Match the project-list trash behavior while retaining a recoverable
 		// local copy. Only this Dropbox account's membership is affected.
-		_, err = tx.ExecContext(ctx, `
-			UPDATE syntrofic_tex.project_members SET trashed=true,archived=false
-			 WHERE project_id=$1 AND user_id=$2 AND role IN ('owner','readAndWrite')`, entry.ID, conn.UserID)
-		if err != nil {
+		if err := s.projects.TrashWritableMemberTx(ctx, tx, entry.ID, conn.UserID); err != nil {
 			return err
 		}
 	}

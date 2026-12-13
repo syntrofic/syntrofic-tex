@@ -322,12 +322,7 @@ func (s *Service) clearPreview(ctx context.Context, userID, projectID string) er
 }
 
 func lockMembership(ctx context.Context, tx *sql.Tx, userID, projectID string) error {
-	_, err := projects.AuthorizeProjectTx(ctx, tx, projectID, userID, projects.AccessOptions{
-		LockMember: true,
-	})
-	if errors.Is(err, projects.ErrNotFound) {
-		return projects.ErrForbidden
-	}
+	_, err := projects.AuthorizeActionTx(ctx, tx, projectID, userID, projects.ActionCompile, projects.ProjectNoLock)
 	return err
 }
 
@@ -340,10 +335,9 @@ func (s *Service) get(ctx context.Context, userID, projectID, buildID string) (b
 			ELSE b.status END,
 			b.revision, b.started_at, coalesce(b.finished_at, r.finalized_at)
 		FROM syntrofic_tex.compile_builds b
-		JOIN syntrofic_tex.project_members m ON m.project_id = b.project_id AND m.user_id = $3
-		    AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
 		LEFT JOIN syntrofic_tex.river_job r ON r.id = b.river_job_id
-		WHERE b.id = $1 AND b.project_id = $2`, buildID, projectID, userID).Scan(
+		WHERE b.id = $1 AND b.project_id = $2
+		  AND syntrofic_tex.project_membership_active(b.project_id, $3)`, buildID, projectID, userID).Scan(
 		&current.ID, &current.UserID, &current.Status, &current.Revision, &current.StartedAt, &current.FinishedAt)
 	return current, err
 }
@@ -364,9 +358,8 @@ func (s *Service) latestSuccessful(ctx context.Context, userID, projectID string
 	err := s.db.QueryRowContext(ctx, `
 		SELECT b.id, b.user_id, b.status, b.revision, b.started_at, b.finished_at
 		FROM syntrofic_tex.compile_builds b
-		JOIN syntrofic_tex.project_members m ON m.project_id = b.project_id AND m.user_id = $2
-		    AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
 		WHERE b.project_id = $1 AND b.status = 'success'
+		  AND syntrofic_tex.project_membership_active(b.project_id, $2)
 		ORDER BY b.finished_at DESC NULLS LAST, b.id DESC LIMIT 1`, projectID, userID).Scan(
 		&current.ID, &current.UserID, &current.Status, &current.Revision, &current.StartedAt, &current.FinishedAt)
 	return current, err
@@ -434,8 +427,7 @@ func (s *Service) claim(ctx context.Context, buildID string, attempt int) (Input
 			UPDATE syntrofic_tex.compile_builds b
 			   SET status = 'running', attempt = $2, started_at = coalesce(started_at, CURRENT_TIMESTAMP)
 			 WHERE b.id = $1 AND b.status IN ('queued', 'running') AND b.attempt < $2
-			   AND EXISTS (SELECT 1 FROM syntrofic_tex.project_members m WHERE m.project_id = b.project_id AND m.user_id = b.user_id
-			       AND syntrofic_tex.project_membership_active(m.project_id,m.user_id))
+			   AND syntrofic_tex.project_membership_active(b.project_id, b.user_id)
 			 RETURNING b.project_id, b.user_id, coalesce(b.auxiliary_key, '') AS aux_key, b.input
 		)
 		SELECT u.user_id, u.aux_key, u.input, coalesce(a.blob_sha256, ''), a.files

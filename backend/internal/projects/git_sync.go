@@ -48,7 +48,7 @@ func (b *GitProjectBackend) Snapshot(ctx context.Context, projectID, userID stri
 	if record.legacyMember || (write && !editorRole(record.role)) {
 		return gitbridge.Snapshot{}, gitbridge.ErrForbidden
 	}
-	features, err := iam.FeaturesForProject(ctx, tx, projectID, iam.DefaultCompileTimeout)
+	features, err := FeaturesForProject(ctx, tx, projectID, iam.DefaultCompileTimeout)
 	if err != nil {
 		return gitbridge.Snapshot{}, gitProjectError(err)
 	}
@@ -248,7 +248,7 @@ func (b *GitProjectBackend) RecordHead(ctx context.Context, projectID, userID st
 			return ErrForbidden
 		}
 		if b.enforceGitBridgeFeature {
-			features, err := iam.FeaturesForProject(ctx, tx, projectID, iam.DefaultCompileTimeout)
+			features, err := FeaturesForProject(ctx, tx, projectID, iam.DefaultCompileTimeout)
 			if err != nil {
 				return err
 			}
@@ -390,7 +390,7 @@ func (b *GitProjectBackend) Apply(ctx context.Context, projectID, userID string,
 			return ErrForbidden
 		}
 		if b.enforceGitBridgeFeature {
-			features, err := iam.FeaturesForProject(ctx, tx, projectID, iam.DefaultCompileTimeout)
+			features, err := FeaturesForProject(ctx, tx, projectID, iam.DefaultCompileTimeout)
 			if err != nil {
 				return err
 			}

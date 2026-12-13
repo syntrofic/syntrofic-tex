@@ -76,7 +76,7 @@ func (s *Service) setTrackChanges(w http.ResponseWriter, r *http.Request, tx *sq
 		}
 	}
 	ctx := r.Context()
-	features, err := iam.FeaturesForProject(ctx, tx, caller.project, 0)
+	features, err := projects.FeaturesForProject(ctx, tx, caller.project, 0)
 	if err != nil {
 		return missing(err)
 	}

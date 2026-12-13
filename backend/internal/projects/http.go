@@ -119,6 +119,7 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 		register("GET "+prefix+"/{projectID}/file/{entityID}", guestReadAccess, s.downloadFile)
 		register("GET "+prefix+"/{projectID}/download/zip", guestReadAccess, s.downloadZIP)
 	}
+	s.registerNotificationRoutes(mux, userID)
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, out any) error {

@@ -109,12 +109,6 @@ func TestAdminTransferLegacyOwnerCollaboratorQuotaAndCloneParity(t *testing.T) {
 	}
 	svc.sharing.mail = func(context.Context, projectMail) error { return nil }
 
-	notified := map[string]bool{}
-	svc.SetNotifier(func(_ context.Context, uid, _, _ string, _ map[string]any) error {
-		notified[uid] = true
-		return nil
-	})
-
 	proj, err := svc.Create(ctx, ownerA, "Legacy Transfer & Quota Test", "example")
 	if err != nil {
 		t.Fatal(err)
@@ -146,8 +140,13 @@ func TestAdminTransferLegacyOwnerCollaboratorQuotaAndCloneParity(t *testing.T) {
 	if _, err := svc.writeInvite(ctx, ownerA, proj.ID, "", emailC, "readAndWrite"); err != nil {
 		t.Fatalf("first editor invite failed: %v", err)
 	}
-	if notified[unverifiedAttacker] || !notified[userC] {
-		t.Fatalf("invite notification leaked or missed verified user: notified=%v", notified)
+	attackerNotes, err := svc.ListNotifications(ctx, unverifiedAttacker)
+	if err != nil || len(attackerNotes) != 0 {
+		t.Fatalf("invite notification leaked to unverified user: notes=%+v err=%v", attackerNotes, err)
+	}
+	userCNotes, err := svc.ListNotifications(ctx, userC)
+	if err != nil || len(userCNotes) != 1 {
+		t.Fatalf("invite notification missed verified user: notes=%+v err=%v", userCNotes, err)
 	}
 
 	// Second readAndWrite invite must fail with ErrForbidden (1/1 slots full), while readOnly invite succeeds!

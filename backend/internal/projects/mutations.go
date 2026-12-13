@@ -12,10 +12,12 @@ import (
 
 func (s *Service) modify(ctx context.Context, userID, projectID string, permitted func(string) bool, update func(*sql.Tx) error) error {
 	return postgres.ExecTx(ctx, s.db, func(tx *sql.Tx) error {
-		if _, err := AuthorizeProjectTx(ctx, tx, projectID, userID, AccessOptions{
-			LockProject: ProjectWriteLock,
-			LockMember:  true,
-			Allowed:     permitted,
+		if _, err := authorizeTx(ctx, tx, projectID, userID, ProjectWriteLock, actionRule{
+			lockMember:        true,
+			invalidUserErr:    ErrForbidden,
+			missingProjectErr: ErrNotFound,
+			nonMemberErr:      ErrForbidden,
+			allowed:           permitted,
 		}); err != nil {
 			return err
 		}

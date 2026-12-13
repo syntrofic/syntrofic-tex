@@ -126,7 +126,7 @@ func TestDropboxAccountAndProjects(t *testing.T) {
 		VALUES ($1,$2,'readOnly')`, readOnly.ID, owner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.project(ctx, reader, paper.ID); !errors.Is(err, projects.ErrNotFound) {
+	if _, err := service.projects.SyncableProject(ctx, db, reader, paper.ID); !errors.Is(err, projects.ErrNotFound) {
 		t.Fatalf("non-member can access Dropbox project mapping: %v", err)
 	}
 	if err := service.runOne(ctx); err != nil {

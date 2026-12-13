@@ -24,7 +24,6 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/notifications"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/openin"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projectmcp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -50,7 +49,6 @@ type productApp struct {
 	siteOperations      *siteops.Service
 	userPreferences     *iam.PreferencesService
 	projectService      *projects.Service
-	notificationService *notifications.Service
 	documents           *collaboration.Store
 	projectGit          *projects.GitProjectBackend
 	liveEditor          *realtime.Service
@@ -192,9 +190,6 @@ func (a *productApp) initCore(ctx context.Context, authConfig iam.Config) error 
 	if err != nil {
 		return err
 	}
-	a.notificationService = notifications.New(a.db)
-	a.notificationService.Register(a.router)
-	a.projectService.SetNotifier(a.notificationService.Create)
 
 	a.documents = collaboration.NewStore(a.db)
 	a.projectGit = a.projectService.GitProjectBackend(a.documents.ReplaceGitDocumentInTx)
@@ -276,9 +271,6 @@ func (a *productApp) initIntegrations() error {
 	a.dropbox, err = newDropbox(a.db, a.projectService, a.projectGit, a.connections.HTTPClient(httpapp.ClientDropbox, a.clients.dropbox))
 	if err != nil {
 		return fmt.Errorf("configure Dropbox: %w", err)
-	}
-	if a.dropbox != nil {
-		a.dropbox.SetNotifier(a.notificationService.Create)
 	}
 
 	a.ai, err = newWorkbench(a.db, a.connections.HTTPClient(httpapp.ClientAI, nil))
@@ -407,7 +399,7 @@ func (a *productApp) initWebPages(frontendDir string) error {
 		},
 		ProjectTags: a.projectService.ListTags,
 		Notifications: func(ctx context.Context, user string) (string, error) {
-			items, err := a.notificationService.List(ctx, user)
+			items, err := a.projectService.ListNotifications(ctx, user)
 			if err != nil {
 				return "", err
 			}

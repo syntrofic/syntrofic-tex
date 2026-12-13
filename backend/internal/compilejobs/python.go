@@ -68,11 +68,7 @@ type pythonWorker struct {
 
 func (*pythonWorker) Timeout(*river.Job[pythonArgs]) time.Duration { return 75 * time.Second }
 
-const activePythonMember = `EXISTS (
-	SELECT 1 FROM syntrofic_tex.project_members m
-	WHERE m.project_id = p.project_id AND m.user_id = p.user_id
-	  AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
-)`
+const activePythonMember = `syntrofic_tex.project_membership_active(p.project_id, p.user_id)`
 
 func (s *Service) startPython(ctx context.Context, user, project, document string) (string, error) {
 	snapshot, err := s.projects.SnapshotForWordCount(ctx, user, project)

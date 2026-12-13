@@ -1,5 +1,4 @@
-// Package notifications stores per-user in-app notifications and per-project notification iam.
-package notifications
+package projects
 
 import (
 	"context"
@@ -9,19 +8,19 @@ import (
 	"fmt"
 	"html"
 	"maps"
+	"net/http"
 	"slices"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
 const maxListedNotifications = 100
 
-var (
-	ErrNotFound    = errors.New("not found")
-	ErrInvalid     = errors.New("invalid notification request")
-	ErrUnavailable = errors.New("notifications unavailable")
-)
+// ErrNotificationsUnavailable indicates the notifications database is unconfigured.
+var ErrNotificationsUnavailable = errors.New("notifications unavailable")
 
 var projectPreferenceKeys = []string{
 	"commentCreatedOnProject",
@@ -36,6 +35,7 @@ var projectPreferenceKeys = []string{
 	"trackChangesRejectedOnAuthoredChange",
 }
 
+// Notification represents a persistent per-user inbox notification.
 type Notification struct {
 	ID          string         `json:"_id"`
 	Key         string         `json:"key"`
@@ -46,15 +46,8 @@ type Notification struct {
 	Created     time.Time      `json:"created"`
 }
 
-type Service struct {
-	db *sql.DB
-}
-
-func New(db *sql.DB) *Service {
-	return &Service{db: db}
-}
-
-func DefaultProjectPreferences() map[string]bool {
+// DefaultProjectNotificationPreferences returns all supported per-project notification toggles enabled.
+func DefaultProjectNotificationPreferences() map[string]bool {
 	prefs := make(map[string]bool, len(projectPreferenceKeys))
 	for _, key := range projectPreferenceKeys {
 		prefs[key] = true
@@ -62,7 +55,7 @@ func DefaultProjectPreferences() map[string]bool {
 	return prefs
 }
 
-func filterProjectPreferences(patch map[string]bool) map[string]bool {
+func filterProjectNotificationPreferences(patch map[string]bool) map[string]bool {
 	filtered := make(map[string]bool, len(patch))
 	for _, key := range projectPreferenceKeys {
 		if val, ok := patch[key]; ok {
@@ -72,9 +65,15 @@ func filterProjectPreferences(patch map[string]bool) map[string]bool {
 	return filtered
 }
 
-func (s *Service) Create(ctx context.Context, userID, key, templateKey string, opts map[string]any) error {
+// ValidNotificationPreferenceKey reports whether key is a recognized per-project notification setting.
+func ValidNotificationPreferenceKey(key string) bool {
+	return slices.Contains(projectPreferenceKeys, key)
+}
+
+// CreateNotification upserts an in-app notification for userID keyed by key.
+func (s *Service) CreateNotification(ctx context.Context, userID, key, templateKey string, opts map[string]any) error {
 	if s == nil || s.db == nil {
-		return ErrUnavailable
+		return ErrNotificationsUnavailable
 	}
 	if !kernel.ValidObjectID(userID) || key == "" || templateKey == "" {
 		return ErrInvalid
@@ -98,9 +97,10 @@ func (s *Service) Create(ctx context.Context, userID, key, templateKey string, o
 	return err
 }
 
-func (s *Service) List(ctx context.Context, userID string) ([]Notification, error) {
+// ListNotifications returns the latest in-app notifications for userID.
+func (s *Service) ListNotifications(ctx context.Context, userID string) ([]Notification, error) {
 	if s == nil || s.db == nil {
-		return nil, ErrUnavailable
+		return nil, ErrNotificationsUnavailable
 	}
 	if !kernel.ValidObjectID(userID) {
 		return []Notification{}, nil
@@ -127,9 +127,10 @@ func (s *Service) List(ctx context.Context, userID string) ([]Notification, erro
 	return list, rows.Err()
 }
 
-func (s *Service) Get(ctx context.Context, userID, id string) (Notification, error) {
+// GetNotification fetches a single notification owned by userID.
+func (s *Service) GetNotification(ctx context.Context, userID, id string) (Notification, error) {
 	if s == nil || s.db == nil {
-		return Notification{}, ErrUnavailable
+		return Notification{}, ErrNotificationsUnavailable
 	}
 	if !kernel.ValidObjectID(userID) || !kernel.ValidObjectID(id) {
 		return Notification{}, ErrNotFound
@@ -145,9 +146,10 @@ func (s *Service) Get(ctx context.Context, userID, id string) (Notification, err
 	return item, err
 }
 
-func (s *Service) Dismiss(ctx context.Context, userID, id string) error {
+// DismissNotification deletes an in-app notification owned by userID.
+func (s *Service) DismissNotification(ctx context.Context, userID, id string) error {
 	if s == nil || s.db == nil {
-		return ErrUnavailable
+		return ErrNotificationsUnavailable
 	}
 	if !kernel.ValidObjectID(userID) || !kernel.ValidObjectID(id) {
 		return nil
@@ -158,8 +160,9 @@ func (s *Service) Dismiss(ctx context.Context, userID, id string) error {
 	return err
 }
 
-func (s *Service) ProjectPreferences(ctx context.Context, userID, projectID string) (map[string]bool, error) {
-	if s.db == nil || !kernel.ValidObjectID(userID) || !kernel.ValidObjectID(projectID) {
+// ProjectNotificationPreferences loads userID's effective notification toggles for projectID.
+func (s *Service) ProjectNotificationPreferences(ctx context.Context, userID, projectID string) (map[string]bool, error) {
+	if s == nil || s.db == nil || !kernel.ValidObjectID(userID) || !kernel.ValidObjectID(projectID) {
 		return nil, ErrNotFound
 	}
 	var member bool
@@ -175,22 +178,23 @@ func (s *Service) ProjectPreferences(ctx context.Context, userID, projectID stri
 	if !member {
 		return nil, ErrNotFound
 	}
-	prefs := DefaultProjectPreferences()
+	prefs := DefaultProjectNotificationPreferences()
 	if len(stored) > 0 {
 		var saved map[string]bool
 		if err := json.Unmarshal(stored, &saved); err == nil {
-			maps.Copy(prefs, filterProjectPreferences(saved))
+			maps.Copy(prefs, filterProjectNotificationPreferences(saved))
 		}
 	}
 	return prefs, nil
 }
 
-func (s *Service) SaveProjectPreferences(ctx context.Context, userID, projectID string, patch map[string]bool) error {
-	filtered := filterProjectPreferences(patch)
+// SaveProjectNotificationPreferences persists updates to userID's notification toggles for projectID.
+func (s *Service) SaveProjectNotificationPreferences(ctx context.Context, userID, projectID string, patch map[string]bool) error {
+	filtered := filterProjectNotificationPreferences(patch)
 	if len(filtered) == 0 {
 		return ErrInvalid
 	}
-	if s.db == nil || !kernel.ValidObjectID(userID) || !kernel.ValidObjectID(projectID) {
+	if s == nil || s.db == nil || !kernel.ValidObjectID(userID) || !kernel.ValidObjectID(projectID) {
 		return ErrNotFound
 	}
 	var member bool
@@ -215,11 +219,98 @@ func (s *Service) SaveProjectPreferences(ctx context.Context, userID, projectID 
 	return err
 }
 
-type rowScanner interface {
+func (s *Service) registerNotificationRoutes(mux *http.ServeMux, userID func(*http.Request) (string, bool)) {
+	resolveUser := userID
+	if resolveUser == nil {
+		resolveUser = func(r *http.Request) (string, bool) {
+			return iam.UserID(r.Context())
+		}
+	}
+	requireUser := func(handle func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "private, no-store")
+			uid, ok := resolveUser(r)
+			if !ok || !kernel.ValidObjectID(uid) {
+				http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+				return
+			}
+			handle(w, r, uid)
+		}
+	}
+	mux.HandleFunc("GET /notifications", requireUser(s.listNotificationsHTTP))
+	mux.HandleFunc("GET /notifications/{notificationID}", requireUser(s.getNotificationHTTP))
+	mux.HandleFunc("DELETE /notifications/{notificationID}", requireUser(s.dismissNotificationHTTP))
+	mux.HandleFunc("GET /notifications/preferences/project/{projectID}", requireUser(s.getProjectNotificationPrefsHTTP))
+	mux.HandleFunc("POST /notifications/preferences/project/{projectID}", requireUser(s.saveProjectNotificationPrefsHTTP))
+}
+
+func (s *Service) listNotificationsHTTP(w http.ResponseWriter, r *http.Request, userID string) {
+	items, err := s.ListNotifications(r.Context(), userID)
+	if err != nil {
+		http.Error(w, "notifications unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	_ = httpapp.WriteJSON(w, http.StatusOK, items)
+}
+
+func (s *Service) getNotificationHTTP(w http.ResponseWriter, r *http.Request, userID string) {
+	item, err := s.GetNotification(r.Context(), userID, r.PathValue("notificationID"))
+	if errors.Is(err, ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "notifications unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	_ = httpapp.WriteJSON(w, http.StatusOK, item)
+}
+
+func (s *Service) dismissNotificationHTTP(w http.ResponseWriter, r *http.Request, userID string) {
+	if err := s.DismissNotification(r.Context(), userID, r.PathValue("notificationID")); err != nil {
+		http.Error(w, "notifications unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Service) getProjectNotificationPrefsHTTP(w http.ResponseWriter, r *http.Request, userID string) {
+	prefs, err := s.ProjectNotificationPreferences(r.Context(), userID, r.PathValue("projectID"))
+	if errors.Is(err, ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "notification preferences unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	_ = httpapp.WriteJSON(w, http.StatusOK, prefs)
+}
+
+func (s *Service) saveProjectNotificationPrefsHTTP(w http.ResponseWriter, r *http.Request, userID string) {
+	var body map[string]bool
+	if err := httpapp.ReadJSON(w, r, 4096, &body); err != nil || len(body) == 0 {
+		http.Error(w, "invalid notification preferences", http.StatusBadRequest)
+		return
+	}
+	err := s.SaveProjectNotificationPreferences(r.Context(), userID, r.PathValue("projectID"), body)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(err, ErrInvalid):
+		http.Error(w, "invalid notification preferences", http.StatusBadRequest)
+	case err != nil:
+		http.Error(w, "notification preferences unavailable", http.StatusServiceUnavailable)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+type notificationRowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanNotification(row rowScanner) (Notification, error) {
+func scanNotification(row notificationRowScanner) (Notification, error) {
 	var item Notification
 	var rawOpts []byte
 	if err := row.Scan(&item.ID, &item.Key, &item.TemplateKey, &rawOpts, &item.HideHTML, &item.Created); err != nil {
@@ -275,8 +366,4 @@ func renderNotificationHTML(templateKey string, opts map[string]any) string {
 		}
 		return html.EscapeString(templateKey)
 	}
-}
-
-func ValidPreferenceKey(key string) bool {
-	return slices.Contains(projectPreferenceKeys, key)
 }

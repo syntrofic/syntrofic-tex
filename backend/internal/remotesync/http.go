@@ -12,6 +12,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 func providerFeatureEnabled(eff iam.EffectiveFeatures, name string) bool {
@@ -42,7 +43,7 @@ func (s *Service) requireProviderProject(ctx context.Context, providerName, proj
 	if err := s.requireProviderUser(ctx, providerName, user); err != nil {
 		return err
 	}
-	eff, err := iam.FeaturesForProject(ctx, s.db, projectID, iam.DefaultCompileTimeout)
+	eff, err := projects.FeaturesForProject(ctx, s.db, projectID, iam.DefaultCompileTimeout)
 	if err != nil {
 		return err
 	}

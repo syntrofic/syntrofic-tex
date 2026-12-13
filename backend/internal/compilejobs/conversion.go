@@ -60,10 +60,7 @@ func (w *conversionWorker) Work(ctx context.Context, job *river.Job[conversionAr
 	err := w.service.db.QueryRowContext(ctx, `
 		SELECT c.format, c.project_id, c.input FROM syntrofic_tex.document_conversions c
 		WHERE c.id = $1 AND c.input IS NOT NULL AND c.expires_at > CURRENT_TIMESTAMP
-		  AND (c.project_id IS NULL OR EXISTS (
-		    SELECT 1 FROM syntrofic_tex.project_members m
-		    WHERE m.project_id = c.project_id AND m.user_id = c.user_id
-		    AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)))`, id).Scan(&input.Format, &projectID, &data)
+		  AND (c.project_id IS NULL OR syntrofic_tex.project_membership_active(c.project_id, c.user_id))`, id).Scan(&input.Format, &projectID, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -271,10 +268,7 @@ func (s *Service) getConversion(ctx context.Context, userID, projectID, format, 
 		SELECT c.download_name, c.artifact, c.failure FROM syntrofic_tex.document_conversions c
 		WHERE c.id = $1 AND c.project_id IS NOT DISTINCT FROM nullif($3, '')
 		  AND c.format = $4 AND c.input IS NULL AND c.expires_at > CURRENT_TIMESTAMP
-		  AND ((c.project_id IS NULL AND c.user_id = $2) OR EXISTS (
-		    SELECT 1 FROM syntrofic_tex.project_members m
-		    WHERE m.project_id = c.project_id AND m.user_id = $2
-		    AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)))`, id, userID, projectID, format).
+		  AND ((c.project_id IS NULL AND c.user_id = $2) OR syntrofic_tex.project_membership_active(c.project_id, $2))`, id, userID, projectID, format).
 		Scan(&result.DownloadName, &result.Data, &result.Message)
 	return result, err
 }

@@ -48,7 +48,7 @@ func (s *Service) requireProviderProject(ctx context.Context, name, projectID, u
 	if err := s.requireProviderUser(ctx, name, user); err != nil {
 		return err
 	}
-	eff, err := iam.FeaturesForProject(ctx, s.db, projectID, iam.DefaultCompileTimeout)
+	eff, err := projects.FeaturesForProject(ctx, s.db, projectID, iam.DefaultCompileTimeout)
 	if err != nil {
 		return err
 	}

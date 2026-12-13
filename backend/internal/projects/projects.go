@@ -43,15 +43,10 @@ type Service struct {
 	sharing sharingSettings
 	tree    treeEvents
 	compile texprofiles.Catalog
-	notify  func(context.Context, string, string, string, map[string]any) error
 }
 
 func New(db *sql.DB) *Service {
 	return &Service{db: db}
-}
-
-func (s *Service) SetNotifier(fn func(context.Context, string, string, string, map[string]any) error) {
-	s.notify = fn
 }
 
 // SetCompileProfiles configures the trusted compiler catalog before serving projects.

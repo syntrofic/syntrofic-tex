@@ -196,13 +196,13 @@ func (s *Service) writeInvite(ctx context.Context, userID, projectID, previousID
 	}); err != nil {
 		return ProjectInvite{}, errInvitationDelivery
 	}
-	if s.notify != nil {
+	if s.db != nil {
 		var recipientID string
 		if err := s.db.QueryRowContext(ctx, `
 			SELECT id FROM syntrofic_tex.users
 			 WHERE lower(email) = lower($1) AND email_verified AND NOT suspended AND issuer <> $2
 			 ORDER BY last_logged_in DESC NULLS LAST, id LIMIT 1`, email, guestIssuer).Scan(&recipientID); err == nil && recipientID != "" {
-			_ = s.notify(ctx, recipientID, "project-invite:"+projectID, "notification_project_invite", map[string]any{
+			_ = s.CreateNotification(ctx, recipientID, "project-invite:"+projectID, "notification_project_invite", map[string]any{
 				"projectId": projectID, "projectName": oneLine(projectName), "token": token,
 			})
 		}
@@ -365,7 +365,7 @@ func (s *Service) checkCollaboratorLimit(ctx context.Context, tx *sql.Tx, projec
 	if role == "readOnly" || role == "owner" || role == "" {
 		return nil
 	}
-	features, err := iam.FeaturesForProject(ctx, tx, projectID, s.compile.CompileTimeoutSeconds())
+	features, err := FeaturesForProject(ctx, tx, projectID, s.compile.CompileTimeoutSeconds())
 	if err != nil {
 		return notFound(err)
 	}
@@ -526,7 +526,7 @@ func oneLine(text string) string {
 
 const (
 	guestLifetime = 24 * time.Hour
-	guestIssuer   = "syntrofic:project-guest"
+	guestIssuer   = iam.GuestIssuer
 	guestModern   = "modern"
 	guestRead     = "legacy-read"
 	guestEdit     = "legacy-edit"

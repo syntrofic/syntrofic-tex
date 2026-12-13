@@ -336,8 +336,8 @@ flowchart TD
 - [x] **2.3** 实现 `iam.LockActiveUserTx`、`iam.LookupProfiles`（批量消除 `annotations`/`chat`/`history` 对 `syntrofic_tex.users` 的直查）、`iam.SuspendUserTx` 与 `CredentialRevoker` 注册机制。
 
 ### Phase 3：项目域统一策略守卫 `AuthorizeActionTx` 与通知内聚
-- [ ] **3.1** 将 `internal/notifications` 并入 `internal/projects/notifications.go`，移除 `projects.SetNotifier`、`dropbox.SetNotifier` 及跨包 `project_membership_active` 查询。
-- [ ] **3.2** 在 `internal/projects/access.go` 实现完整动作守卫 `AuthorizeActionTx(ctx, tx, actor, projectID, action, lock)`，逐个替换 `compilejobs`、`dropboxsync`、`history`、`collab` 中剩余的手写成员/历史成员/封禁 SQL，保持各自 401/403/404 响应码 100% 一致。
+- [x] **3.1** 将 `internal/notifications` 并入 `internal/projects/notifications.go`，移除 `projects.SetNotifier`、`dropbox.SetNotifier` 及跨包 `project_membership_active` 查询。
+- [x] **3.2** 在 `internal/projects/access.go` 实现完整动作守卫 `AuthorizeActionTx(ctx, tx, actor, projectID, action, lock)`，逐个替换 `compilejobs`、`dropboxsync`、`history`、`collab` 中剩余的手写成员/历史成员/封禁 SQL，保持各自 401/403/404 响应码 100% 一致。
 
 ### Phase 4：WASM 纯净提取 `internal/crdt` 与协同审阅域大合并 `internal/collab`
 - [ ] **4.1** 提取 `collaboration/anchors` + `collaboration/textops` -> `internal/crdt`，更新 `cmd/editor-wasm` 引用并跑通 `GOOS=js GOARCH=wasm go vet ./cmd/editor-wasm`。

@@ -45,11 +45,6 @@ type Service struct {
 	cipher   *kernel.SecretBox
 	provider *provider
 	appName  string
-	notify   func(context.Context, string, string, string, map[string]any) error
-}
-
-func (s *Service) SetNotifier(fn func(context.Context, string, string, string, map[string]any) error) {
-	s.notify = fn
 }
 
 func New(db *sql.DB, projectService *projects.Service, backend *projects.GitProjectBackend, config Config) (*Service, error) {

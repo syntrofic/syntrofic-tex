@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -73,15 +72,11 @@ func versionAuthor(author *user) *string {
 }
 
 func earliestVisibleVersion(ctx context.Context, tx *sql.Tx, access projectAccess, administrator bool) (int64, error) {
-	if administrator {
+	if administrator || access.features.Versioning {
 		return 0, nil
 	}
-	features, err := iam.FeaturesForProject(ctx, tx, access.id, iam.DefaultCompileTimeout)
-	if err != nil || features.Versioning {
-		return 0, err
-	}
 	var earliest int64
-	err = tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, `
 		WITH oldest_boundary AS (
 			SELECT version FROM syntrofic_tex.history_revisions
 			 WHERE project_id=$1 AND version>0 AND version<=$2 AND changed_at<CURRENT_TIMESTAMP-interval '24 hours'

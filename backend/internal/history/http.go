@@ -318,11 +318,8 @@ func (s *Service) authors(w http.ResponseWriter, r *http.Request, tx *sql.Tx, ac
 		    SELECT author_id FROM syntrofic_tex.history_revisions WHERE project_id = $1
 		    UNION
 		    SELECT author_id FROM syntrofic_tex.legacy_history_authors WHERE project_id = $1
-		    UNION
-		    SELECT user_id AS author_id FROM syntrofic_tex.project_members WHERE project_id = $1
 		) project_user
-		WHERE author_id IS NOT NULL
-		ORDER BY author_id`, access.id)
+		WHERE author_id IS NOT NULL`, access.id)
 	if err != nil {
 		return err
 	}
@@ -342,6 +339,13 @@ func (s *Service) authors(w http.ResponseWriter, r *http.Request, tx *sql.Tx, ac
 	if err := rows.Close(); err != nil {
 		return err
 	}
+	memberIDs, err := projects.ListProjectMemberIDs(r.Context(), tx, access.id)
+	if err != nil {
+		return err
+	}
+	authorIDs = append(authorIDs, memberIDs...)
+	slices.Sort(authorIDs)
+	authorIDs = slices.Compact(authorIDs)
 	profiles, err := iam.LookupProfiles(r.Context(), tx, authorIDs)
 	if err != nil {
 		return err

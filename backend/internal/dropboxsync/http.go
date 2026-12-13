@@ -99,7 +99,7 @@ func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request, userID strin
 		http.Redirect(w, r, settingsURL, http.StatusSeeOther)
 		return nil
 	}
-	names, err := s.duplicateNames(ctx, userID)
+	names, err := s.projects.DuplicateWritableProjectNames(ctx, s.db, userID)
 	if err != nil {
 		return err
 	}
@@ -167,7 +167,7 @@ func (s *Service) unlinkHTTP(w http.ResponseWriter, r *http.Request, userID stri
 
 func (s *Service) folderHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
 	projectID := r.PathValue("projectID")
-	project, err := s.project(r.Context(), userID, projectID)
+	project, err := s.projects.SyncableProject(r.Context(), s.db, userID, projectID)
 	if err != nil {
 		return err
 	}
@@ -186,7 +186,7 @@ func (s *Service) syncHTTP(w http.ResponseWriter, r *http.Request, userID string
 		return err
 	}
 	projectID, ctx := r.PathValue("projectID"), r.Context()
-	if _, err := s.project(ctx, userID, projectID); err != nil {
+	if _, err := s.projects.SyncableProject(ctx, s.db, userID, projectID); err != nil {
 		return err
 	}
 	linked, err := s.Linked(ctx, userID)
