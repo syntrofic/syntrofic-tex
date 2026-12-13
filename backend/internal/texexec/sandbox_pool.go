@@ -101,7 +101,6 @@ func (s sandboxSpec) containerConfig() dockerContainerConfig {
 	}
 	if s.fontCacheDir != "" {
 		binds = []string{s.fontCacheDir + ":/fontcache:ro"}
-		env = append(env, "TEXMFCACHE=/fontcache:/work/texmf-var", "TEXMFSYSVAR=/fontcache")
 	}
 	return dockerContainerConfig{
 		Image:           s.image,

@@ -389,3 +389,24 @@ func TestMemoryGateAdaptiveConcurrency(t *testing.T) {
 	rel2 := <-acquired2
 	rel2()
 }
+
+func TestSandboxSpecFontCachePreservesSystemTexmfsysvar(t *testing.T) {
+	cfg := sandboxSpec{
+		image:        "example/texlive:1",
+		user:         "1000:1000",
+		tier:         tierForCompiler("lualatex"),
+		fontCacheDir: "/tmp/fc",
+	}.containerConfig()
+
+	if len(cfg.HostConfig.Binds) != 1 || cfg.HostConfig.Binds[0] != "/tmp/fc:/fontcache:ro" {
+		t.Fatalf("unexpected binds: %v", cfg.HostConfig.Binds)
+	}
+	for _, envVar := range cfg.Env {
+		if strings.HasPrefix(envVar, "TEXMFSYSVAR=") || strings.HasPrefix(envVar, "TEXMFCACHE=") {
+			t.Fatalf("fontCache must not shadow system TEXMFSYSVAR or override TEXMFCACHE: %q", envVar)
+		}
+	}
+	if !strings.Contains(compileExecCmd, ".fontcache_seeded") {
+		t.Fatal("compileExecCmd must seed writable /work/texmf-var once from /fontcache")
+	}
+}

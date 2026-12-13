@@ -27,6 +27,12 @@ import (
 )
 
 const compileExecCmd = `set -eu
+mkdir -p /work/project /work/result /work/texmf-var /work/texmf-config /work/cache
+if [ -d /fontcache ] && [ ! -f /work/.fontcache_seeded ]; then
+  cp -a /fontcache/. /work/texmf-var/ 2>/dev/null || true
+  rm -f /work/texmf-var/.ready
+  : > /work/.fontcache_seeded
+fi
 rm -f /work/.deleted_files /work/.reset_result /work/.compile.sh
 rm -rf /work/aux_in
 tar -xf - -C /work
