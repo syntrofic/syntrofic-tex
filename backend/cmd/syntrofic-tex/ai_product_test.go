@@ -61,6 +61,7 @@ func TestProductOriginalAIEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(handler)
 	send := func(method, path, body string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(method, path, strings.NewReader(body))
 		request.Header.Set("X-CSRF-Token", owner.csrf)

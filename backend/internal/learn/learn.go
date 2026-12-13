@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"html/template"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -78,9 +80,73 @@ func New(config Config) (*Service, error) {
 		config.CacheAge = 5 * time.Minute
 	}
 	if config.Fetch == nil {
-		config.Fetch = remotefiles.Fetch
+		if remotefiles.ValidPublicTarget(base.String()) {
+			config.Fetch = remotefiles.Fetch
+		} else {
+			config.Fetch = pinnedOriginFetch(base)
+		}
 	}
 	return &Service{base: base, cache: config.CacheDir, age: config.CacheAge, fetch: config.Fetch, policy: htmlPolicy()}, nil
+}
+
+func pinnedOriginFetch(base *url.URL) func(context.Context, string, int64) ([]byte, error) {
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{
+			Proxy:                  nil,
+			TLSHandshakeTimeout:    10 * time.Second,
+			ResponseHeaderTimeout:  15 * time.Second,
+			IdleConnTimeout:        45 * time.Second,
+			MaxIdleConns:           10,
+			MaxIdleConnsPerHost:    2,
+			MaxResponseHeaderBytes: 32 << 10,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 || req.URL.User != nil || req.URL.Scheme != base.Scheme || !strings.EqualFold(req.URL.Host, base.Host) {
+				return remotefiles.ErrAddress
+			}
+			req.Header.Del("Referer")
+			return nil
+		},
+	}
+	return func(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+		target, err := url.Parse(rawURL)
+		if err != nil || target.User != nil || target.Scheme != base.Scheme || !strings.EqualFold(target.Host, base.Host) {
+			return nil, remotefiles.ErrAddress
+		}
+		if maxBytes < 0 {
+			return nil, remotefiles.ErrTooLarge
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+		if err != nil {
+			return nil, remotefiles.ErrAddress
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, remotefiles.ErrUnavailable
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, remotefiles.ErrUnavailable
+		}
+		if resp.ContentLength > maxBytes {
+			return nil, remotefiles.ErrTooLarge
+		}
+		limited := &io.LimitedReader{R: resp.Body, N: maxBytes}
+		data, err := io.ReadAll(limited)
+		if err != nil {
+			return nil, remotefiles.ErrUnavailable
+		}
+		if limited.N == 0 {
+			var extra [1]byte
+			if n, err := io.ReadFull(resp.Body, extra[:]); n != 0 {
+				return nil, remotefiles.ErrTooLarge
+			} else if !errors.Is(err, io.EOF) {
+				return nil, remotefiles.ErrUnavailable
+			}
+		}
+		return data, nil
+	}
 }
 
 func (s *Service) MediaOrigin() string { return s.base.Scheme + "://" + s.base.Host }
@@ -159,6 +225,10 @@ func (s *Service) cachedPage(ctx context.Context, title string) (wikiPage, error
 		}
 	}
 	page, err := s.fetchPage(ctx, title)
+	if errors.Is(err, ErrNotFound) {
+		_ = os.Remove(filename)
+		return wikiPage{}, ErrNotFound
+	}
 	if err != nil && previous.Title != "" {
 		now := time.Now()
 		_ = os.Chtimes(filename, now, now)

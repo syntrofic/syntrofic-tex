@@ -8,13 +8,13 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/remotefiles"
 	"golang.org/x/net/html"
 )
 
@@ -264,19 +264,12 @@ func (s *Service) webFetch(ctx context.Context, target string) toolOutput {
 }
 
 func publicTarget(target string) (*url.URL, bool) {
+	if !remotefiles.ValidPublicTarget(target) {
+		return nil, false
+	}
 	address, err := url.Parse(target)
-	if err != nil || address.User != nil || address.Hostname() == "" || address.Scheme != "https" && address.Scheme != "http" {
+	if err != nil {
 		return nil, false
-	}
-	host := strings.TrimSuffix(strings.ToLower(address.Hostname()), ".")
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
-		return nil, false
-	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		ip = ip.Unmap()
-		if !ip.IsGlobalUnicast() || ip.IsPrivate() {
-			return nil, false
-		}
 	}
 	return address, true
 }

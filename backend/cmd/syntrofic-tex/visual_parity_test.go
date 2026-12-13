@@ -54,6 +54,7 @@ func TestProductVisualParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(handler)
 	owner := createProductTestUser(t, db, "TeX")
 	defer db.Exec("DELETE FROM syntrofic_tex.users WHERE id = $1", owner.id)
 	if _, err := db.ExecContext(ctx, `UPDATE syntrofic_tex.users

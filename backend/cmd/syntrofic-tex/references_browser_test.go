@@ -56,6 +56,7 @@ func TestProductReferenceIntegrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(handler)
 	owner := createProductTestUser(t, db, "Reference owner")
 	secondSession := createProductTestSession(t, db, owner.id)
 	editor := createProductTestUser(t, db, "Reference editor")

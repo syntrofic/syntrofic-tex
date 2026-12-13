@@ -32,7 +32,11 @@ func (s *Service) ActiveConnections() int {
 func (s *Service) ConfigureMaintenance(site *siteops.Service) {
 	s.maintenance = site
 	s.maintenanceWake = make(chan struct{}, 1)
-	go s.watchEditorMaintenance()
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.watchEditorMaintenance()
+	}()
 }
 
 // SignalEditorMaintenance wakes local peers promptly after an admin commit.

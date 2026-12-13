@@ -43,6 +43,7 @@ func TestProductPythonRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(handler)
 	owner := createProductTestUser(t, db, "Python")
 	outsider := createProductTestUser(t, db, "Python outsider")
 	defer func() {

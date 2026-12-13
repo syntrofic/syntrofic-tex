@@ -563,7 +563,7 @@ function renderLocalizedPages(lang, translate, manifest, output) {
       ...adminLocals, title: 'System Admin', currentUrl: '/admin',
       systemMessages: [{ content: systemMessage }], openSockets: { [socketGroupLabel]: [socketDetail] },
     }, {
-      [messageMarkup]: '{{ range .AdminDetail }}' + messageMarkup.replace(systemMessage, '{{ .Content }}') + '{{ end }}',
+      [messageMarkup]: '{{ if .AdminDetail }}<ul class="system-messages">{{ range .AdminDetail }}<li class="system-message row-spaced">{{ .Content }}</li>{{ end }}</ul>{{ end }}',
       [socketMarkup]: '{{ range .AdminOptions }}<li>{{ .Label }} - total : {{ .Total }}' +
         '{{ if .Details }}<ul>{{ range .Details }}<li>{{ . }}</li>{{ end }}</ul>{{ end }}</li>{{ end }}',
     }, true),

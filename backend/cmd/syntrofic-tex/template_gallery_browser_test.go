@@ -67,6 +67,7 @@ func TestProductTemplateGalleryInOriginalBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(handler)
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	if os.Getenv("SYNTROFIC_TEX_TEST_TEMPLATES_REAL_WORKER") != "1" {

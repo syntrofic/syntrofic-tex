@@ -163,9 +163,12 @@ func (s *Service) fix(w http.ResponseWriter, r *http.Request, user string) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	controller := http.NewResponseController(w)
+	defer func() { _ = controller.SetWriteDeadline(time.Time{}) }()
+	_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
 	_ = controller.Flush()
 	encoder := json.NewEncoder(w)
 	emit := func(event any) error {
+		_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
 		if err := encoder.Encode(event); err != nil {
 			return err
 		}

@@ -201,6 +201,15 @@ func (s *Service) runChat(ctx context.Context, ui *uiStream, model, system strin
 		if waitForBrowser || len(outputs) == 0 || ui.budget <= 0 {
 			return step.finish, nil
 		}
+		if ui.user != "" && s.config.TokenQuota > 0 {
+			remaining, _, limited, err := s.Remaining(ctx, ui.user)
+			if err != nil {
+				return "", err
+			}
+			if limited && remaining <= 0 {
+				return "", errQuotaExceeded
+			}
+		}
 		messages = append(messages, assistant)
 		messages = append(messages, outputs...)
 	}

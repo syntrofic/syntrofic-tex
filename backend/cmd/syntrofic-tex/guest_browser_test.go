@@ -49,6 +49,7 @@ func TestProductAnonymousProjectSharing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { closeProduct(handler) })
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	owner := createProductTestUser(t, db, "Guest test owner")

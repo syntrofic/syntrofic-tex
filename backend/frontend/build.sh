@@ -22,8 +22,14 @@ if [[ -n ${SYNTROFIC_TEX_FRONTEND_SCRATCH:-} ]]; then
       exit 1
       ;;
   esac
-  rm -rf -- "$scratch"
-  mkdir -p -- "$scratch"
+  if [[ -L "$scratch" || -e "$scratch" ]]; then
+    if [[ -L "$scratch" || ! -d "$scratch" || ! -O "$scratch" ]]; then
+      printf 'SYNTROFIC_TEX_FRONTEND_SCRATCH exists and is not an owned directory: %s\n' "$scratch" >&2
+      exit 1
+    fi
+    rm -rf -- "$scratch"
+  fi
+  mkdir -m 0700 -- "$scratch"
 else
   scratch=$(mktemp -d "${TMPDIR:-/tmp}/syntrofic-tex-frontend.XXXXXX")
 fi

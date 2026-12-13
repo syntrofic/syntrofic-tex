@@ -100,7 +100,11 @@ func (s *Service) ConfigureCluster(db *sql.DB, databaseURL string) {
 	s.db = db
 	s.databaseURL = databaseURL
 	if databaseURL != "" && s.lifetime != nil {
-		go s.listenCluster(s.lifetime)
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.listenCluster(s.lifetime)
+		}()
 	}
 }
 

@@ -50,6 +50,7 @@ type Service struct {
 	pandocConversions bool
 	pythonEnabled     bool
 	gitBridgeEnabled  bool
+	gitBridgeAccess   func(context.Context, string) (bool, error)
 	dropboxAppName    string
 	remoteGitURLs     map[string]string
 	projectTags       func(context.Context, string) ([]projects.Tag, error)
@@ -71,6 +72,7 @@ type Options struct {
 	PandocConversions bool
 	PythonEnabled     bool
 	GitBridgeEnabled  bool
+	GitBridgeAccess   func(context.Context, string) (bool, error)
 	PublicURL         string
 	LinkedFiles       LinkedFileFeatures
 	RemoteGitURLs     map[string]string
@@ -88,6 +90,7 @@ func (s *Service) Configure(opts Options) {
 	s.pandocConversions = opts.PandocConversions
 	s.pythonEnabled = opts.PythonEnabled
 	s.gitBridgeEnabled = opts.GitBridgeEnabled
+	s.gitBridgeAccess = opts.GitBridgeAccess
 	s.publicURL = strings.TrimRight(strings.TrimSpace(opts.PublicURL), "/")
 	s.linkedFiles = opts.LinkedFiles
 	s.remoteGitURLs = opts.RemoteGitURLs
@@ -288,12 +291,21 @@ func (s *Service) sessionPage(w http.ResponseWriter, r *http.Request) (pageData,
 			user.RefProviders = &ReferenceAccounts{Zotero: refs["zotero"], Mendeley: refs["mendeley"]}
 		}
 	}
+	gitBridgeEnabled := s.gitBridgeEnabled
+	if gitBridgeEnabled && s.gitBridgeAccess != nil {
+		var err error
+		gitBridgeEnabled, err = s.gitBridgeAccess(r.Context(), user.ID)
+		if err != nil {
+			http.Error(w, "Git Bridge settings are unavailable", http.StatusServiceUnavailable)
+			return pageData{}, false
+		}
+	}
 	var nonceBytes [24]byte
 	rand.Read(nonceBytes[:])
 	nonce := base64.StdEncoding.EncodeToString(nonceBytes[:])
 	page := pageData{
 		User: user, CSRFToken: csrf, ScriptNonce: nonce, PandocConversions: s.pandocConversions,
-		Preferences: state, PythonEnabled: s.pythonEnabled, GitBridgeEnabled: s.gitBridgeEnabled,
+		Preferences: state, PythonEnabled: s.pythonEnabled, GitBridgeEnabled: gitBridgeEnabled,
 		DropboxAppName: s.dropboxAppName, RemoteGitURLs: s.remoteGitURLs,
 		LinkedFiles: s.linkedFiles, WikiEnabled: s.wikiEnabled, SymbolPaletteAvailable: true,
 		PublicURL: s.publicURL,

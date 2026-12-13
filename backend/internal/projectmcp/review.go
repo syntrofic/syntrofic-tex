@@ -118,6 +118,9 @@ func (s *Service) listReviewComments(ctx context.Context, input listCommentsInpu
 
 func (s *Service) addReviewComment(ctx context.Context, input addCommentInput) (any, error) {
 	actor := requestActor(ctx)
+	if actor.Restricted {
+		return nil, errors.New("You cannot comment on this project")
+	}
 	id, err := s.review.AddProjectComment(ctx, actor.UserID, actor.ProjectID, input.Path, input.Text, input.Context, input.Content)
 	if err != nil {
 		return nil, reviewToolError(err, "You cannot comment on this project", "File not found, read_file again")
@@ -129,18 +132,27 @@ func (s *Service) addReviewComment(ctx context.Context, input addCommentInput) (
 
 func (s *Service) replyReviewComment(ctx context.Context, input replyCommentInput) (any, error) {
 	actor := requestActor(ctx)
+	if actor.Restricted {
+		return nil, errors.New("You cannot comment on this project")
+	}
 	err := s.review.ReplyProjectComment(ctx, actor.UserID, actor.ProjectID, input.ThreadID, input.Content)
 	return "Replied.", reviewToolError(err, "You cannot comment on this project", "Comment not found, list_comments again")
 }
 
 func (s *Service) editReviewComment(ctx context.Context, input editCommentInput) (any, error) {
 	actor := requestActor(ctx)
+	if actor.Restricted {
+		return nil, errors.New("You can only edit your own messages")
+	}
 	err := s.review.UpdateProjectComment(ctx, actor.UserID, actor.ProjectID, input.ThreadID, input.MessageID, input.Content)
 	return "Edited.", reviewToolError(err, "You can only edit your own messages", "Message not found, list_comments again")
 }
 
 func (s *Service) deleteReviewComment(ctx context.Context, input deleteCommentInput) (any, error) {
 	actor := requestActor(ctx)
+	if actor.Restricted {
+		return nil, errors.New("You cannot delete this comment")
+	}
 	wholeThread, err := s.review.DeleteProjectComment(ctx, actor.UserID, actor.ProjectID, input.ThreadID, input.MessageID)
 	if err != nil {
 		return nil, reviewToolError(err, "You cannot delete this comment", "Message not found, list_comments again")
@@ -154,6 +166,9 @@ func (s *Service) deleteReviewComment(ctx context.Context, input deleteCommentIn
 func (s *Service) resolveReviewComment(resolved bool) func(context.Context, commentThreadInput) (any, error) {
 	return func(ctx context.Context, input commentThreadInput) (any, error) {
 		actor := requestActor(ctx)
+		if actor.Restricted {
+			return nil, errors.New("You cannot resolve or reopen this comment")
+		}
 		err := s.review.ResolveProjectComment(ctx, actor.UserID, actor.ProjectID, input.ThreadID, resolved)
 		if err != nil {
 			return nil, reviewToolError(err, "You cannot resolve or reopen this comment", "Comment not found, list_comments again")
@@ -195,6 +210,9 @@ func (s *Service) resolveReviewChanges(reject bool) func(context.Context, change
 		action, done := "accept", "Accepted."
 		if reject {
 			action, done = "reject", "Rejected."
+		}
+		if actor.Restricted {
+			return nil, errors.New("You cannot " + action + " tracked changes in this project")
 		}
 		err := s.review.ResolveProjectChanges(ctx, actor.UserID, actor.ProjectID, input.IDs, reject)
 		if err != nil {

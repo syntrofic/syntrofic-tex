@@ -21,8 +21,9 @@ const (
 )
 
 var (
-	ErrUnavailable = errors.New("AI gateway is unavailable")
-	errBadStream   = errors.New("unexpected AI gateway response")
+	ErrUnavailable   = errors.New("AI gateway is unavailable")
+	errBadStream     = errors.New("unexpected AI gateway response")
+	errQuotaExceeded = errors.New("AI token quota exceeded")
 )
 
 type Config struct {

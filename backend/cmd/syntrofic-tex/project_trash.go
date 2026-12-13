@@ -7,12 +7,13 @@ import (
 	"math"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
-func startProjectTrashMaintenance(ctx context.Context, projectService *projects.Service) error {
+func startProjectTrashMaintenance(ctx context.Context, wg *sync.WaitGroup, projectService *projects.Service) error {
 	var retention time.Duration
 	if value := os.Getenv("SYNTROFIC_TEX_PROJECT_RETENTION_DAYS"); value != "" {
 		const day = 24 * time.Hour
@@ -22,6 +23,10 @@ func startProjectTrashMaintenance(ctx context.Context, projectService *projects.
 		}
 		retention = time.Duration(days) * day
 	}
-	go projectService.RunTrashMaintenance(ctx, retention, slog.Default())
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		projectService.RunTrashMaintenance(ctx, retention, slog.Default())
+	}()
 	return nil
 }

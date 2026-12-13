@@ -62,6 +62,7 @@ func TestProductOriginalLearnPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(handler)
 	for _, test := range []struct {
 		path, marker string
 		status       int

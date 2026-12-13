@@ -38,6 +38,7 @@ func TestProductPersonalPreferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(handler)
 
 	owner := createProductTestUser(t, db, "Preferences")
 	secondSession := createProductTestSession(t, db, owner.id)

@@ -92,8 +92,10 @@ func TestProductGiteaInOriginalBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(handler)
 	server.Config.Handler = handler
 	server.Start()
+	defer server.Close()
 	repo, err := filepath.Abs("../../..")
 	if err != nil {
 		t.Fatal(err)

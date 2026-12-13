@@ -76,6 +76,7 @@ func TestProductLinkedSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(app)
 	worker, err := compilejobs.New(db, store)
 	if err != nil {
 		t.Fatal(err)

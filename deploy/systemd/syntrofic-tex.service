@@ -13,6 +13,7 @@ ExecStart=/opt/syntrofic-tex/current/syntrofic-tex serve
 PrivateTmp=yes
 ProtectHome=yes
 NoNewPrivileges=yes
+UMask=0077
 Restart=on-failure
 RestartSec=3
 

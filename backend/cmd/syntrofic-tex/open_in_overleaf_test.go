@@ -80,8 +80,10 @@ func TestProductOpenInOverleaf(t *testing.T) {
 	t.Setenv("SYNTROFIC_TEX_PUBLIC_URL", origin)
 	product, err := newProductWithClients(ctx, db, productIntegrationClients{openInFetch: fetch})
 	check(err)
+	defer closeProduct(product)
 	server.Config.Handler = product
 	server.Start()
+	defer server.Close()
 	defer stop()
 
 	call := func(method, path string, form url.Values, signIn bool, fromOrigin string, status int) *httptest.ResponseRecorder {

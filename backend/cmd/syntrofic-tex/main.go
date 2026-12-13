@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -93,6 +94,9 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	application, err := newProduct(ctx, db)
 	if err != nil {
 		return err
+	}
+	if closer, ok := application.(io.Closer); ok {
+		defer closer.Close()
 	}
 	source, err := correspondingSource(buildinfo.Revision)
 	if err != nil {

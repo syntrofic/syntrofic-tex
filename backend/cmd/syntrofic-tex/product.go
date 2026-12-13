@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
@@ -74,6 +75,22 @@ type productApp struct {
 	gallery         *templates.Service
 	admins          *admin.Service
 	maintenancePage http.Handler
+
+	workerCtx     context.Context
+	cancelWorkers context.CancelFunc
+	workerWG      sync.WaitGroup
+}
+
+type productHandler struct {
+	http.Handler
+	close func() error
+}
+
+func (h productHandler) Close() error {
+	if h.close == nil {
+		return nil
+	}
+	return h.close()
 }
 
 func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
@@ -99,6 +116,7 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		return nil, errors.New("product routes require SYNTROFIC_TEX_DATABASE_URL")
 	}
 
+	workerCtx, cancelWorkers := context.WithCancel(ctx)
 	app := &productApp{
 		db:               db,
 		clients:          clients,
@@ -107,7 +125,15 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		userID:           func(r *http.Request) (string, bool) { return auth.UserID(r.Context()) },
 		csrf:             func(r *http.Request) string { return auth.CSRFToken(r.Context()) },
 		gitBridgeEnabled: os.Getenv("SYNTROFIC_TEX_ENABLE_GIT_BRIDGE") == "true",
+		workerCtx:        workerCtx,
+		cancelWorkers:    cancelWorkers,
 	}
+	started := false
+	defer func() {
+		if !started {
+			_ = app.Close()
+		}
+	}()
 
 	if err := app.initCore(ctx, authConfig); err != nil {
 		return nil, err
@@ -126,10 +152,11 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 			return nil, err
 		}
 	}
-	if err := app.startBackgroundWorkers(ctx); err != nil {
+	if err := app.startBackgroundWorkers(); err != nil {
 		return nil, err
 	}
-	return app.buildHandler(), nil
+	started = true
+	return productHandler{Handler: app.buildHandler(), close: app.Close}, nil
 }
 
 func (a *productApp) initCore(ctx context.Context, authConfig auth.Config) error {
@@ -158,7 +185,7 @@ func (a *productApp) initCore(ctx context.Context, authConfig auth.Config) error
 
 	a.documents = collaboration.NewStore(a.db)
 	a.projectGit = a.projectService.GitProjectBackend(a.documents.ReplaceGitDocumentInTx)
-	a.liveEditor = realtime.New(ctx, a.projectService, a.documents, a.identity)
+	a.liveEditor = realtime.New(a.workerCtx, a.projectService, a.documents, a.identity)
 	a.projectService.ConfigureTreeEvents(a.liveEditor.PublishProjectEvent)
 	a.projectService.ConfigureUploadDocumentWriter(a.documents.ReplaceDocumentInTx)
 
@@ -350,6 +377,13 @@ func (a *productApp) initWebPages(frontendDir string) error {
 		PandocConversions: pandocConversionsEnabled(),
 		PythonEnabled:     pythonRunsEnabled(),
 		GitBridgeEnabled:  a.gitBridgeEnabled,
+		GitBridgeAccess: func(ctx context.Context, user string) (bool, error) {
+			if !a.gitBridgeEnabled {
+				return false, nil
+			}
+			eff, err := accountfeatures.ForUser(ctx, a.db, user, accountfeatures.DefaultCompileTimeout)
+			return eff.GitBridge, err
+		},
 		PublicURL:         os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"),
 		ReferenceAccounts: a.referenceService.Linked,
 		LinkedFiles: webpages.LinkedFileFeatures{
@@ -418,16 +452,35 @@ func (a *productApp) initWebPages(frontendDir string) error {
 	return nil
 }
 
-func (a *productApp) startBackgroundWorkers(ctx context.Context) error {
-	if err := startProjectTrashMaintenance(ctx, a.projectService); err != nil {
+func (a *productApp) startBackgroundWorkers() error {
+	if err := startProjectTrashMaintenance(a.workerCtx, &a.workerWG, a.projectService); err != nil {
 		return err
 	}
 	if a.dropbox != nil {
-		go a.dropbox.Run(ctx)
+		a.workerWG.Add(1)
+		go func() {
+			defer a.workerWG.Done()
+			a.dropbox.Run(a.workerCtx)
+		}()
 	}
-	go a.prefill.Run(ctx)
+	a.workerWG.Add(1)
+	go func() {
+		defer a.workerWG.Done()
+		a.prefill.Run(a.workerCtx)
+	}()
 	a.liveEditor.ConfigureMaintenance(a.siteOperations)
 	a.liveEditor.ConfigureCluster(a.db, os.Getenv("SYNTROFIC_TEX_DATABASE_URL"))
+	return nil
+}
+
+func (a *productApp) Close() error {
+	if a.cancelWorkers != nil {
+		a.cancelWorkers()
+	}
+	a.workerWG.Wait()
+	if a.liveEditor != nil {
+		a.liveEditor.Wait()
+	}
 	return nil
 }
 

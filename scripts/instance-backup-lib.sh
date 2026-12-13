@@ -58,8 +58,8 @@ def emit(host, port, user, password, database, sslmode):
             fail(f"invalid database {label}")
     if host == "" or user == "" or database == "":
         fail("SYNTROFIC_TEX_DATABASE_URL needs a host, user, and database name")
-    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", database) is None:
-        fail("database name must start with a letter or underscore and use only letters, digits, and underscores")
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", database) is None:
+        fail("database name must start with a letter or underscore and use only letters, digits, underscores, and hyphens")
     fields = {
         "PGHOST": host,
         "PGPORT": port or "5432",

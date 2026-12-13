@@ -293,4 +293,23 @@ func TestWorkbenchPolishHelpers(t *testing.T) {
 	if strings.Contains(condensedCompile, "very bulky raw log") || !strings.Contains(condensedCompile, "main.tex") {
 		t.Fatalf("condensed run_compile unexpected: %q", condensedCompile)
 	}
+
+	for _, blocked := range []string{
+		"http://127.0.0.1/",
+		"http://[::1%25lo0]/",
+		"http://0x7f.0.0.1/",
+		"http://100.64.0.1/",
+		"http://intranet/",
+		"http://example.org/bad\x00path",
+	} {
+		if _, ok := publicTarget(blocked); ok {
+			t.Fatalf("publicTarget unexpectedly accepted %q", blocked)
+		}
+	}
+	if u, ok := publicTarget("https://example.org/help"); !ok || u.Host != "example.org" {
+		t.Fatalf("publicTarget rejected valid public target: %v %v", u, ok)
+	}
+	if est := estimateTurnTokens("sys", []modelMessage{{role: "user", parts: []modelPart{{kind: "text", content: "hello"}}}}, 20); est < 6 {
+		t.Fatalf("estimateTurnTokens = %d, want >= 6", est)
+	}
 }

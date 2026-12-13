@@ -63,6 +63,9 @@ func (s *Service) stream(ctx context.Context, user, model, system string, messag
 	} else {
 		err = s.streamChat(ctx, model, system, messages, tools, turn)
 	}
+	if turn.tokens == 0 && (turn.bytes > 0 || len(turn.calls) > 0) {
+		turn.tokens = estimateTurnTokens(system, messages, turn.bytes)
+	}
 	s.record(ctx, user, turn.tokens)
 	if err != nil {
 		return err
@@ -71,6 +74,24 @@ func (s *Service) stream(ctx context.Context, user, model, system string, messag
 		return errBadStream
 	}
 	return turn.finish()
+}
+
+func estimateTurnTokens(system string, messages []modelMessage, outputBytes int) int64 {
+	total := int64(estimateTokens(system)) + int64(outputBytes+3)/4
+	for _, msg := range messages {
+		for _, part := range msg.parts {
+			switch part.kind {
+			case "image", "file":
+				total += 1500
+			default:
+				total += int64(estimateTokens(part.content))
+			}
+		}
+		for _, call := range msg.calls {
+			total += int64(estimateTokens(call.name)) + int64(estimateTokens(string(call.input)))
+		}
+	}
+	return max(1, total)
 }
 
 func (s *Service) streamChat(ctx context.Context, model, system string, messages []modelMessage, tools []Tool, turn *modelStream) error {

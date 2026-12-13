@@ -51,6 +51,7 @@ type Service struct {
 	notifyFn        func(context.Context, string) error
 
 	mu             sync.Mutex
+	wg             sync.WaitGroup
 	tickets        map[string]handshake
 	rooms          map[string]*room
 	lastClusterSeq int64
@@ -103,6 +104,13 @@ func (s *Service) baseContext() context.Context {
 		return context.Background()
 	}
 	return s.lifetime
+}
+
+// Wait blocks until background realtime maintenance and cluster listeners exit.
+func (s *Service) Wait() {
+	if s != nil {
+		s.wg.Wait()
+	}
 }
 
 func (s *Service) Register(mux *http.ServeMux) {

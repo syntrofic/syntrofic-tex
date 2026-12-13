@@ -22,6 +22,7 @@ func TestVersionPrintsRevisionWithoutDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer reader.Close()
 	os.Stdout = writer
 	defer func() { os.Stdout = stdout }()
 

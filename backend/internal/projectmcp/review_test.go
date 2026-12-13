@@ -26,6 +26,9 @@ import (
 func TestReviewToolsOverMCP(t *testing.T) {
 	dsn := os.Getenv("SYNTROFIC_TEX_TEST_MCP_REVIEW_DATABASE_URL")
 	if dsn == "" {
+		dsn = os.Getenv("SYNTROFIC_TEX_TEST_DATABASE_URL")
+	}
+	if dsn == "" {
 		t.Skip("set the disposable PostgreSQL MCP review database")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
@@ -153,6 +156,21 @@ func TestReviewToolsOverMCP(t *testing.T) {
 	}
 	call(restrictedSession, "list_comments", nil, true)
 	call(restrictedSession, "list_tracked_changes", nil, true)
+	for tool, wantMsg := range map[string]struct {
+		args map[string]any
+		want string
+	}{
+		"add_comment":            {map[string]any{"path": "main.tex", "text": "text", "content": "x"}, "cannot comment"},
+		"reply_to_comment":       {map[string]any{"threadId": "missing", "content": "x"}, "cannot comment"},
+		"edit_comment_message":   {map[string]any{"threadId": "missing", "messageId": "m1", "content": "x"}, "only edit your own"},
+		"delete_comment_message": {map[string]any{"threadId": "missing", "messageId": "m1"}, "cannot delete"},
+		"resolve_comment":        {map[string]any{"threadId": "missing"}, "cannot resolve or reopen"},
+		"accept_tracked_changes": {map[string]any{"ids": []string{"c1"}}, "cannot accept tracked changes"},
+	} {
+		if msg := call(restrictedSession, tool, wantMsg.args, true); !strings.Contains(msg, wantMsg.want) {
+			t.Fatalf("restricted %s returned %q, want substring %q", tool, msg, wantMsg.want)
+		}
+	}
 	call(readerSession, "add_comment", map[string]any{"path": "main.tex", "text": "text", "content": "Test"}, true)
 	errorText := call(ownerSession, "add_comment", map[string]any{"path": "main.tex", "text": "text", "content": "Ambiguous"}, true)
 	if !strings.Contains(errorText, "more than once") {

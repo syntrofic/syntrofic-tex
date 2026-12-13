@@ -73,8 +73,10 @@ func TestProductDropboxInOriginalBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(handler)
 	server.Config.Handler = handler
 	server.Start()
+	defer server.Close()
 	defer cancel()
 	repo, err := filepath.Abs("../../..")
 	if err != nil {

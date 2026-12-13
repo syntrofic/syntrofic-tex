@@ -63,6 +63,7 @@ func TestProductProjectListUsesPostgreSQLSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(app)
 	handler := httpapp.NewHandler(db.PingContext, app, nil)
 
 	var randomID [12]byte

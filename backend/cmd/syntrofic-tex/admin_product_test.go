@@ -70,6 +70,7 @@ func TestProductOriginalAdminPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(handler)
 	get := func(user productTestUser, path string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
 		if user.session != "" {

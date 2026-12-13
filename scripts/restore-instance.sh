@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ $# -ne 3 ]]; then
-  printf 'usage: restore-instance.sh <backup-directory> <s3-or-image-directory|-> <git-bridge-directory>\n' >&2
+  printf 'usage: restore-instance.sh <backup-directory> <s3-or-image-directory|-> <git-bridge-directory|->\n' >&2
   exit 1
 fi
 
@@ -25,8 +25,10 @@ if [[ "$images" != "-" ]]; then
   require_directory "$backup/image-objects" "backup S3/image objects"
   require_empty_directory "$images" "S3/image data directory"
 fi
-require_directory "$backup/git-bridge" "backup Git Bridge"
-require_empty_directory "$bridge" "Git Bridge directory"
+if [[ "$bridge" != "-" ]]; then
+  require_directory "$backup/git-bridge" "backup Git Bridge"
+  require_empty_directory "$bridge" "Git Bridge directory"
+fi
 
 load_database_url
 read_source_identity "$backup/source-identity"
@@ -36,5 +38,7 @@ pg_restore --exit-on-error --no-owner --no-privileges --dbname "$PGDATABASE" "$b
 if [[ "$images" != "-" ]]; then
   copy_tree "$backup/image-objects" "$images"
 fi
-copy_tree "$backup/git-bridge" "$bridge"
+if [[ "$bridge" != "-" ]]; then
+  copy_tree "$backup/git-bridge" "$bridge"
+fi
 printf 'restored %s into %s\n' "$backup" "$PGDATABASE"

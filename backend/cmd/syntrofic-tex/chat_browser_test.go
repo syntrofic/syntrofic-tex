@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -50,6 +51,7 @@ func TestProductProjectChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(handler)
 
 	owner := createProductTestUser(t, db, "Owner")
 	member := createProductTestUser(t, db, "Reader")
@@ -224,4 +226,10 @@ func createProductTestSession(t *testing.T, db *sql.DB, userID string) productTe
 		t.Fatal(err)
 	}
 	return user
+}
+
+func closeProduct(h http.Handler) {
+	if closer, ok := h.(io.Closer); ok {
+		_ = closer.Close()
+	}
 }

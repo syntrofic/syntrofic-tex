@@ -66,7 +66,8 @@ func (s *Service) chatHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var summary string
-	if len(request.Summary) > 0 && (request.Summary[0] != '"' || json.Unmarshal(request.Summary, &summary) != nil) {
+	if len(request.Summary) > 0 && string(request.Summary) != "null" &&
+		(request.Summary[0] != '"' || json.Unmarshal(request.Summary, &summary) != nil) {
 		writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
@@ -84,21 +85,27 @@ func (s *Service) chatHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	remaining, reset, limited, err := s.Remaining(r.Context(), user)
-	if err == nil && limited && remaining == 0 {
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "internal")
+		return
+	}
+	auditQuotaBreach := func(ctx context.Context) {
 		actor, _ := auth.CurrentUser(r.Context())
-		_ = postgres.RecordAudit(r.Context(), s.db, "user", user, "ai-quota-breach", user, actor.Email, auth.ClientIP(r), map[string]string{"tool": "workbench"})
+		_ = postgres.RecordAudit(ctx, s.db, "user", user, "ai-quota-breach", user, actor.Email, auth.ClientIP(r), map[string]string{"tool": "workbench"})
+	}
+	if limited && remaining == 0 {
+		auditQuotaBreach(r.Context())
 		quotaHeaders(w, 0, reset)
 		w.Header().Set("RateLimit-Reset", strconv.Itoa(reset))
 		writeError(w, http.StatusTooManyRequests, "ai_token_quota_exceeded")
 		return
 	}
-	if err != nil || !limited {
+	if !limited {
 		remaining, reset = 100000000, 0
 	}
 	tools, serverTools, system := s.configuredTools(request.EnabledTools)
-	history := condenseOutputs(request.Messages)
-	modelInput, err := modelMessages(history, knownTools(tools))
-	if err != nil {
+	known := knownTools(tools)
+	if _, err := modelMessages(request.Messages, known); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_messages")
 		return
 	}
@@ -116,16 +123,19 @@ func (s *Service) chatHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = controller.SetWriteDeadline(time.Now().Add(maxProviderRun + 10*time.Second))
 	send := &uiStream{w: w, controller: controller, user: user, service: s, budget: budget}
 	messageID := newID()
-	last := history[len(history)-1]
+	last := request.Messages[len(request.Messages)-1]
 	if last.Role == "assistant" && last.ID != "" {
 		messageID = last.ID
 	}
 	if err := send.event("start", wireObject{"messageId": messageID}); err != nil {
 		return
 	}
-	if compact := s.compactHistory(ctx, user, history, summary); compact != nil {
-		if recent, err := modelMessages(compact.messages, knownTools(tools)); err == nil {
-			modelInput, history, summary = recent, compact.messages, compact.summary
+	rawHistory := request.Messages
+	compacted := false
+	if compact := s.compactHistory(ctx, user, rawHistory, summary); compact != nil {
+		if _, err := modelMessages(compact.messages, known); err == nil {
+			rawHistory, summary = compact.messages, compact.summary
+			compacted = true
 			if err := send.event("data-compaction", wireObject{
 				"data": wireObject{"summary": summary, "upToMessageId": compact.upTo}, "transient": true,
 			}); err != nil {
@@ -133,18 +143,40 @@ func (s *Service) chatHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	history := condenseOutputs(rawHistory)
+	modelInput, err := modelMessages(history, known)
+	if err != nil {
+		_ = send.event("error", wireObject{"errorText": "The AI service returned an error. Please try again."})
+		_ = send.event("finish", wireObject{"finishReason": "error"})
+		_ = send.data([]byte("[DONE]"))
+		return
+	}
 	if summary != "" {
 		system += "\n\nThe earlier part of this conversation was summarized:\n\n" + summary
 	}
 	model, pdf := s.chooseModel(history)
-	finish, err := s.runChat(ctx, send, model, system, modelInput, tools, serverTools)
+	var finish string
+	if compacted && limited {
+		rem, _, _, remErr := s.Remaining(ctx, user)
+		if remErr != nil {
+			err = remErr
+		} else if rem <= 0 {
+			err = errQuotaExceeded
+		}
+	}
+	if err == nil {
+		finish, err = s.runChat(ctx, send, model, system, modelInput, tools, serverTools)
+	}
 	if err != nil {
 		if ctx.Err() != nil && r.Context().Err() != nil {
 			return
 		}
 		message := "The AI service returned an error. Please try again."
 		var upstream gatewayError
-		if pdf && errors.As(err, &upstream) && (upstream.status == 400 || upstream.status == 415 || upstream.status == 422) {
+		if errors.Is(err, errQuotaExceeded) {
+			auditQuotaBreach(ctx)
+			message = "ai_token_quota_exceeded"
+		} else if pdf && errors.As(err, &upstream) && (upstream.status == 400 || upstream.status == 415 || upstream.status == 422) {
 			message = "ai_pdf_not_supported"
 		}
 		if send.event("error", wireObject{"errorText": message}) != nil {

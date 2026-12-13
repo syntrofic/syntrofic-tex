@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -77,5 +79,76 @@ func TestArticleCacheAndSafeMarkup(t *testing.T) {
 	stale, err := restarted.Load(t.Context(), "/learn/how-to/Working_with_figures")
 	if err != nil || stale != article {
 		t.Fatalf("documentation disappeared during an upstream outage: %+v, %v", stale, err)
+	}
+
+	for _, file := range files {
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(file, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg.Fetch = func(_ context.Context, endpoint string, _ int64) ([]byte, error) {
+		uri, _ := url.Parse(endpoint)
+		if uri.Query().Get("page") == "Kb/Working with figures" {
+			return []byte(`{"error":{"code":"missingtitle"}}`), nil
+		}
+		return json.Marshal(map[string]any{"parse": map[string]any{"title": "Contents", "text": map[string]string{"*": "<p>Contents</p>"}}})
+	}
+	deleted, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deleted.Load(t.Context(), "/learn/how-to/Working_with_figures"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted upstream article still served from stale cache: %v", err)
+	}
+}
+
+func TestLoopbackPinnedOriginFetchAndRichMediaRewrite(t *testing.T) {
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"parse":{"title":"Stolen","text":{"*":"<p>secret</p>"}}}`))
+	}))
+	defer evil.Close()
+
+	var selfURL string
+	wikiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("page") {
+		case "Redirected":
+			http.Redirect(w, r, selfURL+"/learn-scripts/api.php?action=parse&format=json&page=Target", http.StatusFound)
+		case "CrossOrigin":
+			http.Redirect(w, r, evil.URL+"/learn-scripts/api.php?action=parse&format=json&page=Stolen", http.StatusFound)
+		case "Target", "Main Page":
+			markup := `<img srcset="/learn-scripts/images/a.png 1x, /learn-scripts/images/b.png 2x">` +
+				`<video src="/learn-scripts/media/demo.mp4" poster="/learn-scripts/images/poster.jpg"><source src="/learn-scripts/media/demo.webm" type="video/webm"></video>`
+			_ = json.NewEncoder(w).Encode(map[string]any{"parse": map[string]any{"title": "Target", "text": map[string]string{"*": markup}}})
+		case "Contents":
+			_ = json.NewEncoder(w).Encode(map[string]any{"parse": map[string]any{"title": "Contents", "text": map[string]string{"*": "<p>Nav</p>"}}})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "missingtitle"}})
+		}
+	}))
+	defer wikiServer.Close()
+	selfURL = wikiServer.URL
+
+	wiki, err := New(Config{BaseURL: wikiServer.URL, CacheDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	article, err := wiki.Load(t.Context(), "/learn/latex/Redirected")
+	if err != nil {
+		t.Fatalf("loopback pinned wiki load failed: %v", err)
+	}
+	for _, want := range []string{
+		wikiServer.URL + "/learn-scripts/images/a.png 1x",
+		wikiServer.URL + "/learn-scripts/images/b.png 2x",
+		wikiServer.URL + "/learn-scripts/media/demo.mp4",
+		wikiServer.URL + "/learn-scripts/images/poster.jpg",
+		wikiServer.URL + "/learn-scripts/media/demo.webm",
+	} {
+		if !strings.Contains(string(article.Body), want) {
+			t.Fatalf("missing rewritten media URL %q in %s", want, article.Body)
+		}
+	}
+	if _, err := wiki.Load(t.Context(), "/learn/latex/CrossOrigin"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("cross-origin redirect from pinned wiki returned %v, want ErrUnavailable", err)
 	}
 }

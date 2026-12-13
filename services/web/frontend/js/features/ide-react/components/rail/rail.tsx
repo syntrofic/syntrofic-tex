@@ -72,8 +72,8 @@ export const RailLayout = () => {
   const { features } = useProjectContext()
   const { isRestrictedTokenMember } = useEditorContext()
   const gitBridgeEnabled = getMeta('ol-gitBridgeEnabled')
-  const { dropbox, githubSync, gitlabSync, giteaSync } = useInstanceFeatures()
-  const syncIntegrationEnabled = gitBridgeEnabled || dropbox || githubSync || gitlabSync || giteaSync
+  const { dropbox, githubSync, gitlabSync, giteaSync, zotero, mendeley } = useInstanceFeatures()
+  const syncIntegrationEnabled = gitBridgeEnabled || dropbox || githubSync || gitlabSync || giteaSync || zotero || mendeley
   const { isOverleaf } = getMeta('ol-ExposedSettings')
 
   const { view, setSettingsShown, focusMode } = useLayoutContext()

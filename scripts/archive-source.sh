@@ -74,6 +74,8 @@ specs = [
     "tools",
     "server-ce/config/settings.js",
     "backend",
+    "deploy",
+    "scripts",
     "LICENSE",
 ]
 listed = subprocess.run(
@@ -84,7 +86,7 @@ listed = subprocess.run(
 tracked = [item.decode() for item in listed.stdout.split(b"\0") if item]
 
 blocked_parts = {"node_modules", "dist", ".git"}
-blocked_names = {"saml-key.pem", "id_rsa", "id_dsa", "credentials.json"}
+blocked_names = {"saml-key.pem", "id_rsa", "id_dsa", "id_ed25519", "id_ecdsa", "credentials.json"}
 max_extra = 2 * 1024 * 1024
 output_abs = os.path.abspath(output)
 
@@ -130,7 +132,7 @@ for rel in tracked:
     seen.add(rel)
     files.append(rel)
 
-for root_rel in ("backend", "scripts"):
+for root_rel in ("backend", "scripts", "deploy"):
     root = os.path.join(repo, root_rel)
     if not os.path.isdir(root):
         continue

@@ -44,14 +44,20 @@ func (s *Service) sanitize(page string) template.HTML {
 			continue
 		}
 		tag := input.Token()
+		basePrefix := strings.TrimRight(s.base.String(), "/")
 		for i, attribute := range tag.Attr {
 			if tag.Data == "a" && attribute.Key == "href" {
 				if rest, ok := strings.CutPrefix(attribute.Val, "/learn/"); ok && !strings.HasPrefix(rest, "latex/") && !strings.HasPrefix(rest, "how-to/") {
 					tag.Attr[i].Val = "/learn/latex/" + rest
 				}
 			}
-			if tag.Data == "img" && attribute.Key == "src" && strings.HasPrefix(attribute.Val, "/learn-scripts/images/") {
-				tag.Attr[i].Val = strings.TrimRight(s.base.String(), "/") + attribute.Val
+			if (tag.Data == "img" || tag.Data == "video" || tag.Data == "source") &&
+				(attribute.Key == "src" || (tag.Data == "video" && attribute.Key == "poster")) &&
+				strings.HasPrefix(attribute.Val, "/learn-scripts/") {
+				tag.Attr[i].Val = basePrefix + attribute.Val
+			}
+			if tag.Data == "img" && attribute.Key == "srcset" && strings.Contains(attribute.Val, "/learn-scripts/") {
+				tag.Attr[i].Val = rewriteSrcset(basePrefix, attribute.Val)
 			}
 			if tag.Data == "iframe" && attribute.Key == "src" && !strings.HasPrefix(attribute.Val, "https://www.youtube-nocookie.com/embed/") && !strings.HasPrefix(attribute.Val, "https://www.youtube.com/embed/") {
 				tag.Attr[i].Val = ""
@@ -60,4 +66,20 @@ func (s *Service) sanitize(page string) template.HTML {
 		adjusted.WriteString(tag.String())
 	}
 	return template.HTML(s.policy.Sanitize(adjusted.String()))
+}
+
+func rewriteSrcset(basePrefix, raw string) string {
+	candidates := strings.Split(raw, ",")
+	for i, candidate := range candidates {
+		trimmed := strings.TrimSpace(candidate)
+		if trimmed == "" {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if strings.HasPrefix(fields[0], "/learn-scripts/") {
+			fields[0] = basePrefix + fields[0]
+			candidates[i] = strings.Join(fields, " ")
+		}
+	}
+	return strings.Join(candidates, ", ")
 }

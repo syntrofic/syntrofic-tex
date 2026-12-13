@@ -64,6 +64,7 @@ func TestProductProjectMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(handler)
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	request := func(method, path, token string, user productTestUser) *httptest.ResponseRecorder {

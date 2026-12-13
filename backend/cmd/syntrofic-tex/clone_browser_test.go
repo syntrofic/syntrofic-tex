@@ -54,6 +54,7 @@ func TestProductClonesFromOriginalDashboard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(handler)
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	repo, err := filepath.Abs("../../..")

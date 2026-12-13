@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ $# -ne 3 ]]; then
-  printf 'usage: backup-instance.sh <backup-directory> <s3-or-image-directory|-> <git-bridge-directory>\n' >&2
+  printf 'usage: backup-instance.sh <backup-directory> <s3-or-image-directory|-> <git-bridge-directory|->\n' >&2
   exit 1
 fi
 
@@ -19,7 +19,9 @@ require_tool pg_dump
 if [[ "$images" != "-" ]]; then
   require_directory "$images" "S3/image data directory"
 fi
-require_directory "$bridge" "Git Bridge directory"
+if [[ "$bridge" != "-" ]]; then
+  require_directory "$bridge" "Git Bridge directory"
+fi
 if [[ -e "$backup" ]]; then
   printf 'backup directory already exists: %s\n' "$backup" >&2
   exit 1
@@ -28,20 +30,26 @@ fi
 load_database_url
 work=$(mktemp -d "${TMPDIR:-/tmp}/syntrofic-tex-backup.XXXXXX") || exit 1
 cleanup() {
-  rm -rf "$work"
+  if [[ -n ${work:-} ]]; then
+    rm -rf -- "$work"
+  fi
 }
 trap cleanup EXIT
 
-mkdir -p "$work/git-bridge"
 pg_dump --format=custom --no-owner --no-privileges --file "$work/database.dump"
 if [[ "$images" != "-" ]]; then
   mkdir -p "$work/image-objects"
   copy_tree "$images" "$work/image-objects"
 fi
-copy_tree "$bridge" "$work/git-bridge"
+if [[ "$bridge" != "-" ]]; then
+  mkdir -p "$work/git-bridge"
+  copy_tree "$bridge" "$work/git-bridge"
+fi
 write_source_identity "$work/source-identity"
 chmod 700 "$work"
 
+mkdir -p -- "$(dirname -- "$backup")"
+mv -- "$work" "$backup"
+work=
 trap - EXIT
-mv "$work" "$backup"
 printf 'backed up %s to %s\n' "$PGDATABASE" "$backup"

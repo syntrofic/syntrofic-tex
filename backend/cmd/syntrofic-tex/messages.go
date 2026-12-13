@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 
@@ -14,12 +15,25 @@ import (
 // The upstream project list polls this route even on sites without messages.
 func registerMessages(mux *http.ServeMux, db *sql.DB, userID func(*http.Request) (string, bool),
 	features map[string]bool, aiAccess func(context.Context, string) (bool, error)) {
+	const maxTelemetryBytes = 64 << 10
 	mux.HandleFunc("POST /error/client", func(w http.ResponseWriter, r *http.Request) {
 		// Client diagnostics can contain source and file names. The local
-		// service acknowledges the upstream report without retaining its body.
+		// service drains a bounded body for keep-alive reuse without retaining it.
+		if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, maxTelemetryBytes)); err != nil {
+			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("PUT /editingSession/{projectID}", func(w http.ResponseWriter, r *http.Request) {
+		if _, signedIn := userID(r); !signedIn {
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
+		if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, maxTelemetryBytes)); err != nil {
+			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		w.WriteHeader(http.StatusAccepted)
 	})
 	mux.HandleFunc("GET /user/features", func(w http.ResponseWriter, r *http.Request) {

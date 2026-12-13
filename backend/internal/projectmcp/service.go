@@ -8,7 +8,10 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
+	"unicode"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -134,11 +137,7 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	origin := s.publicURL
 	if origin == "" {
-		scheme := "http://"
-		if r.TLS != nil {
-			scheme = "https://"
-		}
-		origin = scheme + r.Host
+		origin = requestOrigin(r)
 	}
 	caller := actor{UserID: user, ProjectID: projectID, Role: role, Restricted: restricted, Origin: origin, service: s}
 	if s.isAdmin != nil {
@@ -150,6 +149,28 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 func methodNotAllowed(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Allow", "POST")
 	writeError(w, http.StatusMethodNotAllowed, "Method not allowed.")
+}
+
+func requestOrigin(r *http.Request) string {
+	scheme := "http://"
+	if r.TLS != nil {
+		scheme = "https://"
+	} else if os.Getenv("SYNTROFIC_TEX_TRUST_PROXY") == "true" {
+		proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+		if strings.EqualFold(strings.TrimSpace(proto), "https") {
+			scheme = "https://"
+		}
+	}
+	host := strings.TrimSpace(r.Host)
+	if host == "" || len(host) > 255 || strings.ContainsAny(host, `/\@?#`) ||
+		strings.IndexFunc(host, func(ch rune) bool { return unicode.IsControl(ch) || unicode.IsSpace(ch) }) != -1 {
+		return "http://localhost"
+	}
+	parsed, err := url.Parse(scheme + host)
+	if err != nil || parsed.Host != host || parsed.User != nil || parsed.Path != "" {
+		return "http://localhost"
+	}
+	return scheme + host
 }
 
 func serviceUnavailable(w http.ResponseWriter, r *http.Request, err error) {

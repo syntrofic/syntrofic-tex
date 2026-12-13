@@ -1,5 +1,6 @@
 [Unit]
 Description=Syntrofic TeX compile worker
+Requires=docker.service
 Wants=network-online.target
 After=network-online.target docker.service syntrofic-tex.service
 
@@ -16,6 +17,7 @@ ExecStart=/opt/syntrofic-tex/current/syntrofic-tex worker
 # compile fails with "compile executor temporarily unavailable".
 ProtectHome=yes
 NoNewPrivileges=yes
+UMask=0077
 Restart=on-failure
 RestartSec=3
 

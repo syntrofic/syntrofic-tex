@@ -65,11 +65,13 @@ func TestProductSiteAdminControls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(routeServer)
 	connections := connstats.New()
 	socketServer, err := newProduct(connstats.WithTracker(ctx, connections), db)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeProduct(socketServer)
 	remote := httptest.NewUnstartedServer(socketServer)
 	remote.Config.ConnState = connections.ConnState
 	remote.Start()
