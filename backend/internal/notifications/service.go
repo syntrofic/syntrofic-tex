@@ -12,7 +12,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
 const maxListedNotifications = 100
@@ -76,7 +76,7 @@ func (s *Service) Create(ctx context.Context, userID, key, templateKey string, o
 	if s == nil || s.db == nil {
 		return ErrUnavailable
 	}
-	if !objectid.Valid(userID) || key == "" || templateKey == "" {
+	if !kernel.ValidObjectID(userID) || key == "" || templateKey == "" {
 		return ErrInvalid
 	}
 	if opts == nil {
@@ -94,7 +94,7 @@ func (s *Service) Create(ctx context.Context, userID, key, templateKey string, o
 			message_opts = EXCLUDED.message_opts,
 			hide_html = false,
 			created_at = CURRENT_TIMESTAMP`,
-		objectid.New(), userID, key, templateKey, string(encoded))
+		kernel.NewObjectID(), userID, key, templateKey, string(encoded))
 	return err
 }
 
@@ -102,7 +102,7 @@ func (s *Service) List(ctx context.Context, userID string) ([]Notification, erro
 	if s == nil || s.db == nil {
 		return nil, ErrUnavailable
 	}
-	if !objectid.Valid(userID) {
+	if !kernel.ValidObjectID(userID) {
 		return []Notification{}, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
@@ -131,7 +131,7 @@ func (s *Service) Get(ctx context.Context, userID, id string) (Notification, err
 	if s == nil || s.db == nil {
 		return Notification{}, ErrUnavailable
 	}
-	if !objectid.Valid(userID) || !objectid.Valid(id) {
+	if !kernel.ValidObjectID(userID) || !kernel.ValidObjectID(id) {
 		return Notification{}, ErrNotFound
 	}
 	row := s.db.QueryRowContext(ctx, `
@@ -149,7 +149,7 @@ func (s *Service) Dismiss(ctx context.Context, userID, id string) error {
 	if s == nil || s.db == nil {
 		return ErrUnavailable
 	}
-	if !objectid.Valid(userID) || !objectid.Valid(id) {
+	if !kernel.ValidObjectID(userID) || !kernel.ValidObjectID(id) {
 		return nil
 	}
 	_, err := s.db.ExecContext(ctx, `
@@ -159,7 +159,7 @@ func (s *Service) Dismiss(ctx context.Context, userID, id string) error {
 }
 
 func (s *Service) ProjectPreferences(ctx context.Context, userID, projectID string) (map[string]bool, error) {
-	if s.db == nil || !objectid.Valid(userID) || !objectid.Valid(projectID) {
+	if s.db == nil || !kernel.ValidObjectID(userID) || !kernel.ValidObjectID(projectID) {
 		return nil, ErrNotFound
 	}
 	var member bool
@@ -190,7 +190,7 @@ func (s *Service) SaveProjectPreferences(ctx context.Context, userID, projectID 
 	if len(filtered) == 0 {
 		return ErrInvalid
 	}
-	if s.db == nil || !objectid.Valid(userID) || !objectid.Valid(projectID) {
+	if s.db == nil || !kernel.ValidObjectID(userID) || !kernel.ValidObjectID(projectID) {
 		return ErrNotFound
 	}
 	var member bool

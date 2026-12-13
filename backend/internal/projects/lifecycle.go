@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
@@ -59,7 +59,7 @@ func (s *Service) AdminPurgeProject(ctx context.Context, projectID string, audit
 	if audit == nil {
 		return ErrForbidden
 	}
-	if !objectid.Valid(projectID) {
+	if !kernel.ValidObjectID(projectID) {
 		return ErrNotFound
 	}
 	return s.purgeProject(ctx, projectID, nil, audit)
@@ -90,7 +90,7 @@ func (s *Service) purgeProject(ctx context.Context, projectID string, before *ti
 			ON CONFLICT DO NOTHING`, projectID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.admin_audit_entries WHERE target_type='project' AND target_id=$1`, projectID); err != nil {
+		if err := postgres.DeleteAuditEntries(ctx, tx, "project", projectID); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.projects WHERE id=$1`, projectID)
@@ -321,7 +321,7 @@ func (s *Service) AdminProjectIDFromLink(ctx context.Context, search string) (st
 // AdminSetProjectDeleted changes the state of a project after the caller has
 // verified its administrator. Its audit callback shares the project transaction.
 func (s *Service) AdminSetProjectDeleted(ctx context.Context, actorID, projectID string, deleted bool, audit func(*sql.Tx) error) (string, error) {
-	if !objectid.Valid(projectID) || !objectid.Valid(actorID) || audit == nil {
+	if !kernel.ValidObjectID(projectID) || !kernel.ValidObjectID(actorID) || audit == nil {
 		return "", ErrInvalid
 	}
 	defer s.lockTree(projectID)()
@@ -367,7 +367,7 @@ func (s *Service) AdminTransferAllProjects(
 	fromUserID, toUserID string,
 	audit func(*sql.Tx, []string) error,
 ) (int, error) {
-	if !objectid.Valid(fromUserID) || !objectid.Valid(toUserID) || fromUserID == toUserID {
+	if !kernel.ValidObjectID(fromUserID) || !kernel.ValidObjectID(toUserID) || fromUserID == toUserID {
 		return 0, ErrInvalid
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -456,7 +456,7 @@ func (s *Service) AdminTransferProject(
 	projectID, toUserID string,
 	audit func(*sql.Tx, string) error,
 ) error {
-	if !objectid.Valid(projectID) || !objectid.Valid(toUserID) {
+	if !kernel.ValidObjectID(projectID) || !kernel.ValidObjectID(toUserID) {
 		return ErrInvalid
 	}
 	defer s.lockTree(projectID)()
@@ -516,7 +516,7 @@ func (s *Service) AdminTransferProject(
 // AdminDownloadZip exports a non-deleted project archive for site administrators
 // when unrestricted project administration is enabled.
 func (s *Service) AdminDownloadZip(ctx context.Context, projectID string) (string, []byte, error) {
-	if !objectid.Valid(projectID) {
+	if !kernel.ValidObjectID(projectID) {
 		return "", nil, ErrNotFound
 	}
 	var ownerID string

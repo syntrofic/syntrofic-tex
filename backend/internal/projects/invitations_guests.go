@@ -21,7 +21,7 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
 var (
@@ -144,7 +144,7 @@ var errInviteSelf = errors.New("cannot invite yourself")
 // row. Mail goes out after the database commit and can be resent if it fails.
 func (s *Service) writeInvite(ctx context.Context, userID, projectID, previousID, email, role string) (ProjectInvite, error) {
 	var invite ProjectInvite
-	if previousID != "" && !objectid.Valid(previousID) {
+	if previousID != "" && !kernel.ValidObjectID(previousID) {
 		return invite, ErrNotFound
 	}
 	token := newInviteToken()
@@ -229,7 +229,7 @@ func consumeSharingLimit(ctx context.Context, tx *sql.Tx, kind, projectID, userI
 }
 
 func (s *Service) revokeInvite(ctx context.Context, userID, projectID, inviteID string) error {
-	if !objectid.Valid(inviteID) {
+	if !kernel.ValidObjectID(inviteID) {
 		return ErrNotFound
 	}
 	err := s.modify(ctx, userID, projectID, ownerRole, func(tx *sql.Tx) error {
@@ -250,7 +250,7 @@ type InvitationPreview struct {
 // PreviewInvitation resolves the signed-in invite page. It never returns
 // the target address or project metadata to a different account.
 func (s *Service) PreviewInvitation(ctx context.Context, userID, projectID, token string) (InvitationPreview, error) {
-	if !objectid.Valid(projectID) || !validInviteToken(token) {
+	if !kernel.ValidObjectID(projectID) || !validInviteToken(token) {
 		return InvitationPreview{}, ErrNotFound
 	}
 	var view InvitationPreview
@@ -269,7 +269,7 @@ func (s *Service) PreviewInvitation(ctx context.Context, userID, projectID, toke
 }
 
 func (s *Service) acceptInvite(ctx context.Context, userID, projectID, token string, reusable bool) error {
-	if !objectid.Valid(projectID) || reusable && !validSharingToken(token) || !reusable && !validInviteToken(token) {
+	if !kernel.ValidObjectID(projectID) || reusable && !validSharingToken(token) || !reusable && !validInviteToken(token) {
 		return ErrNotFound
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -553,7 +553,7 @@ func (s *Service) guestCookieName(projectID string) string {
 }
 
 func (s *Service) guestCookie(r *http.Request, projectID string) string {
-	if !objectid.Valid(projectID) || !s.SharesEnabled() {
+	if !kernel.ValidObjectID(projectID) || !s.SharesEnabled() {
 		return ""
 	}
 	cookie, err := r.Cookie(s.guestCookieName(projectID))
@@ -623,7 +623,7 @@ func (s *Service) ResolveProjectGuest(ctx context.Context, r *http.Request, proj
 // HasPublicSharingLink is used by the anonymous upstream share landing page.
 // The secret fragment is checked separately by its validate request.
 func (s *Service) HasPublicSharingLink(ctx context.Context, projectID string) (bool, error) {
-	if !s.SharesEnabled() || !objectid.Valid(projectID) {
+	if !s.SharesEnabled() || !kernel.ValidObjectID(projectID) {
 		return false, nil
 	}
 	var enabled bool
@@ -678,7 +678,7 @@ func (s *Service) grantLegacyGuest(w http.ResponseWriter, r *http.Request, token
 }
 
 func (s *Service) issueGuest(w http.ResponseWriter, r *http.Request, projectID, kind, role string, validate func(*sql.Tx) error) error {
-	if !s.SharesEnabled() || !objectid.Valid(projectID) || kind == guestEdit && !s.sharing.guest.edit {
+	if !s.SharesEnabled() || !kernel.ValidObjectID(projectID) || kind == guestEdit && !s.sharing.guest.edit {
 		return ErrNotFound
 	}
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {

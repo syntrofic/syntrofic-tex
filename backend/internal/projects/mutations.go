@@ -6,7 +6,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
@@ -43,7 +43,7 @@ func folderID(ctx context.Context, tx *sql.Tx, projectID, parentID string) (stri
 		err = tx.QueryRowContext(ctx, `
 			SELECT id FROM syntrofic_tex.project_entries WHERE project_id = $1 AND parent_id IS NULL`, projectID).
 			Scan(&result)
-	} else if objectid.Valid(parentID) {
+	} else if kernel.ValidObjectID(parentID) {
 		err = tx.QueryRowContext(ctx, `
 			SELECT id FROM syntrofic_tex.project_entries
 			 WHERE project_id = $1 AND id = $2 AND kind = 'folder'`, projectID, parentID).Scan(&result)
@@ -103,7 +103,7 @@ func (s *Service) addEntry(ctx context.Context, userID, projectID, parentID, kin
 }
 
 func editableEntry(ctx context.Context, tx *sql.Tx, projectID, entryID, kind string) (string, error) {
-	if !objectid.Valid(entryID) {
+	if !kernel.ValidObjectID(entryID) {
 		return "", ErrNotFound
 	}
 	var parent sql.NullString
@@ -360,7 +360,7 @@ func (s *Service) ReadDocument(ctx context.Context, userID, projectID, docID str
 	if err := invalidOwner(userID); err != nil {
 		return Document{}, err
 	}
-	if !objectid.Valid(projectID) || !objectid.Valid(docID) {
+	if !kernel.ValidObjectID(projectID) || !kernel.ValidObjectID(docID) {
 		return Document{}, ErrNotFound
 	}
 	var document Document

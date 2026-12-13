@@ -10,8 +10,8 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/secretbox"
 )
 
 const (
@@ -51,7 +51,7 @@ type userRateWindow struct {
 type Service struct {
 	db           *sql.DB
 	projects     *projects.Service
-	cipher       *secretbox.Box
+	cipher       *kernel.SecretBox
 	providers    map[string]provider
 	fileSources  fileSources
 	userLimitsMu sync.Mutex
@@ -99,7 +99,7 @@ func New(db *sql.DB, projectService *projects.Service, config Config) (*Service,
 		mendeley && (config.Mendeley.ID == "" || config.Mendeley.Secret == "") {
 		return nil, errors.New("reference integrations need a client ID and secret for each enabled provider")
 	}
-	box, err := secretbox.NewFromBase64(config.EncryptionKey)
+	box, err := kernel.NewSecretBoxFromBase64(config.EncryptionKey)
 	if err != nil {
 		return nil, errors.New("reference integrations need a 32-byte base64url encryption key")
 	}

@@ -1,4 +1,4 @@
-package sourceoffer
+package httpapp
 
 import (
 	"archive/tar"
@@ -17,22 +17,22 @@ func TestCorrespondingSourceArchive(t *testing.T) {
 	revision := strings.Repeat("a", 40) + "-dirty"
 	path := writeArchive(t, revision, map[string]string{
 		markerName:       revision + "\n",
-		attributionName:  AttributionSentence + "\n",
+		attributionName:  SourceAttributionSentence + "\n",
 		"LICENSE":        "AGPL-3.0\n",
 		"backend/go.mod": "module example\n",
 		"backend/internal/buildinfo/buildinfo.go": "package buildinfo\n",
 		"services/web/package.json":               "{}\n",
 	})
-	offer, err := Open(path, revision)
+	offer, err := OpenSourceOffer(path, revision)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	archive := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, ArchivePath, nil)
+	request := httptest.NewRequest(http.MethodGet, SourceArchivePath, nil)
 	offer.ServeHTTP(archive, request)
 	if archive.Code != http.StatusOK {
-		t.Fatalf("GET %s = %d, want 200", ArchivePath, archive.Code)
+		t.Fatalf("GET %s = %d, want 200", SourceArchivePath, archive.Code)
 	}
 	if got := archive.Header().Get("Content-Type"); got != "application/gzip" {
 		t.Errorf("Content-Type = %q", got)
@@ -47,7 +47,7 @@ func TestCorrespondingSourceArchive(t *testing.T) {
 	if string(members[markerName]) != revision+"\n" {
 		t.Fatalf("REVISION = %q", members[markerName])
 	}
-	if !bytes.Contains(members[attributionName], []byte(AttributionSentence)) {
+	if !bytes.Contains(members[attributionName], []byte(SourceAttributionSentence)) {
 		t.Fatal("archive attribution missing the Ayakaleaf Pro notice")
 	}
 	for _, name := range []string{"LICENSE", "backend/go.mod", "backend/internal/buildinfo/buildinfo.go", "services/web/package.json"} {
@@ -57,11 +57,11 @@ func TestCorrespondingSourceArchive(t *testing.T) {
 	}
 
 	notice := httptest.NewRecorder()
-	offer.ServeHTTP(notice, httptest.NewRequest(http.MethodGet, NoticePath, nil))
+	offer.ServeHTTP(notice, httptest.NewRequest(http.MethodGet, SourceNoticePath, nil))
 	if notice.Code != http.StatusOK {
-		t.Fatalf("GET %s = %d, want 200", NoticePath, notice.Code)
+		t.Fatalf("GET %s = %d, want 200", SourceNoticePath, notice.Code)
 	}
-	if !strings.Contains(notice.Body.String(), AttributionSentence) || !strings.Contains(notice.Body.String(), revision) || !strings.Contains(notice.Body.String(), ArchivePath) {
+	if !strings.Contains(notice.Body.String(), SourceAttributionSentence) || !strings.Contains(notice.Body.String(), revision) || !strings.Contains(notice.Body.String(), SourceArchivePath) {
 		t.Fatalf("notice = %q", notice.Body.String())
 	}
 	if strings.Contains(notice.Body.String(), path) {
@@ -69,19 +69,19 @@ func TestCorrespondingSourceArchive(t *testing.T) {
 	}
 
 	post := httptest.NewRecorder()
-	offer.ServeHTTP(post, httptest.NewRequest(http.MethodPost, ArchivePath, nil))
+	offer.ServeHTTP(post, httptest.NewRequest(http.MethodPost, SourceArchivePath, nil))
 	if post.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST status %d, want 405", post.Code)
 	}
 
 	head := httptest.NewRecorder()
-	offer.ServeHTTP(head, httptest.NewRequest(http.MethodHead, ArchivePath, nil))
+	offer.ServeHTTP(head, httptest.NewRequest(http.MethodHead, SourceArchivePath, nil))
 	if head.Code != http.StatusOK || head.Body.Len() != 0 {
 		t.Fatalf("HEAD status %d body %d", head.Code, head.Body.Len())
 	}
 
 	again := httptest.NewRecorder()
-	offer.ServeHTTP(again, httptest.NewRequest(http.MethodGet, ArchivePath, nil))
+	offer.ServeHTTP(again, httptest.NewRequest(http.MethodGet, SourceArchivePath, nil))
 	if again.Code != http.StatusOK || !bytes.Equal(again.Body.Bytes(), archive.Body.Bytes()) {
 		t.Fatal("second download did not repeat the archive")
 	}
@@ -91,28 +91,28 @@ func TestCorrespondingSourceRejectsMismatchedOrUnsafeArchives(t *testing.T) {
 	revision := strings.Repeat("b", 40)
 	path := writeArchive(t, revision, map[string]string{
 		markerName:      revision + "\n",
-		attributionName: AttributionSentence + "\n",
+		attributionName: SourceAttributionSentence + "\n",
 		"LICENSE":       "AGPL-3.0\n",
 	})
-	if _, err := Open(path, strings.Repeat("c", 40)); err == nil {
+	if _, err := OpenSourceOffer(path, strings.Repeat("c", 40)); err == nil {
 		t.Fatal("Open accepted an archive for a different revision")
 	}
 
 	secret := writeArchive(t, revision, map[string]string{
 		markerName:      revision + "\n",
-		attributionName: AttributionSentence + "\n",
+		attributionName: SourceAttributionSentence + "\n",
 		"services/web/test/acceptance/files/saml-key.pem": "secret\n",
 	})
-	if _, err := Open(secret, revision); err == nil {
+	if _, err := OpenSourceOffer(secret, revision); err == nil {
 		t.Fatal("Open accepted an archive containing a private key")
 	}
 
 	escaped := writeArchive(t, revision, map[string]string{
 		markerName:      revision + "\n",
-		attributionName: AttributionSentence + "\n",
+		attributionName: SourceAttributionSentence + "\n",
 		"../REVISION":   "nope\n",
 	})
-	if _, err := Open(escaped, revision); err == nil {
+	if _, err := OpenSourceOffer(escaped, revision); err == nil {
 		t.Fatal("Open accepted an archive member that escapes the tree")
 	}
 
@@ -120,19 +120,19 @@ func TestCorrespondingSourceRejectsMismatchedOrUnsafeArchives(t *testing.T) {
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(link, revision); err == nil {
+	if _, err := OpenSourceOffer(link, revision); err == nil {
 		t.Fatal("Open followed a symlink")
 	}
-	if _, err := Open("source.tar.gz", revision); err == nil {
+	if _, err := OpenSourceOffer("source.tar.gz", revision); err == nil {
 		t.Fatal("Open accepted a relative path")
 	}
 
 	ed25519Key := writeArchive(t, revision, map[string]string{
 		markerName:        revision + "\n",
-		attributionName:   AttributionSentence + "\n",
+		attributionName:   SourceAttributionSentence + "\n",
 		".ssh/id_ed25519": "secret\n",
 	})
-	if _, err := Open(ed25519Key, revision); err == nil {
+	if _, err := OpenSourceOffer(ed25519Key, revision); err == nil {
 		t.Fatal("Open accepted an archive containing id_ed25519")
 	}
 
@@ -151,7 +151,7 @@ func TestCorrespondingSourceRejectsMismatchedOrUnsafeArchives(t *testing.T) {
 		}
 		for _, item := range []struct{ name, body string }{
 			{markerName, revision + "\n"},
-			{attributionName, AttributionSentence + "\n"},
+			{attributionName, SourceAttributionSentence + "\n"},
 			{"backend/go.mod", "module example\n"},
 		} {
 			if err := tw.WriteHeader(&tar.Header{Name: item.name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(item.body))}); err != nil {
@@ -168,7 +168,7 @@ func TestCorrespondingSourceRejectsMismatchedOrUnsafeArchives(t *testing.T) {
 			t.Fatal(err)
 		}
 	}()
-	offer, err := Open(dirArchive, revision)
+	offer, err := OpenSourceOffer(dirArchive, revision)
 	if err != nil {
 		t.Fatalf("Open rejected archive with trailing-slash TypeDir entry: %v", err)
 	}
@@ -178,7 +178,7 @@ func TestCorrespondingSourceRejectsMismatchedOrUnsafeArchives(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	offer.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ArchivePath, nil))
+	offer.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, SourceArchivePath, nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 after archive mtime changed, got %d", rec.Code)
 	}
@@ -186,7 +186,7 @@ func TestCorrespondingSourceRejectsMismatchedOrUnsafeArchives(t *testing.T) {
 
 func TestCorrespondingSourceAbsent(t *testing.T) {
 	response := httptest.NewRecorder()
-	Absent().ServeHTTP(response, httptest.NewRequest(http.MethodGet, ArchivePath, nil))
+	AbsentSourceOffer().ServeHTTP(response, httptest.NewRequest(http.MethodGet, SourceArchivePath, nil))
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", response.Code)
 	}
@@ -197,7 +197,7 @@ func TestArchiveScriptStatesAttribution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(body, []byte(AttributionSentence)) {
+	if !bytes.Contains(body, []byte(SourceAttributionSentence)) {
 		t.Fatal("archive script does not state the Ayakaleaf Pro attribution")
 	}
 }
@@ -208,20 +208,20 @@ func TestReleaseSourceArchiveWhenConfigured(t *testing.T) {
 		t.Skip("SYNTROFIC_TEX_SOURCE_ARCHIVE is unset")
 	}
 	revision := revisionMarker(t, path)
-	offer, err := Open(path, revision)
+	offer, err := OpenSourceOffer(path, revision)
 	if err != nil {
 		t.Fatal(err)
 	}
 	response := httptest.NewRecorder()
-	offer.ServeHTTP(response, httptest.NewRequest(http.MethodGet, ArchivePath, nil))
+	offer.ServeHTTP(response, httptest.NewRequest(http.MethodGet, SourceArchivePath, nil))
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s = %d, want 200", ArchivePath, response.Code)
+		t.Fatalf("GET %s = %d, want 200", SourceArchivePath, response.Code)
 	}
 	members := readArchive(t, response.Body.Bytes())
 	if string(members[markerName]) != revision+"\n" {
 		t.Fatalf("REVISION = %q, want %s", members[markerName], revision)
 	}
-	if !bytes.Contains(members[attributionName], []byte(AttributionSentence)) {
+	if !bytes.Contains(members[attributionName], []byte(SourceAttributionSentence)) {
 		t.Fatal("configured archive is missing the Ayakaleaf Pro notice")
 	}
 	for _, name := range []string{
@@ -242,7 +242,7 @@ func TestReleaseSourceArchiveWhenConfigured(t *testing.T) {
 		}
 	}
 	notice := httptest.NewRecorder()
-	offer.ServeHTTP(notice, httptest.NewRequest(http.MethodGet, NoticePath, nil))
+	offer.ServeHTTP(notice, httptest.NewRequest(http.MethodGet, SourceNoticePath, nil))
 	if notice.Code != http.StatusOK || !strings.Contains(notice.Body.String(), revision) || strings.Contains(notice.Body.String(), path) {
 		t.Fatalf("notice status %d body %q", notice.Code, notice.Body.String())
 	}

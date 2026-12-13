@@ -21,7 +21,6 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/chat"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/dropboxsync"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitaccess"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
@@ -45,7 +44,7 @@ import (
 type productApp struct {
 	db          *sql.DB
 	clients     productIntegrationClients
-	connections *connstats.Tracker
+	connections *httpapp.ConnTracker
 	router      *http.ServeMux
 	userID      func(*http.Request) (string, bool)
 	csrf        func(*http.Request) string
@@ -129,7 +128,7 @@ func buildProduct(ctx context.Context, db *sql.DB, clients productIntegrationCli
 	app := &productApp{
 		db:               db,
 		clients:          clients,
-		connections:      connstats.FromContext(ctx),
+		connections:      httpapp.ConnTrackerFromContext(ctx),
 		router:           http.NewServeMux(),
 		userID:           func(r *http.Request) (string, bool) { return auth.UserID(r.Context()) },
 		csrf:             func(r *http.Request) string { return auth.CSRFToken(r.Context()) },
@@ -263,18 +262,18 @@ func (a *productApp) initIntegrations() error {
 		Mendeley: references.OAuthClient{
 			ID: os.Getenv("SYNTROFIC_TEX_MENDELEY_CLIENT_ID"), Secret: os.Getenv("SYNTROFIC_TEX_MENDELEY_CLIENT_SECRET"),
 		},
-		HTTPClient: a.connections.HTTPClient(connstats.References, a.clients.references),
+		HTTPClient: a.connections.HTTPClient(httpapp.ClientReferences, a.clients.references),
 	})
 	if err != nil {
 		return fmt.Errorf("configure reference integrations: %w", err)
 	}
 	a.referenceService.Register(a.router)
 
-	remoteGit, err := newRemoteGit(a.db, a.projectGit, a.connections.HTTPClient(connstats.RemoteGit, nil))
+	remoteGit, err := newRemoteGit(a.db, a.projectGit, a.connections.HTTPClient(httpapp.ClientRemoteGit, nil))
 	if err != nil {
 		return fmt.Errorf("configure remote Git synchronization: %w", err)
 	}
-	a.dropbox, err = newDropbox(a.db, a.projectService, a.projectGit, a.connections.HTTPClient(connstats.Dropbox, a.clients.dropbox))
+	a.dropbox, err = newDropbox(a.db, a.projectService, a.projectGit, a.connections.HTTPClient(httpapp.ClientDropbox, a.clients.dropbox))
 	if err != nil {
 		return fmt.Errorf("configure Dropbox: %w", err)
 	}
@@ -282,7 +281,7 @@ func (a *productApp) initIntegrations() error {
 		a.dropbox.SetNotifier(a.notificationService.Create)
 	}
 
-	a.ai, err = newWorkbench(a.db, a.connections.HTTPClient(connstats.AI, nil))
+	a.ai, err = newWorkbench(a.db, a.connections.HTTPClient(httpapp.ClientAI, nil))
 	if err != nil {
 		return fmt.Errorf("configure AI workbench: %w", err)
 	}
@@ -366,7 +365,7 @@ func (a *productApp) initAdminAndTemplates() error {
 	}
 
 	admins, err := newAdmin(a.db, a.projectService, a.ai, a.gallery, a.projectHistory, a.siteOperations, a.liveEditor.SignalEditorMaintenance,
-		func() []connstats.Group { return a.connections.Snapshot(a.liveEditor.ActiveConnections()) })
+		func() []httpapp.ConnGroup { return a.connections.Snapshot(a.liveEditor.ActiveConnections()) })
 	if err != nil {
 		return fmt.Errorf("configure site administration: %w", err)
 	}

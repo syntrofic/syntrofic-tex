@@ -1,6 +1,6 @@
 //go:build unix
 
-package sourceoffer
+package httpapp
 
 import (
 	"fmt"

@@ -11,10 +11,9 @@ import (
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
@@ -42,7 +41,7 @@ type Config struct {
 	ImageNames          []ImageName
 	SiteOperations      *siteops.Service
 	DisconnectEditors   func()
-	SocketGroups        func() []connstats.Group
+	SocketGroups        func() []httpapp.ConnGroup
 }
 
 type Service struct {
@@ -58,7 +57,7 @@ func New(db *sql.DB, config Config) (*Service, error) {
 	}
 	service := &Service{db: db, config: config, ids: make(map[string]bool), idList: []string{}}
 	for _, part := range strings.FieldsFunc(config.IDs, func(r rune) bool { return r == ',' || r == '\n' || r == ' ' || r == '\t' || r == '\r' }) {
-		if !objectid.Valid(part) {
+		if !kernel.ValidObjectID(part) {
 			return nil, errors.New("site admin IDs must be local 24-character hexadecimal account IDs")
 		}
 		if !service.ids[part] {
@@ -90,7 +89,7 @@ func (s *Service) requireAdmin(ctx context.Context) (auth.User, error) {
 }
 
 func (s *Service) queryUser(ctx context.Context, target string) error {
-	if !objectid.Valid(target) {
+	if !kernel.ValidObjectID(target) {
 		return ErrNotFound
 	}
 	var id string

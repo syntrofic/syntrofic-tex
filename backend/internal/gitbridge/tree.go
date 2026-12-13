@@ -11,7 +11,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/plumbing/storer"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/pathutil"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
 const (
@@ -113,7 +113,7 @@ func validPath(parts []string) bool {
 }
 
 func validPathComponent(name string) bool {
-	return pathutil.ValidEntryName(name) && !strings.EqualFold(strings.TrimRight(name, ". "), ".git")
+	return kernel.ValidEntryName(name) && !strings.EqualFold(strings.TrimRight(name, ". "), ".git")
 }
 
 func walkTree(store storer.EncodedObjectStorer, hash plumbing.Hash, visit func(string, object.TreeEntry) error) error {

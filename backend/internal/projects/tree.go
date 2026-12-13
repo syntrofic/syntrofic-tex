@@ -13,10 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/pathutil"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
@@ -64,7 +62,7 @@ type Folder struct {
 }
 
 func id() string {
-	return objectid.New()
+	return kernel.NewObjectID()
 }
 
 func upstreamTimestamp(at time.Time) string {
@@ -72,13 +70,13 @@ func upstreamTimestamp(at time.Time) string {
 }
 
 func invalidOwner(userID string) error {
-	if !objectid.Valid(userID) {
+	if !kernel.ValidObjectID(userID) {
 		return ErrForbidden
 	}
 	return nil
 }
 
-var utf16Length = pathutil.UTF16Len
+var utf16Length = kernel.UTF16Len
 
 func projectName(name string) (string, error) {
 	name = strings.TrimSpace(name)
@@ -89,7 +87,7 @@ func projectName(name string) (string, error) {
 }
 
 func validEntryName(name string) bool {
-	return pathutil.ValidEntryName(name)
+	return kernel.ValidEntryName(name)
 }
 
 func editorRole(role string) bool {
@@ -104,17 +102,14 @@ func insertEntry(ctx context.Context, tx *sql.Tx, projectID, entryID, parentID, 
 }
 
 func constraintError(err error) error {
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == "project_entries_project_id_parent_id_name_key" {
+	if postgres.IsConstraintViolation(err, "23505", "project_entries_project_id_parent_id_name_key") {
 		return ErrConflict
 	}
 	return err
 }
 
-func readRecord(ctx context.Context, tx interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, userID, projectID string) (projectRecord, error) {
-	if !objectid.Valid(projectID) {
+func readRecord(ctx context.Context, tx postgres.DBTX, userID, projectID string) (projectRecord, error) {
+	if !kernel.ValidObjectID(projectID) {
 		return projectRecord{}, ErrNotFound
 	}
 	if err := invalidOwner(userID); err != nil {

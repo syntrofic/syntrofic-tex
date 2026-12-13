@@ -1,5 +1,5 @@
 // Package sourceoffer serves the AGPL corresponding source of one running revision.
-package sourceoffer
+package httpapp
 
 import (
 	"archive/tar"
@@ -16,39 +16,39 @@ import (
 )
 
 const (
-	// ArchivePath is the unauthenticated download of the running revision.
-	ArchivePath = "/source.tar.gz"
-	// NoticePath is the short AGPL notice that points at ArchivePath.
-	NoticePath = "/legal/source"
+	// SourceArchivePath is the unauthenticated download of the running revision.
+	SourceArchivePath = "/source.tar.gz"
+	// SourceNoticePath is the short AGPL notice that points at SourceArchivePath.
+	SourceNoticePath = "/legal/source"
 
-	// AttributionSentence is the license notice stored in the archive and on NoticePath.
+	// SourceAttributionSentence is the license notice stored in the archive and on SourceNoticePath.
 	// scripts/archive-source.sh writes the same sentence.
-	AttributionSentence = "Syntrofic TeX is a modified version of Ayakaleaf Pro pro-v6.3.4 and is licensed under AGPL-3.0."
+	SourceAttributionSentence = "Syntrofic TeX is a modified version of Ayakaleaf Pro pro-v6.3.4 and is licensed under AGPL-3.0."
 
-	markerName                    = "REVISION"
-	attributionName               = "ATTRIBUTION"
-	maxArchiveBytes         int64 = 512 << 20
-	maxDecompressedBytes    int64 = 2 << 30
-	maxMarkerBytes                = 64
-	maxAttributionBytes           = 4096
+	markerName                 = "REVISION"
+	attributionName            = "ATTRIBUTION"
+	maxArchiveBytes      int64 = 512 << 20
+	maxDecompressedBytes int64 = 2 << 30
+	maxMarkerBytes             = 64
+	maxAttributionBytes        = 4096
 )
 
 // Offer is a read-only corresponding-source archive for one revision.
-type Offer struct {
+type SourceOffer struct {
 	path     string
 	revision string
 	info     os.FileInfo
 }
 
 // Absent is the handler used when no archive is configured.
-func Absent() http.Handler {
+func AbsentSourceOffer() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	})
 }
 
 // Open checks that path is a regular file whose revision marker equals revision.
-func Open(path, revision string) (*Offer, error) {
+func OpenSourceOffer(path, revision string) (*SourceOffer, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("source archive path must be absolute")
 	}
@@ -70,19 +70,19 @@ func Open(path, revision string) (*Offer, error) {
 	if err := validateArchive(file, revision); err != nil {
 		return nil, err
 	}
-	return &Offer{path: path, revision: revision, info: info}, nil
+	return &SourceOffer{path: path, revision: revision, info: info}, nil
 }
 
-func (o *Offer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (o *SourceOffer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	switch r.URL.Path {
-	case NoticePath:
+	case SourceNoticePath:
 		writeNotice(w, r, o.revision)
-	case ArchivePath:
+	case SourceArchivePath:
 		o.serveArchive(w, r)
 	default:
 		http.NotFound(w, r)
@@ -103,14 +103,14 @@ func writeNotice(w http.ResponseWriter, r *http.Request, revision string) {
 }
 
 func noticeText(revision string) string {
-	return AttributionSentence + "\n" +
+	return SourceAttributionSentence + "\n" +
 		"This program is free software under the GNU Affero General Public License, version 3.\n" +
 		"The running revision is " + revision + ".\n" +
-		"Corresponding source: " + ArchivePath + "\n" +
+		"Corresponding source: " + SourceArchivePath + "\n" +
 		"Upstream: https://github.com/ayaka-notes/ayakaleaf-pro/tree/pro-v6.3.4\n"
 }
 
-func (o *Offer) serveArchive(w http.ResponseWriter, r *http.Request) {
+func (o *SourceOffer) serveArchive(w http.ResponseWriter, r *http.Request) {
 	file, err := openRegular(o.path)
 	if err != nil {
 		http.Error(w, "corresponding source is unavailable", http.StatusServiceUnavailable)
@@ -202,7 +202,7 @@ func validateArchive(reader io.Reader, revision string) error {
 			if err != nil {
 				return err
 			}
-			if !bytes.Contains(body, []byte(AttributionSentence)) {
+			if !bytes.Contains(body, []byte(SourceAttributionSentence)) {
 				return errors.New("source archive attribution is missing the Ayakaleaf Pro notice")
 			}
 			sawAttribution = true

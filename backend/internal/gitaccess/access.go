@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
 const (
@@ -124,7 +124,7 @@ func (s *Service) create(ctx context.Context, userID string) (string, error) {
 	digest := sha256.Sum256([]byte(secret))
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO syntrofic_tex.git_access_tokens (id,user_id,token_hash,token_partial)
-		VALUES ($1,$2,$3,$4)`, objectid.New(), userID, digest[:], secret[:8])
+		VALUES ($1,$2,$3,$4)`, kernel.NewObjectID(), userID, digest[:], secret[:8])
 	if err != nil {
 		return "", err
 	}
@@ -135,7 +135,7 @@ func (s *Service) create(ctx context.Context, userID string) (string, error) {
 }
 
 func (s *Service) revoke(ctx context.Context, userID, id string) error {
-	if !objectid.Valid(id) {
+	if !kernel.ValidObjectID(id) {
 		return errNotFound
 	}
 	result, err := s.db.ExecContext(ctx, `DELETE FROM syntrofic_tex.git_access_tokens WHERE id=$1 AND user_id=$2`, id, userID)

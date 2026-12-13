@@ -15,10 +15,8 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/buildinfo"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/sourceoffer"
 )
 
 const usage = "usage: syntrofic-tex [serve|all|migrate|worker|version]"
@@ -94,7 +92,7 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 	if db != nil {
 		ping = db.PingContext
 	}
-	ctx = connstats.WithTracker(ctx, connstats.New())
+	ctx = httpapp.WithConnTracker(ctx, httpapp.NewConnTracker())
 	application, err := newProductWithWorker(ctx, db, embedWorker, logger)
 	if err != nil {
 		return err
@@ -118,7 +116,7 @@ func run(ctx context.Context, args []string, logger *slog.Logger) error {
 func correspondingSource(revision string) (http.Handler, error) {
 	path := os.Getenv("SYNTROFIC_TEX_SOURCE_ARCHIVE")
 	if path == "" {
-		return sourceoffer.Absent(), nil
+		return httpapp.AbsentSourceOffer(), nil
 	}
-	return sourceoffer.Open(path, revision)
+	return httpapp.OpenSourceOffer(path, revision)
 }

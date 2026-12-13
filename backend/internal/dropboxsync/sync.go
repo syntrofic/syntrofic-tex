@@ -16,7 +16,8 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/pathutil"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -133,7 +134,7 @@ func validFolder(folder remoteEntry) bool {
 }
 
 func safePath(filename string) bool {
-	if !pathutil.ValidRelativePath(filename) {
+	if !kernel.ValidRelativePath(filename) {
 		return false
 	}
 	for _, component := range strings.Split(filename, "/") {
@@ -336,7 +337,7 @@ func (s *Service) ensureParents(ctx context.Context, token, folder, target strin
 	return nil
 }
 
-func recordLink(ctx context.Context, db dbExecutor, userID, projectID string, folder remoteEntry, revision int64, files map[string]string) error {
+func recordLink(ctx context.Context, db postgres.DBTX, userID, projectID string, folder remoteEntry, revision int64, files map[string]string) error {
 	baseline, err := json.Marshal(files)
 	if err != nil {
 		return err

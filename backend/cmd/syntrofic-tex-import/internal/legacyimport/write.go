@@ -13,7 +13,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -146,9 +146,8 @@ func (i *Importer) checkUsers(ctx context.Context, tx *sql.Tx, targets map[strin
 }
 
 func targetError(action string, err error) error {
-	var dbError *pgconn.PgError
-	if errors.As(err, &dbError) {
-		return fmt.Errorf("%s (SQLSTATE %s)", action, dbError.Code)
+	if code := postgres.PgCode(err); code != "" {
+		return fmt.Errorf("%s (SQLSTATE %s)", action, code)
 	}
 	return fmt.Errorf("%s: %w", action, err)
 }

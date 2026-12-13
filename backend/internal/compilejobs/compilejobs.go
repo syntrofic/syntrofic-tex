@@ -16,7 +16,7 @@ import (
 	"github.com/riverqueue/river/rivermigrate"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/blobstore"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/pathutil"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
@@ -49,8 +49,8 @@ type Input struct {
 	Draft            bool
 	StopOnFirstError bool
 	FileLineErrors   bool
-	ColdCompile      bool                                                        `json:",omitempty"`
-	AuxiliaryFiles   map[string][]byte                                           `json:"-"`
+	ColdCompile      bool                                                         `json:",omitempty"`
+	AuxiliaryFiles   map[string][]byte                                            `json:"-"`
 	ResolveImage     func(context.Context, projects.SnapshotFile) ([]byte, error) `json:"-"`
 }
 
@@ -291,5 +291,5 @@ func (s *Service) RunWorker(ctx context.Context, executor Executor, concurrency 
 }
 
 func validRelativePath(name string) bool {
-	return pathutil.ValidRelativePath(name)
+	return kernel.ValidRelativePath(name)
 }

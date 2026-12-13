@@ -14,7 +14,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -38,7 +38,7 @@ var (
 )
 
 func (s *Service) reviewTransaction(ctx context.Context, user, project string, write bool, perform func(*sql.Tx, access) error) error {
-	if !objectid.Valid(project) || !objectid.Valid(user) {
+	if !kernel.ValidObjectID(project) || !kernel.ValidObjectID(user) {
 		return projects.ErrNotFound
 	}
 	options := &sql.TxOptions{ReadOnly: !write}
@@ -180,7 +180,7 @@ func findSelection(body, selection string, contextText *string) (int, error) {
 }
 
 func (s *Service) ReplyProjectComment(ctx context.Context, user, project, thread, content string) error {
-	if !objectid.Valid(thread) || !validMessage(content) {
+	if !kernel.ValidObjectID(thread) || !validMessage(content) {
 		return projects.ErrInvalid
 	}
 	return s.reviewTransaction(ctx, user, project, true, func(tx *sql.Tx, caller access) error {
@@ -189,7 +189,7 @@ func (s *Service) ReplyProjectComment(ctx context.Context, user, project, thread
 }
 
 func (s *Service) UpdateProjectComment(ctx context.Context, user, project, thread, message, content string) error {
-	if !objectid.Valid(thread) || !objectid.Valid(message) || !validMessage(content) {
+	if !kernel.ValidObjectID(thread) || !kernel.ValidObjectID(message) || !validMessage(content) {
 		return projects.ErrInvalid
 	}
 	return s.reviewTransaction(ctx, user, project, true, func(tx *sql.Tx, caller access) error {
@@ -198,7 +198,7 @@ func (s *Service) UpdateProjectComment(ctx context.Context, user, project, threa
 }
 
 func (s *Service) ResolveProjectComment(ctx context.Context, user, project, thread string, resolved bool) error {
-	if !objectid.Valid(thread) {
+	if !kernel.ValidObjectID(thread) {
 		return projects.ErrInvalid
 	}
 	return s.reviewTransaction(ctx, user, project, true, func(tx *sql.Tx, caller access) error {
@@ -211,7 +211,7 @@ func (s *Service) ResolveProjectComment(ctx context.Context, user, project, thre
 }
 
 func (s *Service) DeleteProjectComment(ctx context.Context, user, project, thread, message string) (bool, error) {
-	if !objectid.Valid(thread) || !objectid.Valid(message) {
+	if !kernel.ValidObjectID(thread) || !kernel.ValidObjectID(message) {
 		return false, projects.ErrInvalid
 	}
 	first := false
@@ -270,11 +270,11 @@ func (s *Service) ResolveProjectChanges(ctx context.Context, user, project strin
 		return projects.ErrInvalid
 	}
 	for _, id := range selected {
-		if !objectid.Valid(id) {
+		if !kernel.ValidObjectID(id) {
 			return projects.ErrInvalid
 		}
 	}
-	if s.lockEvents != nil && objectid.Valid(project) {
+	if s.lockEvents != nil && kernel.ValidObjectID(project) {
 		defer s.lockEvents(project)()
 	}
 	byDocument := map[string][]string{}

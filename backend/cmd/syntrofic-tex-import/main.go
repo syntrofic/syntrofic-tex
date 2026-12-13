@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/blobstore"
 	"github.com/syntrofic/syntrofic-tex/backend/cmd/syntrofic-tex-import/internal/legacyimport"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/blobstore"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"go.mongodb.org/mongo-driver/v2/mongo"

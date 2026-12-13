@@ -9,7 +9,7 @@ import (
 	"slices"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -27,7 +27,7 @@ func (s *Service) publish(ctx context.Context, userID, projectID string, form pu
 	if err := form.validate(); err != nil {
 		return "", err
 	}
-	if form.Name == nil || !objectid.Valid(projectID) {
+	if form.Name == nil || !kernel.ValidObjectID(projectID) {
 		return "", projects.ErrInvalid
 	}
 	// Check read access even when reporting a name conflict or missing build.
@@ -180,7 +180,7 @@ func (s *Service) edit(ctx context.Context, userID, templateID string, form Form
 	if !s.CanManage(userID) {
 		return Details{}, projects.ErrForbidden
 	}
-	if !objectid.Valid(templateID) {
+	if !kernel.ValidObjectID(templateID) {
 		return Details{}, projects.ErrNotFound
 	}
 	if err := form.validate(); err != nil {
@@ -224,7 +224,7 @@ func (s *Service) DeleteAsAdmin(ctx context.Context, templateID string, audit fu
 }
 
 func (s *Service) removeTemplate(ctx context.Context, templateID, version string, audit func(*sql.Tx, string) error) error {
-	if !objectid.Valid(templateID) {
+	if !kernel.ValidObjectID(templateID) {
 		return projects.ErrNotFound
 	}
 	tx, err := s.db.BeginTx(ctx, nil)

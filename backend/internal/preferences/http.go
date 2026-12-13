@@ -143,16 +143,7 @@ func (s *Service) setWord(w http.ResponseWriter, r *http.Request, user string, l
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, maxSize int64, output any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, maxSize)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(output); err != nil {
-		return err
-	}
-	if decoder.Decode(new(any)) != io.EOF {
-		return errors.New("trailing JSON data")
-	}
-	return nil
+	return httpapp.ReadJSONStrict(w, r, maxSize, output)
 }
 
 var codePattern = regexp.MustCompile(`^[a-zA-Z0-9_@-]{0,80}$`)

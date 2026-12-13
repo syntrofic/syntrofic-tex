@@ -15,7 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
 )
 
@@ -24,7 +24,7 @@ const maxDisconnectMillis = 2147483647
 
 type SiteView struct {
 	Messages     []siteops.Message
-	SocketGroups []connstats.Group
+	SocketGroups []httpapp.ConnGroup
 }
 
 func (s *Service) SitePage(ctx context.Context) (SiteView, error) {

@@ -13,15 +13,15 @@ import (
 // Memory is an in-process (optionally directory-backed) blob store for
 // tests and local development. Production uses NewS3 or NewDirectory.
 type Memory struct {
-	mu               sync.Mutex
-	Dir              string
-	Objects          map[string][]byte
-	Writes           int
-	SaveID           string
-	FailRead         bool
-	FailWrite        bool
-	FailWriteAfter   int // when > 0, fails on write calls after FailWriteAfter writes
-	Remove           func(ctx context.Context, id string) error
+	mu             sync.Mutex
+	Dir            string
+	Objects        map[string][]byte
+	Writes         int
+	SaveID         string
+	FailRead       bool
+	FailWrite      bool
+	FailWriteAfter int // when > 0, fails on write calls after FailWriteAfter writes
+	Remove         func(ctx context.Context, id string) error
 }
 
 // NewMemory returns a store backed by mem.

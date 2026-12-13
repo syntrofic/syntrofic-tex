@@ -14,7 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/coreos/go-oidc/v3/oidc"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"golang.org/x/oauth2"
 )
 
@@ -28,9 +28,9 @@ type Config struct {
 }
 
 type Service struct {
-	db           *sql.DB
-	oauth        oauth2.Config
-	verifier     *oidc.IDTokenVerifier
+	db            *sql.DB
+	oauth         oauth2.Config
+	verifier      *oidc.IDTokenVerifier
 	client        *http.Client
 	callbackPath  string
 	endSessionURL string
@@ -58,7 +58,7 @@ func New(ctx context.Context, db *sql.DB, cfg Config) (*Service, error) {
 			return http.ErrUseLastResponse
 		},
 	}
-	client = connstats.FromContext(ctx).HTTPClient(connstats.Casdoor, client)
+	client = httpapp.ConnTrackerFromContext(ctx).HTTPClient(httpapp.ClientCasdoor, client)
 	providerCtx := oidc.ClientContext(ctx, client)
 	provider, err := oidc.NewProvider(providerCtx, cfg.Issuer)
 	if err != nil {

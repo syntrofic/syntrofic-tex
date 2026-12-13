@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
@@ -51,7 +51,7 @@ func auditAction(ctx context.Context, tx *sql.Tx, actor auth.User, targetType, t
 
 func (s *Service) auditList(ctx context.Context, values url.Values, targetType, targetID string) (AuditResult, error) {
 	result := AuditResult{Entries: []AuditEntry{}, Counts: AuditCounts{Operations: []OperationCount{}}}
-	if !objectid.Valid(targetID) {
+	if !kernel.ValidObjectID(targetID) {
 		return result, ErrNotFound
 	}
 	query := AuditQuery{Paging: readPaging(values), Operation: values.Get("operation")}
@@ -59,55 +59,39 @@ func (s *Service) auditList(ctx context.Context, values url.Values, targetType, 
 		query.Operation = "all"
 	}
 	result.Query = query
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
-	if err != nil {
-		return result, err
-	}
-	defer tx.Rollback()
-
-	const matches = ` FROM syntrofic_tex.admin_audit_entries
-		WHERE target_type=$1 AND target_id=$2 AND ($3='' OR strpos(lower(operation),lower($3))>0 OR strpos(lower(ip_address),lower($3))>0)`
-	args := []any{targetType, targetID, strings.Join(strings.Fields(query.Search), "-")}
-	rows, err := tx.QueryContext(ctx, `SELECT operation,count(*)`+matches+` GROUP BY operation ORDER BY operation`, args...)
-	if err != nil {
-		return result, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var operation OperationCount
-		if err := rows.Scan(&operation.Operation, &operation.Count); err != nil {
+	return postgres.WithReadTx(ctx, s.db, func(tx *sql.Tx) (AuditResult, error) {
+		search := strings.Join(strings.Fields(query.Search), "-")
+		counts, err := postgres.QueryAuditCounts(ctx, tx, targetType, targetID, search)
+		if err != nil {
 			return result, err
 		}
-		result.Counts.Operations = append(result.Counts.Operations, operation)
-		result.Counts.All += operation.Count
-		if query.Operation == "all" || query.Operation == operation.Operation {
-			result.Total += operation.Count
+		for _, operation := range counts {
+			result.Counts.Operations = append(result.Counts.Operations, OperationCount{
+				Operation: operation.Operation,
+				Count:     operation.Count,
+			})
+			result.Counts.All += operation.Count
+			if query.Operation == "all" || query.Operation == operation.Operation {
+				result.Total += operation.Count
+			}
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return result, err
-	}
-	var offset int
-	result.Page, offset = pageOffset(query.Paging, result.Total)
-	result.Query.Page = result.Page
-	rows, err = tx.QueryContext(ctx, `SELECT operation,timestamp,initiator_id,initiator_email,ip_address,info`+matches+`
-		AND ($4='all' OR operation=$4) ORDER BY timestamp DESC,id DESC LIMIT $5 OFFSET $6`,
-		append(args, query.Operation, query.PageSize, offset)...)
-	if err != nil {
-		return result, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var entry AuditEntry
-		var info []byte
-		if err := rows.Scan(&entry.Operation, &entry.Timestamp, &entry.InitiatorID, &entry.InitiatorEmail, &entry.IPAddress, &info); err != nil {
+		var offset int
+		result.Page, offset = pageOffset(query.Paging, result.Total)
+		result.Query.Page = result.Page
+		rows, err := postgres.QueryAuditRows(ctx, tx, targetType, targetID, search, query.Operation, query.PageSize, offset)
+		if err != nil {
 			return result, err
 		}
-		entry.Info = info
-		result.Entries = append(result.Entries, entry)
-	}
-	if err := rows.Err(); err != nil {
-		return result, err
-	}
-	return result, tx.Commit()
+		for _, row := range rows {
+			result.Entries = append(result.Entries, AuditEntry{
+				Operation:      row.Operation,
+				Timestamp:      row.Timestamp,
+				InitiatorID:    row.InitiatorID,
+				InitiatorEmail: row.InitiatorEmail,
+				IPAddress:      row.IPAddress,
+				Info:           row.Info,
+			})
+		}
+		return result, nil
+	})
 }

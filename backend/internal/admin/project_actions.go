@@ -3,14 +3,13 @@ package admin
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"io"
 	"mime"
 	"net/http"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -41,7 +40,7 @@ func (s *Service) purgeProjectHTTP(_ http.ResponseWriter, r *http.Request, actor
 
 func (s *Service) restoreDocumentHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
 	projectID, documentID := r.PathValue("projectId"), r.PathValue("docId")
-	if !objectid.Valid(projectID) || !objectid.Valid(documentID) {
+	if !kernel.ValidObjectID(projectID) || !kernel.ValidObjectID(documentID) {
 		return nil, ErrNotFound
 	}
 	defer s.config.Projects.LockProjectEvents(projectID)()
@@ -59,7 +58,7 @@ func (s *Service) restoreDocumentHTTP(_ http.ResponseWriter, r *http.Request, ac
 }
 
 func (s *Service) setProjectDeleted(ctx context.Context, actor auth.User, projectID string, deleted bool) (string, error) {
-	if s.config.Projects == nil || !objectid.Valid(projectID) {
+	if s.config.Projects == nil || !kernel.ValidObjectID(projectID) {
 		return "", ErrNotFound
 	}
 	operation := "project-restored"
@@ -80,15 +79,14 @@ func (s *Service) transferProjectOwnershipHTTP(w http.ResponseWriter, r *http.Re
 		UserID   string `json:"user_id"`
 		ToUserID string `json:"toUserId"`
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	if err := decoder.Decode(&body); err != nil || decoder.Decode(new(any)) != io.EOF {
+	if err := httpapp.ReadJSON(w, r, 4096, &body); err != nil {
 		return nil, errBadRequest
 	}
 	toUserID := body.ToUserID
 	if toUserID == "" {
 		toUserID = body.UserID
 	}
-	if !objectid.Valid(toUserID) {
+	if !kernel.ValidObjectID(toUserID) {
 		return nil, errBadRequest
 	}
 	projectID := r.PathValue("projectId")

@@ -15,6 +15,7 @@ import (
 	"github.com/Deln0r/ygo/persist"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -650,12 +651,7 @@ func (store *Store) writeWithCache(ctx context.Context, name string, change func
 	return nil
 }
 
-type updateQueries interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
-func loadUpdates(ctx context.Context, query updateQueries, key documentKey) ([][]byte, error) {
+func loadUpdates(ctx context.Context, query postgres.DBTX, key documentKey) ([][]byte, error) {
 	rows, err := query.QueryContext(ctx, `
 		SELECT payload FROM syntrofic_tex.document_updates
 		WHERE project_id = $1 AND document_id = $2 ORDER BY sequence`, key.project, key.document)
@@ -674,7 +670,7 @@ func loadUpdates(ctx context.Context, query updateQueries, key documentKey) ([][
 	return updates, rows.Err()
 }
 
-func documentExists(ctx context.Context, query updateQueries, key documentKey) (bool, error) {
+func documentExists(ctx context.Context, query postgres.DBTX, key documentKey) (bool, error) {
 	var exists bool
 	err := query.QueryRowContext(ctx, `
 		SELECT EXISTS(SELECT 1 FROM syntrofic_tex.document_updates WHERE project_id = $1 AND document_id = $2)`,

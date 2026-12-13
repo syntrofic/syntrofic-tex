@@ -1,14 +1,12 @@
 package notifications
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
 func (s *Service) Register(mux *http.ServeMux) {
@@ -23,7 +21,7 @@ func (s *Service) requireUser(handle func(http.ResponseWriter, *http.Request, st
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		userID, ok := auth.UserID(r.Context())
-		if !ok || !objectid.Valid(userID) {
+		if !ok || !kernel.ValidObjectID(userID) {
 			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 			return
 		}
@@ -76,8 +74,7 @@ func (s *Service) getProjectPrefsHTTP(w http.ResponseWriter, r *http.Request, us
 
 func (s *Service) saveProjectPrefsHTTP(w http.ResponseWriter, r *http.Request, userID string) {
 	var body map[string]bool
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	if err := decoder.Decode(&body); err != nil || decoder.Decode(new(any)) != io.EOF || len(body) == 0 {
+	if err := httpapp.ReadJSON(w, r, 4096, &body); err != nil || len(body) == 0 {
 		http.Error(w, "invalid notification preferences", http.StatusBadRequest)
 		return
 	}

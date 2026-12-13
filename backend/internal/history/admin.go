@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 type RestoredDocument struct {

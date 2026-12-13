@@ -5,6 +5,14 @@ import (
 	"database/sql"
 )
 
+// DBTX abstracts *sql.DB and *sql.Tx for repository helpers that operate both
+// inside and outside explicit transactions.
+type DBTX interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // WithTx executes fn inside a read-write transaction and commits when fn returns nil.
 func WithTx[T any](ctx context.Context, db *sql.DB, fn func(*sql.Tx) (T, error)) (T, error) {
 	return runTx(ctx, db, nil, fn)

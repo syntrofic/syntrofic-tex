@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
 type RequestView struct {
@@ -112,7 +112,7 @@ func (s *Service) requestAccess(ctx context.Context, userID, projectID, role str
 }
 
 func (s *Service) resolveAccessRequest(ctx context.Context, owner, projectID, requester, role string, notify bool) error {
-	if !objectid.Valid(requester) || role != "" && role != "readAndWrite" && role != "review" {
+	if !kernel.ValidObjectID(requester) || role != "" && role != "readAndWrite" && role != "review" {
 		return ErrInvalid
 	}
 	var notification projectMail
@@ -238,7 +238,7 @@ func changeMemberRole(ctx context.Context, tx *sql.Tx, projectID, member, role s
 }
 
 func (s *Service) setMemberRole(ctx context.Context, owner, projectID, member, role string) error {
-	if !objectid.Valid(member) || !collaborationRole(role) {
+	if !kernel.ValidObjectID(member) || !collaborationRole(role) {
 		return ErrInvalid
 	}
 	err := s.modify(ctx, owner, projectID, ownerRole, func(tx *sql.Tx) error {
@@ -254,7 +254,7 @@ func (s *Service) setMemberRole(ctx context.Context, owner, projectID, member, r
 }
 
 func (s *Service) removeMember(ctx context.Context, userID, projectID, member string, leave bool) error {
-	if !objectid.Valid(member) {
+	if !kernel.ValidObjectID(member) {
 		return ErrNotFound
 	}
 	permitted := ownerRole
@@ -279,7 +279,7 @@ func (s *Service) removeMember(ctx context.Context, userID, projectID, member st
 }
 
 func (s *Service) transferOwnership(ctx context.Context, owner, projectID, member string) error {
-	if !objectid.Valid(member) || owner == member {
+	if !kernel.ValidObjectID(member) || owner == member {
 		return ErrInvalid
 	}
 	err := s.modify(ctx, owner, projectID, ownerRole, func(tx *sql.Tx) error {
@@ -338,7 +338,7 @@ type AccessOptions struct {
 // AuthorizeProjectTx locks (if requested) and verifies an active non-suspended
 // project membership inside an existing PostgreSQL transaction.
 func AuthorizeProjectTx(ctx context.Context, tx *sql.Tx, projectID, userID string, opts AccessOptions) (string, error) {
-	if !objectid.Valid(projectID) {
+	if !kernel.ValidObjectID(projectID) {
 		return "", ErrNotFound
 	}
 	if invalidOwner(userID) != nil {

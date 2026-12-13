@@ -8,14 +8,11 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
-type dbExecutor interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}
-
-func enqueueUser(ctx context.Context, db dbExecutor, userID string) error {
+func enqueueUser(ctx context.Context, db postgres.DBTX, userID string) error {
 	_, err := db.ExecContext(ctx, `
 		UPDATE syntrofic_tex.dropbox_jobs
 		   SET generation=generation+1,pending=true,failed=false,next_run=now()

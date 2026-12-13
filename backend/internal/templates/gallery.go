@@ -19,8 +19,8 @@ import (
 	"unicode"
 	"unicode/utf16"
 
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -92,7 +92,7 @@ func New(db *sql.DB, projectService *projects.Service, build Build, render Rende
 	}
 	s := &Service{db: db, projects: projectService, build: build, render: render, managers: map[string]struct{}{}}
 	for _, userID := range fields(managers) {
-		if !objectid.Valid(userID) {
+		if !kernel.ValidObjectID(userID) {
 			return nil, errors.New("invalid template manager identity")
 		}
 		s.managers[userID] = struct{}{}
@@ -168,7 +168,7 @@ func (s *Service) Detail(ctx context.Context, userID, key, value string) (Detail
 			return Details{}, projects.ErrNotFound
 		}
 	case "_id":
-		if !objectid.Valid(value) {
+		if !kernel.ValidObjectID(value) {
 			return Details{}, projects.ErrNotFound
 		}
 		column = "id"
@@ -276,8 +276,7 @@ func randomID() string {
 }
 
 func uniqueConflict(err error) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "templates_name_key" {
+	if postgres.IsConstraintViolation(err, "23505", "templates_name_key") {
 		return errConflict
 	}
 	return err

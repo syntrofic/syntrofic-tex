@@ -12,10 +12,10 @@ import (
 	"unicode/utf16"
 
 	"github.com/Deln0r/ygo"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
 )
 
 func (store *Store) TrackedChanges(ctx context.Context, name string) ([]tracked.Ref, error) {

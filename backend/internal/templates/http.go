@@ -16,7 +16,7 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -178,7 +178,7 @@ func validVersion(version string) bool {
 
 func templateTarget(r *http.Request) (string, string, bool) {
 	id, version := r.PathValue("templateID"), r.URL.Query().Get("version")
-	return id, version, objectid.Valid(id) && validVersion(version)
+	return id, version, kernel.ValidObjectID(id) && validVersion(version)
 }
 
 func (s *Service) artifactHTTP(w http.ResponseWriter, r *http.Request) {
@@ -279,7 +279,7 @@ func (s *Service) copyHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, version := r.PostForm.Get("templateId"), r.PostForm.Get("templateVersionId")
-	if !objectid.Valid(id) || !validVersion(version) {
+	if !kernel.ValidObjectID(id) || !validVersion(version) {
 		http.NotFound(w, r)
 		return
 	}

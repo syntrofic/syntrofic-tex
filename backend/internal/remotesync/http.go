@@ -11,7 +11,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
@@ -102,7 +102,7 @@ func registerUnlinkRoutes(mux *http.ServeMux, db *sql.DB, projects ProjectBacken
 		}))
 		mux.HandleFunc("DELETE "+project, authRoute(func(w http.ResponseWriter, r *http.Request, user string) {
 			id := r.PathValue("projectID")
-			if !objectid.Valid(id) {
+			if !kernel.ValidObjectID(id) {
 				respondError(w, gitbridge.ErrNotFound, "")
 				return
 			}
@@ -261,7 +261,7 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 func projectRoute(fn func(http.ResponseWriter, *http.Request, string, string)) route {
 	return func(w http.ResponseWriter, r *http.Request, user string) {
 		id := r.PathValue("projectID")
-		if !objectid.Valid(id) {
+		if !kernel.ValidObjectID(id) {
 			respondError(w, gitbridge.ErrNotFound, "")
 			return
 		}

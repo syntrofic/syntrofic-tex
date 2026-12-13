@@ -1,4 +1,4 @@
-package connstats
+package httpapp
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 
 // Group is a snapshot of socket counts displayed by the administrator's original
 // diagnostics panel. The labels and details contain only fixed names and counts.
-type Group struct {
+type ConnGroup struct {
 	Label   string
 	Total   int64
 	Details []string
@@ -20,23 +20,23 @@ type Group struct {
 type ClientGroup uint8
 
 const (
-	Casdoor ClientGroup = iota
-	References
-	Dropbox
-	AI
-	RemoteGit
+	ClientCasdoor ClientGroup = iota
+	ClientReferences
+	ClientDropbox
+	ClientAI
+	ClientRemoteGit
 	clientGroupCount
 )
 
 var clientLabels = [clientGroupCount]string{
-	Casdoor:    "Outbound Casdoor HTTP sockets",
-	References: "Outbound reference provider HTTP sockets",
-	Dropbox:    "Outbound Dropbox HTTP sockets",
-	AI:         "Outbound AI gateway HTTP sockets",
-	RemoteGit:  "Outbound remote Git HTTP sockets",
+	ClientCasdoor:    "Outbound ClientCasdoor HTTP sockets",
+	ClientReferences: "Outbound reference provider HTTP sockets",
+	ClientDropbox:    "Outbound ClientDropbox HTTP sockets",
+	ClientAI:         "Outbound ClientAI gateway HTTP sockets",
+	ClientRemoteGit:  "Outbound remote Git HTTP sockets",
 }
 
-type Tracker struct {
+type ConnTracker struct {
 	mu       sync.Mutex
 	inbound  map[net.Conn]http.ConnState
 	states   [http.StateIdle + 1]int64
@@ -44,24 +44,24 @@ type Tracker struct {
 	tracked  [clientGroupCount]atomic.Bool
 }
 
-func New() *Tracker {
-	return &Tracker{inbound: make(map[net.Conn]http.ConnState)}
+func NewConnTracker() *ConnTracker {
+	return &ConnTracker{inbound: make(map[net.Conn]http.ConnState)}
 }
 
 type contextKey struct{}
 
-func WithTracker(ctx context.Context, tracker *Tracker) context.Context {
+func WithConnTracker(ctx context.Context, tracker *ConnTracker) context.Context {
 	return context.WithValue(ctx, contextKey{}, tracker)
 }
 
-func FromContext(ctx context.Context) *Tracker {
-	tracker, _ := ctx.Value(contextKey{}).(*Tracker)
+func ConnTrackerFromContext(ctx context.Context) *ConnTracker {
+	tracker, _ := ctx.Value(contextKey{}).(*ConnTracker)
 	return tracker
 }
 
 // ConnState counts inbound HTTP sockets until the server closes or hijacks them.
 // A hijacked editor connection is counted separately by the realtime service.
-func (t *Tracker) ConnState(conn net.Conn, state http.ConnState) {
+func (t *ConnTracker) ConnState(conn net.Conn, state http.ConnState) {
 	if t == nil || conn == nil {
 		return
 	}
@@ -82,15 +82,15 @@ func (t *Tracker) ConnState(conn net.Conn, state http.ConnState) {
 	}
 }
 
-func (t *Tracker) Snapshot(realtime int) []Group {
-	editors := Group{Label: "Editor WebSockets", Total: int64(realtime)}
+func (t *ConnTracker) Snapshot(realtime int) []ConnGroup {
+	editors := ConnGroup{Label: "Editor WebSockets", Total: int64(realtime)}
 	if t == nil {
-		return []Group{editors}
+		return []ConnGroup{editors}
 	}
 	t.mu.Lock()
 	states := t.states
 	t.mu.Unlock()
-	groups := []Group{
+	groups := []ConnGroup{
 		{
 			Label: "Inbound HTTP sockets",
 			Total: states[http.StateNew] + states[http.StateActive] + states[http.StateIdle],
@@ -104,7 +104,7 @@ func (t *Tracker) Snapshot(realtime int) []Group {
 	}
 	for group, label := range clientLabels {
 		if t.tracked[group].Load() {
-			groups = append(groups, Group{Label: label, Total: t.outbound[group].Load()})
+			groups = append(groups, ConnGroup{Label: label, Total: t.outbound[group].Load()})
 		}
 	}
 	return groups
@@ -113,7 +113,7 @@ func (t *Tracker) Snapshot(realtime int) []Group {
 // HTTPClient tracks actual sockets in a clone of the standard default HTTP
 // transport, including idle keepalive connections. Custom clients keep their
 // existing transports and connection pools.
-func (t *Tracker) HTTPClient(group ClientGroup, original *http.Client) *http.Client {
+func (t *ConnTracker) HTTPClient(group ClientGroup, original *http.Client) *http.Client {
 	if original == nil {
 		original = &http.Client{}
 	}

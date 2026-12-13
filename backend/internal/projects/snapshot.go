@@ -18,7 +18,7 @@ import (
 	"unicode"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
 type SnapshotFile struct {
@@ -235,7 +235,7 @@ func (s *Service) downloadProjectsZIP(w http.ResponseWriter, r *http.Request, us
 	seen := make(map[string]bool, len(rawIDs))
 	ids := make([]string, 0, len(rawIDs))
 	for _, projectID := range rawIDs {
-		if !objectid.Valid(projectID) {
+		if !kernel.ValidObjectID(projectID) {
 			return ErrInvalid
 		}
 		if !seen[projectID] {

@@ -14,8 +14,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/secretbox"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 type sharingLink struct {
@@ -55,7 +55,7 @@ func (s *Service) matchesSharingToken(projectID string, link sharingLink, token 
 // project without fetching or decrypting any old bearer token.
 func (s *Service) ImportReusableLink(ctx context.Context, tx *sql.Tx, projectID, linkID, role, tokenHMAC string, dryRun bool) error {
 	sourceDigest, err := hex.DecodeString(tokenHMAC)
-	if !s.SharesEnabled() || !objectid.Valid(linkID) || !collaborationRole(role) || err != nil || len(sourceDigest) != sha256.Size {
+	if !s.SharesEnabled() || !kernel.ValidObjectID(linkID) || !collaborationRole(role) || err != nil || len(sourceDigest) != sha256.Size {
 		return ErrInvalid
 	}
 	if dryRun {
@@ -132,7 +132,7 @@ func (s *Service) setSharingLink(ctx context.Context, userID, projectID, role st
 }
 
 func (s *Service) validateSharingLink(ctx context.Context, userID, projectID, token string) (linkValidation, error) {
-	if !objectid.Valid(projectID) || !validSharingToken(token) {
+	if !kernel.ValidObjectID(projectID) || !validSharingToken(token) {
 		return linkValidation{}, nil
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -581,8 +581,8 @@ func (s *Service) legacyDigest(domain, token string) []byte {
 	return mac.Sum(nil)
 }
 
-func (s *Service) legacyCipher() (*secretbox.Box, error) {
-	return secretbox.NewFromBytes(s.legacyDigest("seal", ""))
+func (s *Service) legacyCipher() (*kernel.SecretBox, error) {
+	return kernel.NewSecretBoxFromBytes(s.legacyDigest("seal", ""))
 }
 
 // ImportLegacyLinks stores established source links with the same key and
@@ -614,7 +614,7 @@ func (s *Service) ImportLegacyLinks(ctx context.Context, tx *sql.Tx, projectID, 
 	return err
 }
 
-func (s *Service) insertLegacyTokens(ctx context.Context, tx *sql.Tx, seal *secretbox.Box, projectID string, tokens legacyTokens) (bool, error) {
+func (s *Service) insertLegacyTokens(ctx context.Context, tx *sql.Tx, seal *kernel.SecretBox, projectID string, tokens legacyTokens) (bool, error) {
 	encoded, err := json.Marshal(tokens)
 	if err != nil {
 		return false, err
@@ -722,11 +722,7 @@ func (s *Service) setLegacySharing(ctx context.Context, owner, projectID, access
 	return err
 }
 
-type legacyQueryer interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
-func (s *Service) legacyProject(ctx context.Context, queryer legacyQueryer, token string, readOnly bool) (string, error) {
+func (s *Service) legacyProject(ctx context.Context, queryer postgres.DBTX, token string, readOnly bool) (string, error) {
 	if !s.SharesEnabled() || !ValidLegacyShareToken(token, readOnly) {
 		return "", ErrNotFound
 	}

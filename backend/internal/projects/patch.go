@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
 type treeEntryRow struct {
@@ -193,7 +193,7 @@ func (s *Service) cloneProjectHTTP(w http.ResponseWriter, r *http.Request, userI
 	}
 	tags := make([]string, 0, len(input.Tags))
 	for _, tag := range input.Tags {
-		if !objectid.Valid(tag.ID) {
+		if !kernel.ValidObjectID(tag.ID) {
 			return ErrInvalid
 		}
 		tags = append(tags, tag.ID)

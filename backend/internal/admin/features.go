@@ -4,18 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"io"
 	"net/http"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 type userFeatures struct {
 	accountfeatures.Effective
 }
 
-func (s *Service) userFeatures(ctx context.Context, q accountfeatures.Queryer, id string) (userFeatures, error) {
+func (s *Service) userFeatures(ctx context.Context, q postgres.DBTX, id string) (userFeatures, error) {
 	timeout := accountfeatures.DefaultCompileTimeout
 	if s.config.Projects != nil {
 		timeout = s.config.Projects.CompileProfiles().CompileTimeoutSeconds()
@@ -67,9 +68,8 @@ func parseUserUpdate(body map[string]json.RawMessage) (parsedUserUpdate, error) 
 }
 
 func (s *Service) updateUserHTTP(w http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
-	var body map[string]json.RawMessage
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	if err := decoder.Decode(&body); err != nil || decoder.Decode(new(any)) != io.EOF {
+	body, err := httpapp.DecodeJSON[map[string]json.RawMessage](w, r, 4096)
+	if err != nil {
 		return nil, errBadRequest
 	}
 	parsed, err := parseUserUpdate(body)

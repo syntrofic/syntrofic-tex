@@ -3,18 +3,15 @@
 package integrations
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
-	"database/sql/driver"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/secretbox"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
 // NoRedirectClient clones base (or allocates a new http.Client), applies
@@ -54,7 +51,7 @@ func SHA256Bytes(value string) []byte {
 }
 
 // SealJSON marshals value as JSON and encrypts it with box authenticated against aad.
-func SealJSON[T any](box *secretbox.Box, aad string, value T) ([]byte, error) {
+func SealJSON[T any](box *kernel.SecretBox, aad string, value T) ([]byte, error) {
 	if box == nil {
 		return nil, errors.New("token cipher is not configured")
 	}
@@ -66,7 +63,7 @@ func SealJSON[T any](box *secretbox.Box, aad string, value T) ([]byte, error) {
 }
 
 // OpenJSON decrypts ciphertext with box authenticated against aad and unmarshals JSON into T.
-func OpenJSON[T any](box *secretbox.Box, aad string, ciphertext []byte) (T, error) {
+func OpenJSON[T any](box *kernel.SecretBox, aad string, ciphertext []byte) (T, error) {
 	var zero T
 	if len(ciphertext) == 0 || box == nil {
 		return zero, errors.New("encrypted credential missing or cipher unavailable")
@@ -80,26 +77,4 @@ func OpenJSON[T any](box *secretbox.Box, aad string, ciphertext []byte) (T, erro
 		return zero, err
 	}
 	return out, nil
-}
-
-// AcquireAdvisoryLock obtains a PostgreSQL session advisory lock on a dedicated
-// connection keyed by (key, seed) and returns its release function.
-func AcquireAdvisoryLock(ctx context.Context, db *sql.DB, key string, seed int64) (func(), error) {
-	lease, err := db.Conn(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := lease.ExecContext(ctx, `SELECT pg_advisory_lock(hashtextextended($1,$2))`, key, seed); err != nil {
-		_ = lease.Raw(func(any) error { return driver.ErrBadConn })
-		_ = lease.Close()
-		return nil, err
-	}
-	return func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, err := lease.ExecContext(cleanup, `SELECT pg_advisory_unlock(hashtextextended($1,$2))`, key, seed); err != nil {
-			_ = lease.Raw(func(any) error { return driver.ErrBadConn })
-		}
-		_ = lease.Close()
-	}, nil
 }

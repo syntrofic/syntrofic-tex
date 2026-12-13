@@ -8,9 +8,6 @@ import (
 	"net"
 	"net/http"
 	"time"
-
-	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/sourceoffer"
 )
 
 const (
@@ -24,8 +21,8 @@ func NewHandler(ping func(context.Context) error, application http.Handler, sour
 		source = http.NotFoundHandler()
 	}
 	// Own every method so the application cannot answer these paths.
-	mux.Handle(sourceoffer.ArchivePath, source)
-	mux.Handle(sourceoffer.NoticePath, source)
+	mux.Handle(SourceArchivePath, source)
+	mux.Handle(SourceNoticePath, source)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusNoContent)
@@ -61,7 +58,7 @@ func Serve(ctx context.Context, address string, handler http.Handler, logger *sl
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       time.Minute,
 	}
-	if stats := connstats.FromContext(ctx); stats != nil {
+	if stats := ConnTrackerFromContext(ctx); stats != nil {
 		server.ConnState = stats.ConnState
 	}
 	defer server.Close()

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/remotefiles"
@@ -344,15 +344,7 @@ func (s *Service) importFile(ctx context.Context, user, project, parent, name, p
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, destination any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(destination); err != nil {
-		return err
-	}
-	if decoder.Decode(new(any)) != io.EOF {
-		return projects.ErrInvalid
-	}
-	return nil
+	return httpapp.ReadJSONStrict(w, r, 8<<10, destination)
 }
 
 func responseJSON(w http.ResponseWriter, status int, body any) {

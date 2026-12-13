@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/admin"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
@@ -22,7 +22,7 @@ import (
 
 func newAdmin(db *sql.DB, projectService *projects.Service, ai *workbench.Service, gallery *templates.Service,
 	projectHistory *history.Service, siteOperations *siteops.Service, disconnectEditors func(),
-	socketGroups func() []connstats.Group,
+	socketGroups func() []httpapp.ConnGroup,
 ) (*admin.Service, error) {
 	ids := os.Getenv("SYNTROFIC_TEX_ADMIN_USER_IDS")
 	if strings.TrimSpace(ids) == "" {

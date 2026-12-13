@@ -1,4 +1,4 @@
-package connstats
+package httpapp
 
 import (
 	"io"
@@ -10,8 +10,8 @@ import (
 )
 
 func TestCountsRealHTTPAndKeepaliveSockets(t *testing.T) {
-	tracker := New()
-	duringRequest := make(chan []Group, 1)
+	tracker := NewConnTracker()
+	duringRequest := make(chan []ConnGroup, 1)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		duringRequest <- tracker.Snapshot(0)
 		_, _ = io.WriteString(w, "fixture")
@@ -20,7 +20,7 @@ func TestCountsRealHTTPAndKeepaliveSockets(t *testing.T) {
 	server.Start()
 	defer server.Close()
 
-	client := tracker.HTTPClient(References, nil)
+	client := tracker.HTTPClient(ClientReferences, nil)
 	if client == nil {
 		t.Fatal("the default HTTP transport was not tracked")
 	}
@@ -65,18 +65,18 @@ func TestCountsRealHTTPAndKeepaliveSockets(t *testing.T) {
 }
 
 func TestCustomTransportIsKept(t *testing.T) {
-	tracker := New()
+	tracker := NewConnTracker()
 	client := &http.Client{Transport: &http.Transport{}}
-	if tracked := tracker.HTTPClient(Casdoor, client); tracked != client {
+	if tracked := tracker.HTTPClient(ClientCasdoor, client); tracked != client {
 		t.Fatal("instrumentation replaced a custom client")
 	}
 	if groups := tracker.Snapshot(0); len(groups) != 2 {
 		t.Fatalf("untracked client was reported: %+v", groups)
 	}
 
-	var nilTracker *Tracker
+	var nilTracker *ConnTracker
 	nilTracker.ConnState(nil, http.StateNew)
-	if fallback := nilTracker.HTTPClient(Casdoor, nil); fallback == nil {
+	if fallback := nilTracker.HTTPClient(ClientCasdoor, nil); fallback == nil {
 		t.Fatal("nil Tracker.HTTPClient(group, nil) returned nil *http.Client")
 	}
 }

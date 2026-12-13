@@ -33,13 +33,41 @@ func WriteJSON(w http.ResponseWriter, status int, value any) error {
 	return err
 }
 
-// ReadJSON decodes a single JSON object/value bounded by maxBytes, rejecting trailing tokens.
+// ReadJSON decodes a single JSON value bounded by maxBytes, rejecting trailing tokens.
 func ReadJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
+	return decodeJSONBody(w, r, maxBytes, false, dst)
+}
+
+// ReadJSONStrict decodes a single JSON value bounded by maxBytes, disallowing
+// unknown fields and trailing tokens.
+func ReadJSONStrict(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
+	return decodeJSONBody(w, r, maxBytes, true, dst)
+}
+
+// DecodeJSON decodes a single bounded JSON value into T, rejecting trailing tokens.
+func DecodeJSON[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (T, error) {
+	var dst T
+	err := decodeJSONBody(w, r, maxBytes, false, &dst)
+	return dst, err
+}
+
+// DecodeJSONStrict decodes a single bounded JSON value into T while disallowing
+// unknown fields and trailing tokens.
+func DecodeJSONStrict[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (T, error) {
+	var dst T
+	err := decodeJSONBody(w, r, maxBytes, true, &dst)
+	return dst, err
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, strict bool, dst any) error {
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxJSONBytes
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	decoder := json.NewDecoder(r.Body)
+	if strict {
+		decoder.DisallowUnknownFields()
+	}
 	if err := decoder.Decode(dst); err != nil {
 		return err
 	}
@@ -47,6 +75,36 @@ func ReadJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) e
 		return errors.New("unexpected trailing JSON data")
 	}
 	return nil
+}
+
+// Common sentinel errors mapped by RespondError.
+var (
+	ErrBadRequest   = errors.New("bad request")
+	ErrUnauthorized = errors.New("authentication required")
+	ErrForbidden    = errors.New("forbidden")
+	ErrNotFound     = errors.New("not found")
+	ErrConflict     = errors.New("conflict")
+	ErrTooLarge     = errors.New("request too large")
+)
+
+// RespondError writes a plain HTTP error mapped from standard domain errors.
+func RespondError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrUnauthorized):
+		http.Error(w, ErrUnauthorized.Error(), http.StatusUnauthorized)
+	case errors.Is(err, ErrForbidden):
+		http.Error(w, ErrForbidden.Error(), http.StatusForbidden)
+	case errors.Is(err, ErrNotFound):
+		http.Error(w, "404 page not found", http.StatusNotFound)
+	case errors.Is(err, ErrConflict):
+		http.Error(w, ErrConflict.Error(), http.StatusConflict)
+	case errors.Is(err, ErrTooLarge):
+		http.Error(w, ErrTooLarge.Error(), http.StatusRequestEntityTooLarge)
+	case errors.Is(err, ErrBadRequest):
+		http.Error(w, ErrBadRequest.Error(), http.StatusBadRequest)
+	default:
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+	}
 }
 
 // PublicOrigin validates an external public site origin used for OAuth callbacks.

@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"

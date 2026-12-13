@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"path"
@@ -15,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -101,8 +101,7 @@ func (s *ErrorAssistant) fix(w http.ResponseWriter, r *http.Request, user string
 	var input struct {
 		Entry compileEntry `json:"entry"`
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
-	if err := decoder.Decode(&input); err != nil || !errors.Is(decoder.Decode(new(any)), io.EOF) {
+	if err := httpapp.ReadJSON(w, r, 128<<10, &input); err != nil {
 		respondError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}

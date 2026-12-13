@@ -12,7 +12,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -46,7 +46,7 @@ func (s *Service) handle(route action) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "private, no-store")
 		project := r.PathValue("projectID")
 		message := r.PathValue("messageID")
-		if !objectid.Valid(project) || (message != "" && !objectid.Valid(message)) {
+		if !kernel.ValidObjectID(project) || (message != "" && !kernel.ValidObjectID(message)) {
 			http.NotFound(w, r)
 			return
 		}

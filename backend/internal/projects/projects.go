@@ -17,9 +17,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
@@ -380,7 +379,7 @@ func (s *Service) dashboard(ctx context.Context, userID string, q dashboardQuery
 	if q.Sort.Order != "" && q.Sort.Order != "asc" && q.Sort.Order != "desc" {
 		return nil, ErrInvalid
 	}
-	if q.Page.Size != nil && *q.Page.Size < 1 || q.Page.LastID != "" && !objectid.Valid(q.Page.LastID) {
+	if q.Page.Size != nil && *q.Page.Size < 1 || q.Page.LastID != "" && !kernel.ValidObjectID(q.Page.LastID) {
 		return nil, ErrInvalid
 	}
 
@@ -716,7 +715,7 @@ func (s *Service) createTagHTTP(w http.ResponseWriter, r *http.Request, userID s
 func (s *Service) editTagHTTP(rename bool) endpoint {
 	return func(w http.ResponseWriter, r *http.Request, userID string) error {
 		tagID := r.PathValue("tagID")
-		if !objectid.Valid(tagID) {
+		if !kernel.ValidObjectID(tagID) {
 			return ErrNotFound
 		}
 		var input tagRequest
@@ -726,8 +725,7 @@ func (s *Service) editTagHTTP(rename bool) endpoint {
 		res, err := s.db.ExecContext(r.Context(), `
 			UPDATE syntrofic_tex.project_tags SET name=$3,color=CASE WHEN $5 THEN color ELSE $4 END WHERE user_id=$1 AND id=$2`,
 			userID, tagID, input.Name, input.Color, rename)
-		var constraint *pgconn.PgError
-		if errors.As(err, &constraint) && constraint.Code == "23505" {
+		if postgres.IsUniqueViolation(err) {
 			return ErrConflict
 		}
 		return writeTagMutation(w, res, err)
@@ -736,7 +734,7 @@ func (s *Service) editTagHTTP(rename bool) endpoint {
 
 func (s *Service) deleteTagHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
 	tagID := r.PathValue("tagID")
-	if !objectid.Valid(tagID) {
+	if !kernel.ValidObjectID(tagID) {
 		return ErrNotFound
 	}
 	res, err := s.db.ExecContext(r.Context(), `DELETE FROM syntrofic_tex.project_tags WHERE user_id=$1 AND id=$2`, userID, tagID)
@@ -761,7 +759,7 @@ func writeTagMutation(w http.ResponseWriter, res sql.Result, err error) error {
 func (s *Service) updateTagProjectsHTTP(add, multiple bool) endpoint {
 	return func(w http.ResponseWriter, r *http.Request, userID string) error {
 		tagID := r.PathValue("tagID")
-		if !objectid.Valid(tagID) {
+		if !kernel.ValidObjectID(tagID) {
 			return ErrNotFound
 		}
 		var input struct {
@@ -775,7 +773,7 @@ func (s *Service) updateTagProjectsHTTP(add, multiple bool) endpoint {
 			input.IDs = []string{r.PathValue("projectID")}
 		}
 		for _, projectID := range input.IDs {
-			if !objectid.Valid(projectID) {
+			if !kernel.ValidObjectID(projectID) {
 				return ErrInvalid
 			}
 		}

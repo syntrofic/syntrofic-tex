@@ -16,7 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -66,8 +66,8 @@ func TestProductSiteAdminControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeProduct(routeServer)
-	connections := connstats.New()
-	socketServer, err := newProduct(connstats.WithTracker(ctx, connections), db)
+	connections := httpapp.NewConnTracker()
+	socketServer, err := newProduct(httpapp.WithConnTracker(ctx, connections), db)
 	if err != nil {
 		t.Fatal(err)
 	}

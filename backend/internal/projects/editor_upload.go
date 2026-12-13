@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
 var (
@@ -99,7 +99,7 @@ func editorUploadDestination(r *http.Request) (uploadDestination, error) {
 	if target.parentID == "" {
 		target.parentID = get("targetFolderId")
 	}
-	if target.parentID != "" && !objectid.Valid(target.parentID) {
+	if target.parentID != "" && !kernel.ValidObjectID(target.parentID) {
 		return target, errUploadFolder
 	}
 	if len(r.MultipartForm.Value["relativePath"]) > 1 {
@@ -162,7 +162,7 @@ func (s *Service) uploadEditorFile(w http.ResponseWriter, r *http.Request, userI
 }
 
 func (s *Service) checkUploadAccess(ctx context.Context, userID, projectID string) error {
-	if !objectid.Valid(projectID) {
+	if !kernel.ValidObjectID(projectID) {
 		return ErrNotFound
 	}
 	var role string
@@ -464,7 +464,7 @@ func (s *Service) LinkedReference(ctx context.Context, userID, projectID, fileID
 func readLinkedReference(ctx context.Context, query interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, projectID, fileID string) (entry, error) {
-	if !objectid.Valid(fileID) {
+	if !kernel.ValidObjectID(fileID) {
 		return entry{}, ErrNotFound
 	}
 	var linked []byte

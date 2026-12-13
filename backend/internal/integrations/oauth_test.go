@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/secretbox"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
 func TestNoRedirectClientAndSealJSON(t *testing.T) {
@@ -28,7 +28,7 @@ func TestNoRedirectClientAndSealJSON(t *testing.T) {
 
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
-	box, err := secretbox.NewFromBytes(key)
+	box, err := kernel.NewSecretBoxFromBytes(key)
 	if err != nil {
 		t.Fatal(err)
 	}

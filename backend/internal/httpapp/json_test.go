@@ -45,6 +45,21 @@ func TestWriteAndReadJSON(t *testing.T) {
 	if badRec.Flushed {
 		t.Fatal("WriteJSON committed HTTP response header on marshal failure")
 	}
+
+	type strictPayload struct {
+		OK int `json:"ok"`
+	}
+	got, err := DecodeJSONStrict[strictPayload](httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"ok":7}`)), 1024)
+	if err != nil || got.OK != 7 {
+		t.Fatalf("DecodeJSONStrict valid failed: %+v err=%v", got, err)
+	}
+	if _, err := DecodeJSONStrict[strictPayload](httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"ok":7,"extra":1}`)), 1024); err == nil {
+		t.Fatal("expected DecodeJSONStrict to reject unknown field")
+	}
+	gotLoose, err := DecodeJSON[strictPayload](httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"ok":8,"extra":1}`)), 1024)
+	if err != nil || gotLoose.OK != 8 {
+		t.Fatalf("DecodeJSON failed: %+v err=%v", gotLoose, err)
+	}
 }
 
 func TestPublicOrigin(t *testing.T) {

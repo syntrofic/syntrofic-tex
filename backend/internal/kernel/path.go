@@ -1,5 +1,4 @@
-// Package pathutil centralizes canonical project entry name and relative path validation.
-package pathutil
+package kernel
 
 import (
 	"path"

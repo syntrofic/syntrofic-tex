@@ -7,6 +7,7 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"golang.org/x/oauth2"
 )
 
@@ -62,14 +63,7 @@ func (s *Service) completeOAuth(ctx context.Context, p *provider, user, session,
 	return s.storeToken(ctx, s.db, p.name, user, credential{Token: *token, Login: login})
 }
 
-type execSQL interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}
-type querySQL interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
-func (s *Service) storeToken(ctx context.Context, db execSQL, p, user string, creds credential) error {
+func (s *Service) storeToken(ctx context.Context, db postgres.DBTX, p, user string, creds credential) error {
 	sealed, err := integrations.SealJSON(s.cipher, p+"\x00"+user, creds)
 	if err != nil {
 		return err
@@ -79,7 +73,7 @@ func (s *Service) storeToken(ctx context.Context, db execSQL, p, user string, cr
 	return err
 }
 
-func (s *Service) readToken(ctx context.Context, db querySQL, p, user string, locked bool) (credential, error) {
+func (s *Service) readToken(ctx context.Context, db postgres.DBTX, p, user string, locked bool) (credential, error) {
 	var result credential
 	var sealed []byte
 	query := `SELECT sealed FROM syntrofic_tex.remote_git_credentials WHERE provider=$1 AND user_id=$2`
@@ -143,7 +137,7 @@ type linkState struct {
 	ConflictRevision int64   `json:"-"`
 }
 
-func readLink(ctx context.Context, db querySQL, provider, project string) (linkState, error) {
+func readLink(ctx context.Context, db postgres.DBTX, provider, project string) (linkState, error) {
 	var state linkState
 	err := db.QueryRowContext(ctx, `SELECT repository,branch,coalesce(sync_commit,''),sync_revision,merge_status,
 	conflict_branch,coalesce(conflict_commit,''),coalesce(conflict_revision,0)
@@ -155,7 +149,7 @@ func readLink(ctx context.Context, db querySQL, provider, project string) (linkS
 	return state, err
 }
 
-func saveLink(ctx context.Context, db execSQL, provider, project string, state linkState, create bool) error {
+func saveLink(ctx context.Context, db postgres.DBTX, provider, project string, state linkState, create bool) error {
 	conflict := ""
 	if state.ConflictBranch != nil {
 		conflict = *state.ConflictBranch
@@ -184,5 +178,5 @@ func (s *Service) lock(ctx context.Context, provider, id string) (func(), error)
 }
 
 func lockProject(ctx context.Context, db *sql.DB, provider, id string) (func(), error) {
-	return integrations.AcquireAdvisoryLock(ctx, db, provider+":"+id, 350709)
+	return postgres.AcquireAdvisoryLock(ctx, db, provider+":"+id, 350709)
 }

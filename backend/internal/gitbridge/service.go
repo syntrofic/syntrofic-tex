@@ -16,7 +16,7 @@ import (
 
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/transport"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
 const (
@@ -90,7 +90,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.Handle("POST /git/{repository}/git-upload-pack", s)
 	mux.Handle("POST /git/{repository}/git-receive-pack", s)
 	mux.HandleFunc("POST /git/{repository}/info/lfs/objects/batch", func(w http.ResponseWriter, r *http.Request) {
-		if !objectid.Valid(strings.TrimSuffix(r.PathValue("repository"), ".git")) {
+		if !kernel.ValidObjectID(strings.TrimSuffix(r.PathValue("repository"), ".git")) {
 			http.NotFound(w, r)
 			return
 		}
@@ -111,7 +111,7 @@ func parseRequest(r *http.Request) (gitRequest, bool) {
 	}
 	id, tail, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/git/"), "/")
 	id = strings.TrimSuffix(id, ".git")
-	if !ok || !objectid.Valid(id) {
+	if !ok || !kernel.ValidObjectID(id) {
 		return gitRequest{}, false
 	}
 	req := gitRequest{projectID: id}

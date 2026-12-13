@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -111,7 +111,7 @@ func (s *Service) exportDocumentHTTP(w http.ResponseWriter, r *http.Request, use
 	format := r.PathValue("format")
 	extension, contentType := convertedFileType(format)
 	projectID := r.PathValue("projectID")
-	if extension == "" || !objectid.Valid(projectID) {
+	if extension == "" || !kernel.ValidObjectID(projectID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -164,7 +164,7 @@ func (s *Service) downloadDocumentHTTP(w http.ResponseWriter, r *http.Request, u
 	id := r.PathValue("conversionID")
 	projectID := r.PathValue("projectID")
 	if extension == "" || !validConversionID.MatchString(id) || r.PathValue("buildID") != id ||
-		r.PathValue("file") != "result"+extension || !objectid.Valid(projectID) {
+		r.PathValue("file") != "result"+extension || !kernel.ValidObjectID(projectID) {
 		http.NotFound(w, r)
 		return
 	}

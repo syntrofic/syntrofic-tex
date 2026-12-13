@@ -9,7 +9,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/pathutil"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -244,7 +244,7 @@ func newID() string {
 }
 
 func validPath(value string) bool {
-	return pathutil.ValidRelativePath(value)
+	return kernel.ValidRelativePath(value)
 }
 
 func canReview(role string) bool {

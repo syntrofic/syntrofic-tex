@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -59,9 +58,8 @@ func (s *Service) chatHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "ai_not_configured")
 		return
 	}
-	var request chatRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 12<<20))
-	if err := decoder.Decode(&request); err != nil || decoder.Decode(new(any)) != io.EOF || request.Messages == nil {
+	request, err := httpapp.DecodeJSON[chatRequest](w, r, 12<<20)
+	if err != nil || request.Messages == nil {
 		writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}

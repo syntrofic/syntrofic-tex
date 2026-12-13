@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"mime"
 	"net/http"
 	"path"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -47,10 +47,7 @@ func (s *Service) startPythonHTTP(w http.ResponseWriter, r *http.Request, user s
 	var input struct {
 		Document string `json:"documentId"`
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil || decoder.Decode(new(any)) != io.EOF ||
-		!pythonDocumentID.MatchString(input.Document) {
+	if err := httpapp.ReadJSONStrict(w, r, 8<<10, &input); err != nil || !pythonDocumentID.MatchString(input.Document) {
 		http.Error(w, "Invalid Python document", http.StatusBadRequest)
 		return
 	}

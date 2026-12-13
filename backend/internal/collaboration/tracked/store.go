@@ -10,14 +10,10 @@ import (
 	"github.com/Deln0r/ygo"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 const guests = "__guests__"
-
-type Queryer interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
 
 type Ref struct {
 	ID       string        `json:"id"`
@@ -26,7 +22,7 @@ type Ref struct {
 	Metadata Metadata      `json:"metadata"`
 }
 
-func Load(ctx context.Context, db Queryer, project, document string) ([]Ref, error) {
+func Load(ctx context.Context, db postgres.DBTX, project, document string) ([]Ref, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT id, anchor_start, anchor_end, deleted_text, coalesce(author_id, ''), created_at
 		  FROM syntrofic_tex.review_changes
@@ -125,7 +121,7 @@ func Save(ctx context.Context, tx *sql.Tx, project, document string, text *ygo.T
 	return refs, err
 }
 
-func Configured(ctx context.Context, db Queryer, project string) (map[string]bool, error) {
+func Configured(ctx context.Context, db postgres.DBTX, project string) (map[string]bool, error) {
 	values := map[string]bool{}
 	var data []byte
 	err := db.QueryRowContext(ctx, `
@@ -140,7 +136,7 @@ func Configured(ctx context.Context, db Queryer, project string) (map[string]boo
 	return values, err
 }
 
-func Settings(ctx context.Context, db Queryer, project string) (map[string]bool, error) {
+func Settings(ctx context.Context, db postgres.DBTX, project string) (map[string]bool, error) {
 	values, err := Configured(ctx, db, project)
 	if err != nil {
 		return nil, err

@@ -15,7 +15,7 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/secretbox"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
 const (
@@ -57,7 +57,7 @@ type Service struct {
 	cache     string
 	projects  ProjectBackend
 	providers map[string]*provider
-	cipher    *secretbox.Box
+	cipher    *kernel.SecretBox
 	http      *http.Client
 }
 
@@ -69,7 +69,7 @@ func New(db *sql.DB, projects ProjectBackend, cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	seal, err := secretbox.NewFromBytes(cfg.TokenKey)
+	seal, err := kernel.NewSecretBoxFromBytes(cfg.TokenKey)
 	if err != nil {
 		return nil, err
 	}

@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/secretbox"
 )
 
 const callbackPath = "/user/dropbox/oauth/callback"
@@ -42,7 +42,7 @@ type Service struct {
 	db       *sql.DB
 	projects *projects.Service
 	backend  *projects.GitProjectBackend
-	cipher   *secretbox.Box
+	cipher   *kernel.SecretBox
 	provider *provider
 	appName  string
 	notify   func(context.Context, string, string, string, map[string]any) error
@@ -59,7 +59,7 @@ func New(db *sql.DB, projectService *projects.Service, backend *projects.GitProj
 	if db == nil || projectService == nil || backend == nil || config.AppKey == "" || config.AppSecret == "" {
 		return nil, errors.New("Dropbox requires project storage, an app key and an app secret")
 	}
-	aead, err := secretbox.NewFromBase64(config.EncryptionKey)
+	aead, err := kernel.NewSecretBoxFromBase64(config.EncryptionKey)
 	if err != nil {
 		return nil, errors.New("Dropbox requires a 32-byte base64url encryption key")
 	}
@@ -134,8 +134,7 @@ func (s *Service) link(ctx context.Context, userID, code, verifier string) error
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO syntrofic_tex.dropbox_accounts (user_id,account_id,refresh_token,link_id)
 		VALUES ($1,$2,$3,$4)`, userID, token.AccountID, encrypted, nonce())
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+	if postgres.IsUniqueViolation(err) {
 		return errConflict
 	}
 	if err != nil {
@@ -195,11 +194,7 @@ func (s *Service) access(ctx context.Context, userID string) (connection, error)
 	return link, err
 }
 
-type dbQueryer interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
-func lockAccount(ctx context.Context, db dbQueryer, link connection) error {
+func lockAccount(ctx context.Context, db postgres.DBTX, link connection) error {
 	var userID string
 	err := db.QueryRowContext(ctx, `SELECT user_id FROM syntrofic_tex.dropbox_accounts
 		WHERE user_id=$1 AND link_id=$2 FOR KEY SHARE`, link.UserID, link.LinkID).Scan(&userID)

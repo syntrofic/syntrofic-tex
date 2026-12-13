@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/pathutil"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
@@ -763,7 +763,7 @@ func stage(snapshot projects.Snapshot) (string, error) {
 }
 
 func validPath(value string) bool {
-	return pathutil.ValidRelativePath(value)
+	return kernel.ValidRelativePath(value)
 }
 
 type boundedOutput struct {

@@ -14,7 +14,6 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/buildinfo"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/sourceoffer"
 )
 
 func TestCorrespondingSourceUsesArchiveEnv(t *testing.T) {
@@ -58,13 +57,13 @@ func TestCorrespondingSourceUsesArchiveEnv(t *testing.T) {
 	if _, ok := members["backend/go.mod"]; !ok {
 		t.Fatal("archive missing backend/go.mod")
 	}
-	if !bytes.Contains(members["ATTRIBUTION"], []byte(sourceoffer.AttributionSentence)) {
+	if !bytes.Contains(members["ATTRIBUTION"], []byte(httpapp.SourceAttributionSentence)) {
 		t.Fatal("archive missing the Ayakaleaf Pro notice")
 	}
 
 	notice := httptest.NewRecorder()
 	httpapp.NewHandler(nil, application, handler).ServeHTTP(notice, httptest.NewRequest(http.MethodGet, "/legal/source", nil))
-	if notice.Code != http.StatusOK || !strings.Contains(notice.Body.String(), sourceoffer.AttributionSentence) || !strings.Contains(notice.Body.String(), "/source.tar.gz") {
+	if notice.Code != http.StatusOK || !strings.Contains(notice.Body.String(), httpapp.SourceAttributionSentence) || !strings.Contains(notice.Body.String(), "/source.tar.gz") {
 		t.Fatalf("notice status %d body %q", notice.Code, notice.Body.String())
 	}
 }
@@ -81,7 +80,7 @@ func writeSourceArchive(t *testing.T, revision string) string {
 	archive := tar.NewWriter(gzipWriter)
 	files := map[string]string{
 		"REVISION":       revision + "\n",
-		"ATTRIBUTION":    sourceoffer.AttributionSentence + "\n",
+		"ATTRIBUTION":    httpapp.SourceAttributionSentence + "\n",
 		"backend/go.mod": "module example\n",
 	}
 	for _, name := range []string{"ATTRIBUTION", "REVISION", "backend/go.mod"} {

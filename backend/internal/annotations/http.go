@@ -16,9 +16,9 @@ import (
 	"github.com/Deln0r/ygo"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 const maxMessageBytes = 32 << 10
@@ -63,7 +63,7 @@ func (s *Service) handle(write bool, next handler) http.HandlerFunc {
 		}
 		w.Header().Set("Cache-Control", "private, no-store")
 		for _, field := range []string{"projectID", "documentID", "threadID", "messageID"} {
-			if id := r.PathValue(field); id != "" && !objectid.Valid(id) {
+			if id := r.PathValue(field); id != "" && !kernel.ValidObjectID(id) {
 				http.NotFound(w, r)
 				return
 			}
@@ -139,7 +139,7 @@ func readMessage(w http.ResponseWriter, r *http.Request) (commentInput, error) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*maxMessageBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&result); err != nil || decoder.Decode(new(any)) != io.EOF || !validMessage(result.Content) ||
-		(result.Document != "" && !objectid.Valid(result.Document)) || (result.Document != "") != (result.Anchor != nil) {
+		(result.Document != "" && !kernel.ValidObjectID(result.Document)) || (result.Document != "") != (result.Anchor != nil) {
 		return result, projects.ErrInvalid
 	}
 	return result, nil

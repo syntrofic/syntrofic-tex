@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 const (
@@ -65,13 +67,9 @@ func (o Overrides) Count() int {
 	return count
 }
 
-type Queryer interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
 const selectColumns = `compile_timeout,collaborators,versioning,track_changes,symbol_palette,git_bridge,dropbox,github,gitlab,gitea,zotero,mendeley`
 
-func ForUser(ctx context.Context, q Queryer, user string, defaultCompileTimeout int) (Effective, error) {
+func ForUser(ctx context.Context, q postgres.DBTX, user string, defaultCompileTimeout int) (Effective, error) {
 	row := q.QueryRowContext(ctx, `SELECT `+selectColumns+`
 		FROM syntrofic_tex.account_feature_overrides WHERE user_id=$1`, user)
 	features, err := effective(row, defaultCompileTimeout)
@@ -81,7 +79,7 @@ func ForUser(ctx context.Context, q Queryer, user string, defaultCompileTimeout 
 	return features, err
 }
 
-func ForProject(ctx context.Context, q Queryer, project string, defaultCompileTimeout int) (Effective, error) {
+func ForProject(ctx context.Context, q postgres.DBTX, project string, defaultCompileTimeout int) (Effective, error) {
 	row := q.QueryRowContext(ctx, `SELECT f.compile_timeout,f.collaborators,f.versioning,f.track_changes,f.symbol_palette,f.git_bridge,f.dropbox,f.github,f.gitlab,f.gitea,f.zotero,f.mendeley
 		FROM syntrofic_tex.projects p LEFT JOIN syntrofic_tex.account_feature_overrides f ON f.user_id=p.owner_id
 		WHERE p.id=$1 AND p.deleted_at IS NULL`, project)
