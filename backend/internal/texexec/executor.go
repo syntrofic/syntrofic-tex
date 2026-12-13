@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -23,6 +25,27 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
+
+const compileExecCmd = `set -eu
+rm -f /work/.deleted_files /work/.reset_result /work/.compile.sh
+rm -rf /work/aux_in
+tar -xf - -C /work
+if [ -f /work/.reset_result ]; then
+  rm -rf /work/result
+  mkdir -p /work/result
+  rm -f /work/.reset_result
+  if [ -d /work/aux_in ]; then
+    cp -a /work/aux_in/. /work/result/
+    rm -rf /work/aux_in
+  fi
+fi
+if [ -f /work/.deleted_files ]; then
+  while IFS= read -r rel || [ -n "$rel" ]; do
+    [ -n "$rel" ] && rm -f -- "/work/project/$rel"
+  done < /work/.deleted_files
+  rm -f /work/.deleted_files
+fi
+exec /bin/sh /work/.compile.sh`
 
 const (
 	Image          = texprofiles.DefaultImage
@@ -132,13 +155,17 @@ func (e *Executor) Close(ctx context.Context) error {
 func (e *Executor) Check(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	runtimeName, err := configuredSandboxRuntime()
+	if err != nil {
+		return err
+	}
 	api := e.api()
 	info, err := api.engineInfo(ctx)
 	if err != nil {
 		return fmt.Errorf("query local Docker capabilities: %w", err)
 	}
-	if _, ok := info.Runtimes["runsc"]; !ok || info.OSType != "linux" {
-		return errors.New("gVisor runsc runtime on Linux is required")
+	if _, ok := info.Runtimes[runtimeName]; !ok || info.OSType != "linux" {
+		return fmt.Errorf("%s runtime on Linux is required", runtimeName)
 	}
 	if !info.MemoryLimit || !info.SwapLimit || !info.CPUQuota || !info.PidsLimit {
 		return errors.New("Docker Engine must honor memory, swap, CPU and PID limits")
@@ -157,10 +184,10 @@ func (e *Executor) Check(ctx context.Context) error {
 	def := e.profiles.Default()
 	e.fonts.warmupAsync(e.bgCtx(), api, def.Image, def.User)
 	e.pool.replenishAsync(e.bgCtx(), api, sandboxSpec{
-		image:        def.Image,
-		user:         def.User,
-		tier:         tierForCompiler("pdflatex"),
-		fontCacheDir: e.fonts.getIfReady(def.Image, def.User),
+		image:   def.Image,
+		user:    def.User,
+		runtime: runtimeName,
+		tier:    tierForCompiler("pdflatex"),
 	})
 	return nil
 }
@@ -171,6 +198,10 @@ func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (compil
 	case "latex", "pdflatex", "xelatex", "lualatex":
 	default:
 		return compilejobs.Result{}, errors.New("unsupported project compiler")
+	}
+	runtimeName, err := configuredSandboxRuntime()
+	if err != nil {
+		return compilejobs.Result{}, err
 	}
 	execution, ok := e.profiles.Execution(snapshot.ImageName, snapshot.Compiler, snapshot.Png2PDF && !input.Draft)
 	if !ok || input.Execution.Image != "" && input.Execution != execution {
@@ -208,34 +239,40 @@ func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (compil
 	var fontDir string
 	if snapshot.Compiler == "lualatex" {
 		fontDir = e.fonts.ensure(ctx, api, execution.Image, execution.User)
-	} else {
-		fontDir = e.fonts.getIfReady(execution.Image, execution.User)
 	}
 	spec := sandboxSpec{
 		image:        execution.Image,
 		user:         execution.User,
+		runtime:      runtimeName,
 		tier:         tier,
 		fontCacheDir: fontDir,
 	}
 
-	releaseGate, err := e.gate.acquire(ctx, tier)
+	releaseGate, err := e.gate.acquire(ctx, tier, func() bool {
+		return e.pool.evictOneIdle(api)
+	})
 	if err != nil {
 		return compilejobs.Result{}, err
 	}
 	defer releaseGate()
 
-	containerID, wasWarm, err := e.pool.acquire(ctx, e.bgCtx(), api, spec)
+	acquired, releaseSandbox, err := e.pool.acquireSession(ctx, e.bgCtx(), api, snapshot.ProjectID, spec)
 	if err != nil {
 		return compilejobs.Result{}, fmt.Errorf("create TeX sandbox: %w", err)
 	}
-	syncCleanup := true
+	poisoned := true
 	defer func() {
-		e.removeSandbox(ctx, containerID, syncCleanup)
+		releaseSandbox(poisoned)
 	}()
 
 	sandboxStart := time.Now()
 	runCtx, cancelRun := context.WithTimeout(ctx, timeout)
 	defer cancelRun()
+
+	plan, err := e.prepareDeltaCompile(runCtx, acquired.session, input, snapshot, overlays, auxiliaries)
+	if err != nil {
+		return compilejobs.Result{}, err
+	}
 
 	maxOut := maxOutputBytes + compilejobs.MaxAuxiliaryBytes
 	pr, pw := io.Pipe()
@@ -256,15 +293,18 @@ func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (compil
 	}()
 
 	writeStdin := func(w io.Writer) error {
-		return e.streamCompileInputTar(runCtx, w, input, snapshot, overlays, auxiliaries)
+		return e.streamDeltaCompileTar(w, plan)
 	}
-	streamErr := api.streamContainer(runCtx, containerID, !wasWarm, writeStdin, outPipe, io.Discard)
+	execErr := api.execContainer(runCtx, acquired.containerID, []string{"/bin/sh", "-c", compileExecCmd}, writeStdin, outPipe, io.Discard)
 	_ = pw.Close()
 	parsed := <-resCh
 
 	slog.Info("compile sandbox finished",
 		"compiler", snapshot.Compiler,
-		"warm_pool", wasWarm,
+		"warm_pool", acquired.wasWarm,
+		"sticky_session", acquired.session != nil && !acquired.ephemeral,
+		"delta_files", len(plan.toWrite),
+		"fast_eligible", plan.fastEligible,
 		"font_cache", fontDir != "",
 		"auxiliary_files", len(auxiliaries),
 		"sandbox_ms", time.Since(sandboxStart).Milliseconds(),
@@ -273,63 +313,231 @@ func (e *Executor) Compile(ctx context.Context, input compilejobs.Input) (compil
 	switch {
 	case ctx.Err() != nil:
 		return compilejobs.Result{}, ctx.Err()
-	case errors.Is(runCtx.Err(), context.DeadlineExceeded) || errors.Is(streamErr, context.DeadlineExceeded):
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded) || errors.Is(execErr, context.DeadlineExceeded):
 		return compilejobs.Result{Status: compilejobs.StatusTimedOut}, nil
 	case outPipe.exceeded:
 		return compilejobs.Result{Status: compilejobs.StatusFailure}, nil
-	case streamErr != nil:
-		return compilejobs.Result{}, fmt.Errorf("execute TeX sandbox: %w", streamErr)
+	case execErr != nil:
+		return compilejobs.Result{}, fmt.Errorf("execute TeX sandbox: %w", execErr)
 	case parsed.err != nil:
 		return compilejobs.Result{}, parsed.err
 	}
-	syncCleanup = false
+	poisoned = false
+	if acquired.session != nil {
+		acquired.session.syncedFiles = plan.nextSynced
+		acquired.session.auxOwnerKey = plan.ownerKey
+		acquired.session.auxReady = parsed.result.Status == compilejobs.StatusSuccess && len(parsed.result.AuxiliaryFiles) > 0
+		if plan.preambleHash != "" {
+			if acquired.session.preambleHash == plan.preambleHash {
+				acquired.session.preambleUses++
+			} else {
+				acquired.session.preambleHash = plan.preambleHash
+				acquired.session.preambleUses = 1
+			}
+		} else {
+			acquired.session.preambleHash = ""
+			acquired.session.preambleUses = 0
+		}
+	}
 	parsed.result.OptimizationFallback = optimizationFallback
 	return parsed.result, nil
 }
 
-func (e *Executor) streamCompileInputTar(
+type deltaTarEntry struct {
+	path    string
+	content []byte
+	stamp   time.Time
+}
+
+type deltaCompilePlan struct {
+	wrapper      string
+	resetResult  bool
+	auxFiles     map[string][]byte
+	deletedPaths []string
+	toWrite      []deltaTarEntry
+	nextSynced   map[string]syncedFileMeta
+	ownerKey     string
+	fastEligible bool
+	preambleHash string
+}
+
+func (e *Executor) prepareDeltaCompile(
 	ctx context.Context,
-	w io.Writer,
+	sess *projectSession,
 	input compilejobs.Input,
 	snapshot projects.Snapshot,
 	overlays *pngPlan,
 	auxiliaries map[string][]byte,
-) error {
-	tw := tar.NewWriter(w)
-	wrapper := fmt.Sprintf("set -- %s %s %s %s %s\n%s",
+) (deltaCompilePlan, error) {
+	ownerKey := ""
+	if input.UserID != "" && input.AuxiliaryKey != "" {
+		ownerKey = input.UserID + "\x00" + input.AuxiliaryKey
+	} else if input.UserID != "" {
+		ownerKey = input.UserID
+	}
+
+	var prevSynced map[string]syncedFileMeta
+	if sess != nil {
+		prevSynced = sess.syncedFiles
+	}
+	reuseInContainerAux := sess != nil && !input.ColdCompile && len(auxiliaries) > 0 &&
+		sess.auxReady && ownerKey != "" && sess.auxOwnerKey == ownerKey
+
+	nextSynced := make(map[string]syncedFileMeta, len(snapshot.Files))
+	var toWrite []deltaTarEntry
+	nonTexChanged := false
+	total := 0
+	var rootSource []byte
+
+	for _, file := range snapshot.Files {
+		var content []byte
+		var knownDigest [32]byte
+		var hasKnownDigest bool
+
+		if data, ok := overlays.lookup(&e.pngCache, file.Path); ok {
+			content = data
+		} else if file.Image != nil && file.Content == nil && len(file.Image.SHA256) == 64 {
+			rawHash, hexErr := hex.DecodeString(file.Image.SHA256)
+			if hexErr == nil && len(rawHash) == 32 {
+				copy(knownDigest[:], rawHash)
+				hasKnownDigest = true
+				if prev, exists := prevSynced[file.Path]; exists && prev.sha256 == knownDigest && prev.size == file.Image.Size {
+					if file.Image.Size > maxInputBytes-total {
+						return deltaCompilePlan{}, errors.New("invalid or oversized project snapshot")
+					}
+					total += file.Image.Size
+					nextSynced[file.Path] = prev
+					continue
+				}
+			}
+			var err error
+			content, err = resolveSnapshotFile(ctx, file, input.ResolveImage)
+			if err != nil {
+				return deltaCompilePlan{}, err
+			}
+		} else {
+			var err error
+			content, err = resolveSnapshotFile(ctx, file, input.ResolveImage)
+			if err != nil {
+				return deltaCompilePlan{}, err
+			}
+		}
+
+		if len(content) > maxInputBytes-total {
+			return deltaCompilePlan{}, errors.New("invalid or oversized project snapshot")
+		}
+		total += len(content)
+		if file.Path == snapshot.RootDocumentPath {
+			rootSource = content
+		}
+
+		if !hasKnownDigest {
+			knownDigest = sha256.Sum256(content)
+		}
+		meta := syncedFileMeta{sha256: knownDigest, size: len(content)}
+		nextSynced[file.Path] = meta
+
+		if prev, exists := prevSynced[file.Path]; exists && prev == meta {
+			continue
+		}
+		if !strings.EqualFold(path.Ext(file.Path), ".tex") {
+			nonTexChanged = true
+		}
+		stamp := stagedFileTime.Add(time.Duration(crc32.ChecksumIEEE(content)%86400) * time.Second)
+		toWrite = append(toWrite, deltaTarEntry{
+			path:    file.Path,
+			content: content,
+			stamp:   stamp,
+		})
+	}
+
+	var deleted []string
+	for oldPath := range prevSynced {
+		if _, exists := nextSynced[oldPath]; !exists {
+			deleted = append(deleted, oldPath)
+			if !strings.EqualFold(path.Ext(oldPath), ".tex") {
+				nonTexChanged = true
+			}
+		}
+	}
+
+	preambleHash, preambleLines := extractPreambleHash(rootSource)
+	fastEligible := reuseInContainerAux && !nonTexChanged &&
+		(snapshot.Compiler == "pdflatex" || snapshot.Compiler == "xelatex" || snapshot.Compiler == "lualatex")
+	useFmt := false
+	if fastEligible && snapshot.Compiler == "pdflatex" && !input.Draft && preambleHash != "" && sess != nil {
+		if (sess.preambleHash == preambleHash && sess.preambleUses >= 2) || preambleLines >= 15 {
+			useFmt = true
+		}
+	}
+
+	wrapper := fmt.Sprintf("set -- %s %s %s %s %s %s %s %s\n%s",
 		shellQuote(snapshot.Compiler),
 		shellQuote(snapshot.RootDocumentPath),
 		strconv.FormatBool(input.Draft),
 		strconv.FormatBool(input.StopOnFirstError),
 		strconv.FormatBool(input.FileLineErrors),
+		strconv.FormatBool(fastEligible),
+		shellQuote(preambleHash),
+		strconv.FormatBool(useFmt),
 		compileScript,
 	)
-	if err := writeTarEntry(tw, ".compile.sh", []byte(wrapper), stagedFileTime); err != nil {
+
+	var auxToSend map[string][]byte
+	if !reuseInContainerAux && !input.ColdCompile && len(auxiliaries) > 0 {
+		auxToSend = auxiliaries
+	}
+
+	return deltaCompilePlan{
+		wrapper:      wrapper,
+		resetResult:  !reuseInContainerAux,
+		auxFiles:     auxToSend,
+		deletedPaths: deleted,
+		toWrite:      toWrite,
+		nextSynced:   nextSynced,
+		ownerKey:     ownerKey,
+		fastEligible: fastEligible,
+		preambleHash: preambleHash,
+	}, nil
+}
+
+func extractPreambleHash(root []byte) (string, int) {
+	if len(root) == 0 {
+		return "", 0
+	}
+	idx := bytes.Index(root, []byte(`\begin{document}`))
+	if idx <= 0 {
+		return "", 0
+	}
+	preamble := root[:idx]
+	lines := bytes.Count(preamble, []byte{'\n'}) + 1
+	sum := sha256.Sum256(preamble)
+	return hex.EncodeToString(sum[:8]), lines
+}
+
+func (e *Executor) streamDeltaCompileTar(w io.Writer, plan deltaCompilePlan) error {
+	tw := tar.NewWriter(w)
+	if err := writeTarEntry(tw, ".compile.sh", []byte(plan.wrapper), stagedFileTime); err != nil {
 		return err
 	}
-	for name, content := range auxiliaries {
-		if err := writeTarEntry(tw, "result/"+name, content, stagedFileTime); err != nil {
+	if plan.resetResult {
+		if err := writeTarEntry(tw, ".reset_result", nil, stagedFileTime); err != nil {
 			return err
 		}
-	}
-	total := 0
-	for _, file := range snapshot.Files {
-		var content []byte
-		if data, ok := overlays.lookup(&e.pngCache, file.Path); ok {
-			content = data
-		} else {
-			var err error
-			content, err = resolveSnapshotFile(ctx, file, input.ResolveImage)
-			if err != nil {
+		for name, content := range plan.auxFiles {
+			if err := writeTarEntry(tw, "aux_in/"+name, content, stagedFileTime); err != nil {
 				return err
 			}
 		}
-		if len(content) > maxInputBytes-total {
-			return errors.New("invalid or oversized project snapshot")
+	}
+	if len(plan.deletedPaths) > 0 {
+		list := strings.Join(plan.deletedPaths, "\n") + "\n"
+		if err := writeTarEntry(tw, ".deleted_files", []byte(list), stagedFileTime); err != nil {
+			return err
 		}
-		total += len(content)
-		stamp := stagedFileTime.Add(time.Duration(crc32.ChecksumIEEE(content)%86400) * time.Second)
-		if err := writeTarEntry(tw, "project/"+file.Path, content, stamp); err != nil {
+	}
+	for _, entry := range plan.toWrite {
+		if err := writeTarEntry(tw, "project/"+entry.path, entry.content, entry.stamp); err != nil {
 			return err
 		}
 	}
@@ -404,8 +612,14 @@ func (e *Executor) runSandboxCustom(ctx context.Context, directory string, timeo
 	maxOutput int, image, user string, tier sandboxTier, logs io.Writer, extra sandboxExtra, entrypoint string, args ...string) ([]byte, error) {
 	name := filepath.Base(directory)
 	api := e.api()
+	runtimeName, err := configuredSandboxRuntime()
+	if err != nil {
+		return nil, err
+	}
 
-	releaseGate, err := e.gate.acquire(ctx, tier)
+	releaseGate, err := e.gate.acquire(ctx, tier, func() bool {
+		return e.pool.evictOneIdle(api)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +642,7 @@ func (e *Executor) runSandboxCustom(ctx context.Context, directory string, timeo
 		Entrypoint:      []string{entrypoint},
 		Cmd:             args,
 		NetworkDisabled: true,
-		HostConfig:      tier.hostConfigBase(binds, extra.tmpfs),
+		HostConfig:      tier.hostConfigBase(runtimeName, binds, extra.tmpfs),
 	}
 
 	createCtx, cancelCreate := context.WithTimeout(ctx, 15*time.Second)

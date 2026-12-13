@@ -416,6 +416,7 @@ func (s *Service) cancel(ctx context.Context, userID, projectID string) error {
 
 func (s *Service) claim(ctx context.Context, buildID string, attempt int) (Input, error) {
 	var input Input
+	var userID, auxKey string
 	var data, cache []byte
 	err := s.db.QueryRowContext(ctx, `
 		UPDATE syntrofic_tex.compile_builds b SET status = 'running',
@@ -423,15 +424,17 @@ func (s *Service) claim(ctx context.Context, buildID string, attempt int) (Input
 		WHERE id = $1 AND status IN ('queued', 'running') AND attempt < $2
 		  AND EXISTS (SELECT 1 FROM syntrofic_tex.project_members m WHERE m.project_id = b.project_id AND m.user_id = b.user_id
 		      AND syntrofic_tex.project_membership_active(m.project_id,m.user_id))
-		RETURNING input, (SELECT a.files FROM syntrofic_tex.compile_auxiliaries a
+		RETURNING b.user_id, coalesce(b.auxiliary_key, ''), input, (SELECT a.files FROM syntrofic_tex.compile_auxiliaries a
 		    WHERE a.project_id = b.project_id AND a.user_id = b.user_id AND a.source_key = b.auxiliary_key)`,
-		buildID, attempt).Scan(&data, &cache)
+		buildID, attempt).Scan(&userID, &auxKey, &data, &cache)
 	if err != nil {
 		return input, err
 	}
 	if err := json.Unmarshal(data, &input); err != nil {
 		return Input{}, errors.New("invalid stored compile input")
 	}
+	input.UserID = userID
+	input.AuxiliaryKey = auxKey
 	if len(cache) != 0 && !input.ColdCompile && input.Execution.Image != "" {
 		if err := json.Unmarshal(cache, &input.AuxiliaryFiles); err != nil || !validAuxiliaries(input.AuxiliaryFiles) {
 			input.AuxiliaryFiles = nil

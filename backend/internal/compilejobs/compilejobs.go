@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -39,6 +40,8 @@ const (
 // Input contains the exact project revision and options captured on submission.
 type Input struct {
 	BuildID          string `json:",omitempty"`
+	UserID           string `json:"-"`
+	AuxiliaryKey     string `json:"-"`
 	Snapshot         projects.Snapshot
 	Execution        texprofiles.Execution `json:",omitzero"`
 	TimeoutSeconds   int                   `json:",omitempty"`
@@ -73,12 +76,28 @@ type StreamingImageExecutor interface {
 
 var errUnsupportedImage = errors.New("project TeX Live image is not configured")
 
+type attachedWorker struct {
+	exec Executor
+	sem  chan struct{}
+}
+
+func (w *attachedWorker) acquire(ctx context.Context) (func(), error) {
+	select {
+	case w.sem <- struct{}{}:
+		return func() { <-w.sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 type Service struct {
 	db          *sql.DB
 	projects    *projects.Service
 	queue       *river.Client[*sql.Tx]
 	conversions bool
 	python      bool
+
+	attached atomic.Pointer[attachedWorker]
 
 	notifyMu sync.Mutex
 	watchers map[string]map[chan struct{}]struct{}
@@ -165,18 +184,13 @@ func (s *Service) RunWorker(ctx context.Context, executor Executor, concurrency 
 	if executor == nil || concurrency < 1 {
 		return errors.New("compile worker requires an executor and positive concurrency")
 	}
+	s.attached.Store(&attachedWorker{exec: executor, sem: make(chan struct{}, concurrency)})
+	defer s.attached.Store(nil)
+
 	workers := river.NewWorkers()
 	var periodic []*river.PeriodicJob
 	river.AddWorker(workers, &compileWorker{service: s, executor: executor})
 	queues := map[string]river.QueueConfig{queueName: {MaxWorkers: concurrency}}
-	if syncer, ok := executor.(syncExecutor); ok {
-		river.AddWorker(workers, &syncWorker{service: s, executor: syncer})
-		queues[syncQueue] = river.QueueConfig{MaxWorkers: min(concurrency, 4)}
-	}
-	if counter, ok := executor.(wordCountExecutor); ok {
-		river.AddWorker(workers, &wordCountWorker{service: s, executor: counter})
-		queues[wordCountQueue] = river.QueueConfig{MaxWorkers: min(concurrency, 4)}
-	}
 	if preview, ok := executor.(templatePreviewExecutor); ok {
 		river.AddWorker(workers, &templatePreviewWorker{service: s, executor: preview})
 		queues[templatePreviewQueue] = river.QueueConfig{MaxWorkers: concurrency}

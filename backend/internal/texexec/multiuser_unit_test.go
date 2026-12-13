@@ -25,6 +25,7 @@ import (
 
 func TestDockerAPISocketStreamingAndWarmPool(t *testing.T) {
 	t.Setenv("SYNTROFIC_TEX_WARM_POOL_SIZE", "1")
+	t.Setenv("SYNTROFIC_TEX_SESSION_POOL_SIZE", "4")
 	t.Setenv("SYNTROFIC_TEX_DISABLE_FONT_CACHE", "true")
 
 	// Keep socket path short for macOS 104-char sun_path limit.
@@ -45,9 +46,14 @@ func TestDockerAPISocketStreamingAndWarmPool(t *testing.T) {
 
 	var mu sync.Mutex
 	seq := 0
+	execSeq := 0
 	running := make(map[string]bool)
-	stdinSeen := make(map[string][]string)
-	var attachCalls, createCalls atomic.Int32
+	execContainerMap := make(map[string]string)
+	execCodeMap := make(map[string]int)
+	var stdinLog [][]string
+	var execContainers []string
+	var execCalls, createCalls, deleteCalls atomic.Int32
+	var forceFailExec atomic.Bool
 
 	writeFrame := func(w io.Writer, streamType byte, payload []byte) {
 		var hdr [8]byte
@@ -95,17 +101,22 @@ func TestDockerAPISocketStreamingAndWarmPool(t *testing.T) {
 			running[id] = true
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodPost && strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/wait"):
-			_ = json.NewEncoder(w).Encode(map[string]int{"StatusCode": 0})
-		case r.Method == http.MethodDelete && strings.HasPrefix(path, "/containers/"):
-			id := strings.TrimPrefix(path, "/containers/")
+		case r.Method == http.MethodPost && strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/exec"):
+			containerID := strings.TrimSuffix(strings.TrimPrefix(path, "/containers/"), "/exec")
 			mu.Lock()
-			delete(running, id)
+			execSeq++
+			execID := fmt.Sprintf("exec-%d", execSeq)
+			execContainerMap[execID] = containerID
 			mu.Unlock()
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodPost && strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/attach"):
-			attachCalls.Add(1)
-			id := strings.TrimSuffix(strings.TrimPrefix(path, "/containers/"), "/attach")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": execID})
+		case r.Method == http.MethodPost && strings.HasPrefix(path, "/exec/") && strings.HasSuffix(path, "/start"):
+			execCalls.Add(1)
+			execID := strings.TrimSuffix(strings.TrimPrefix(path, "/exec/"), "/start")
+			_, _ = io.Copy(io.Discard, r.Body)
+			mu.Lock()
+			execContainers = append(execContainers, execContainerMap[execID])
+			mu.Unlock()
 			hj, ok := w.(http.Hijacker)
 			if !ok {
 				http.Error(w, "no hijack", http.StatusInternalServerError)
@@ -119,7 +130,6 @@ func TestDockerAPISocketStreamingAndWarmPool(t *testing.T) {
 			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
 			_ = rw.Flush()
 
-			// Read streamed stdin TAR entries until EOF.
 			var entries []string
 			tr := tar.NewReader(bufio.NewReader(rw.Reader))
 			for {
@@ -131,19 +141,40 @@ func TestDockerAPISocketStreamingAndWarmPool(t *testing.T) {
 				_, _ = io.Copy(io.Discard, tr)
 			}
 			mu.Lock()
-			stdinSeen[id] = entries
+			stdinLog = append(stdinLog, entries)
+			if forceFailExec.Load() {
+				execCodeMap[execID] = 137
+			} else {
+				execCodeMap[execID] = 0
+			}
 			mu.Unlock()
 
-			outTar := buildTar(t, []struct {
-				name string
-				body []byte
-				flag byte
-			}{
-				{name: "status", body: []byte("success\n")},
-				{name: "output.pdf", body: []byte("%PDF-1.7 mock\n")},
-				{name: "output.log", body: []byte("mock log\n")},
-			})
-			writeFrame(conn, 1, outTar)
+			if !forceFailExec.Load() {
+				outTar := buildTar(t, []struct {
+					name string
+					body []byte
+					flag byte
+				}{
+					{name: "status", body: []byte("success\n")},
+					{name: "output.pdf", body: []byte("%PDF-1.7 mock\n")},
+					{name: "output.log", body: []byte("mock log\n")},
+					{name: "output.aux", body: []byte("\\relax\n")},
+				})
+				writeFrame(conn, 1, outTar)
+			}
+		case r.Method == http.MethodGet && strings.HasPrefix(path, "/exec/") && strings.HasSuffix(path, "/json"):
+			execID := strings.TrimSuffix(strings.TrimPrefix(path, "/exec/"), "/json")
+			mu.Lock()
+			code := execCodeMap[execID]
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"Running": false, "ExitCode": code})
+		case r.Method == http.MethodDelete && strings.HasPrefix(path, "/containers/"):
+			deleteCalls.Add(1)
+			id := strings.TrimPrefix(path, "/containers/")
+			mu.Lock()
+			delete(running, id)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
 		}
@@ -178,53 +209,119 @@ func TestDockerAPISocketStreamingAndWarmPool(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	var imageResolved atomic.Bool
-	snap := projects.Snapshot{
+	photoBytes := []byte("not-a-slow-png")
+	photoSum := fmt.Sprintf("%x", sha256.Sum256(photoBytes))
+	var imageResolves atomic.Int32
+	resolveFn := func(ctx context.Context, file projects.SnapshotFile) ([]byte, error) {
+		if file.Path != "figs/photo.png" {
+			t.Fatalf("unexpected ResolveImage call for %q", file.Path)
+		}
+		imageResolves.Add(1)
+		return photoBytes, nil
+	}
+
+	// Build #1 (proj-1, user-1): cold session resolves photo.png and sends aux_in + .reset_result.
+	snap1 := projects.Snapshot{
 		ProjectID:        "proj-1",
 		RootDocumentPath: "main.tex",
 		Compiler:         "pdflatex",
 		Files: []projects.SnapshotFile{
-			{Path: "main.tex", Content: []byte(`\documentclass{article}\begin{document}hi\end{document}`)},
-			{Path: "figs/photo.png", Kind: "file", Image: &projects.SnapshotImage{SHA256: "abc"}},
+			{Path: "main.tex", Content: []byte(`\documentclass{article}\begin{document}v1\end{document}`)},
+			{Path: "figs/photo.png", Kind: "file", Image: &projects.SnapshotImage{SHA256: photoSum, Size: len(photoBytes)}},
 		},
 	}
-	res, err := exec.Compile(t.Context(), compilejobs.Input{
-		Snapshot: snap,
-		AuxiliaryFiles: map[string][]byte{
-			"output.aux": []byte(`\relax`),
-		},
-		ResolveImage: func(ctx context.Context, file projects.SnapshotFile) ([]byte, error) {
-			if file.Path != "figs/photo.png" {
-				t.Fatalf("unexpected ResolveImage call for %q", file.Path)
-			}
-			imageResolved.Store(true)
-			return []byte("not-a-slow-png"), nil
-		},
+	res1, err := exec.Compile(t.Context(), compilejobs.Input{
+		UserID:         "user-1",
+		AuxiliaryKey:   "aux-a",
+		Snapshot:       snap1,
+		AuxiliaryFiles: map[string][]byte{"output.aux": []byte(`\relax`)},
+		ResolveImage:   resolveFn,
 	})
-	if err != nil {
-		t.Fatalf("Compile failed: %v", err)
+	if err != nil || res1.Status != compilejobs.StatusSuccess || string(res1.Files["output.pdf"]) != "%PDF-1.7 mock\n" {
+		t.Fatalf("build 1 failed: %+v, %v", res1, err)
 	}
-	if res.Status != compilejobs.StatusSuccess || string(res.Files["output.pdf"]) != "%PDF-1.7 mock\n" {
-		t.Fatalf("unexpected compile result: %+v", res)
+	if imageResolves.Load() != 1 {
+		t.Fatalf("expected 1 ResolveImage call on build 1, got %d", imageResolves.Load())
 	}
-	if !imageResolved.Load() {
-		t.Fatal("expected lazy ResolveImage callback during TAR streaming")
+
+	// Build #2 (proj-1, same user-1 & auxKey, only main.tex changed): reuses same container, skips ResolveImage & aux_in.
+	snap2 := snap1
+	snap2.Files = []projects.SnapshotFile{
+		{Path: "main.tex", Content: []byte(`\documentclass{article}\begin{document}v2\end{document}`)},
+		{Path: "figs/photo.png", Kind: "file", Image: &projects.SnapshotImage{SHA256: photoSum, Size: len(photoBytes)}},
 	}
-	if attachCalls.Load() != 1 || createCalls.Load() < 1 {
-		t.Fatalf("expected 1 attach call and mock container creation, got attach=%d create=%d", attachCalls.Load(), createCalls.Load())
+	res2, err := exec.Compile(t.Context(), compilejobs.Input{
+		UserID:         "user-1",
+		AuxiliaryKey:   "aux-a",
+		Snapshot:       snap2,
+		AuxiliaryFiles: map[string][]byte{"output.aux": []byte(`\relax`)},
+		ResolveImage:   resolveFn,
+	})
+	if err != nil || res2.Status != compilejobs.StatusSuccess {
+		t.Fatalf("build 2 failed: %+v, %v", res2, err)
+	}
+	if imageResolves.Load() != 1 {
+		t.Fatalf("sticky delta sync should NOT re-read unchanged image, resolves=%d", imageResolves.Load())
+	}
+
+	// Build #3 (proj-1, different user-2): reuses proj-1 container but resets /work/result for auxiliary isolation.
+	if _, err := exec.Compile(t.Context(), compilejobs.Input{
+		UserID:       "user-2",
+		AuxiliaryKey: "aux-a",
+		Snapshot:     snap2,
+		ResolveImage: resolveFn,
+	}); err != nil {
+		t.Fatalf("build 3 failed: %v", err)
+	}
+
+	// Build #4 (distinct proj-2): MUST NOT reuse proj-1's container.
+	snapOther := snap2
+	snapOther.ProjectID = "proj-2"
+	if _, err := exec.Compile(t.Context(), compilejobs.Input{
+		UserID:       "user-1",
+		AuxiliaryKey: "aux-a",
+		Snapshot:     snapOther,
+		ResolveImage: resolveFn,
+	}); err != nil {
+		t.Fatalf("build 4 failed: %v", err)
 	}
 
 	mu.Lock()
-	var gotEntries []string
-	for _, list := range stdinSeen {
-		gotEntries = append(gotEntries, list...)
-	}
+	cids := append([]string(nil), execContainers...)
+	logs := append([][]string(nil), stdinLog...)
 	mu.Unlock()
-	joined := strings.Join(gotEntries, ",")
-	for _, want := range []string{".compile.sh", "result/output.aux", "project/main.tex", "project/figs/photo.png"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("stdin TAR missing %q in %v", want, gotEntries)
+
+	if len(cids) != 4 || cids[0] != cids[1] || cids[1] != cids[2] || cids[3] == cids[0] {
+		t.Fatalf("unexpected container isolation sequence: %v", cids)
+	}
+	joined1 := strings.Join(logs[0], ",")
+	for _, want := range []string{".compile.sh", ".reset_result", "aux_in/output.aux", "project/main.tex", "project/figs/photo.png"} {
+		if !strings.Contains(joined1, want) {
+			t.Fatalf("build 1 TAR missing %q in %v", want, logs[0])
 		}
+	}
+	joined2 := strings.Join(logs[1], ",")
+	if !strings.Contains(joined2, "project/main.tex") || strings.Contains(joined2, "photo.png") || strings.Contains(joined2, ".reset_result") || strings.Contains(joined2, "aux_in/") {
+		t.Fatalf("build 2 delta TAR had unexpected entries: %v", logs[1])
+	}
+	joined3 := strings.Join(logs[2], ",")
+	if !strings.Contains(joined3, ".reset_result") {
+		t.Fatalf("build 3 by different user must reset /work/result, got %v", logs[2])
+	}
+
+	// Poisoned exec failure must immediately evict and delete the project session container.
+	prevDeletes := deleteCalls.Load()
+	forceFailExec.Store(true)
+	if _, err := exec.Compile(t.Context(), compilejobs.Input{
+		UserID:       "user-1",
+		AuxiliaryKey: "aux-a",
+		Snapshot:     snap2,
+		ResolveImage: resolveFn,
+	}); err == nil {
+		t.Fatal("expected failed exec to return error")
+	}
+	if deleteCalls.Load() <= prevDeletes {
+		t.Fatalf("expected poisoned exec failure to immediately delete container")
 	}
 }
 
@@ -260,7 +357,7 @@ func TestMemoryGateAdaptiveConcurrency(t *testing.T) {
 	tier := tierForCompiler("pdflatex")
 
 	// Slot #1 must acquire immediately even under low memory.
-	rel1, err := gate.acquire(t.Context(), tier)
+	rel1, err := gate.acquire(t.Context(), tier, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +365,7 @@ func TestMemoryGateAdaptiveConcurrency(t *testing.T) {
 	// Slot #2 should wait until memory rises or Slot #1 releases.
 	acquired2 := make(chan func(), 1)
 	go func() {
-		rel2, err := gate.acquire(t.Context(), tier)
+		rel2, err := gate.acquire(t.Context(), tier, nil)
 		if err == nil {
 			acquired2 <- rel2
 		}
@@ -283,7 +380,7 @@ func TestMemoryGateAdaptiveConcurrency(t *testing.T) {
 	// Cancel a third waiter cleanly.
 	waitCtx, cancelWait := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancelWait()
-	if _, err := gate.acquire(waitCtx, tier); err == nil {
+	if _, err := gate.acquire(waitCtx, tier, nil); err == nil {
 		t.Fatal("expected canceled third waiter to return context error")
 	}
 

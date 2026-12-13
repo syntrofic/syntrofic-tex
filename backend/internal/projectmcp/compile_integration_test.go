@@ -38,10 +38,6 @@ func (mcpCompilerFixture) Compile(_ context.Context, input compilejobs.Input) (c
 	}}, nil
 }
 
-func (mcpCompilerFixture) WordCount(_ context.Context, snapshot projects.Snapshot) (compilejobs.WordCount, error) {
-	return compilejobs.WordCount{TextWords: 6, Elements: len(snapshot.Files)}, nil
-}
-
 type mcpBearerTransport struct{ token string }
 
 func (b mcpBearerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -149,7 +145,8 @@ func TestMCPCompileUsesRiverAndDownloads(t *testing.T) {
 		t.Fatal("compile log differs from the saved artifact")
 	}
 	var count compilejobs.WordCount
-	if err := json.Unmarshal([]byte(call("word_count", map[string]any{"file": "main.tex"})), &count); err != nil || count.TextWords != 6 {
+	if err := json.Unmarshal([]byte(call("word_count", map[string]any{"file": "main.tex"})), &count); err != nil ||
+		count.Headers != 2 || count.HeadWords != 4 || count.Errors != 0 {
 		t.Fatalf("unexpected count response: %+v (%v)", count, err)
 	}
 	other := connect(ownerToken)

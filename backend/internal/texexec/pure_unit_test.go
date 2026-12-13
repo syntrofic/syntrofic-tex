@@ -231,36 +231,3 @@ func TestPNGInspectionCacheAndDeterministicMtime(t *testing.T) {
 		t.Fatalf("converted PNG mtime %v was not normalized to stagedFileTime window", info.ModTime())
 	}
 }
-
-func TestParseSyncOutputAndWordCount(t *testing.T) {
-	viewOut := []byte("SyncTeX result begin\nOutput:pdf\nPage:2\nh:72.5\nv:140.25\nW:10\nH:12\nSyncTeX result end\n")
-	pdfPos, err := parseSyncOutput(viewOut, true)
-	if err != nil || len(pdfPos.PDF) != 1 || pdfPos.PDF[0].Page != 2 || pdfPos.PDF[0].H != 72.5 {
-		t.Fatalf("parseSyncOutput(fromCode=true) = (%+v, %v)", pdfPos, err)
-	}
-
-	editOut := []byte("SyncTeX result begin\nOutput:tex\nInput:/work/project/chapters/intro.tex\nLine:42\nColumn:7\nSyncTeX result end\n")
-	codePos, err := parseSyncOutput(editOut, false)
-	if err != nil || len(codePos.Code) != 1 || codePos.Code[0].File != "chapters/intro.tex" || codePos.Code[0].Line != 42 {
-		t.Fatalf("parseSyncOutput(fromCode=false) = (%+v, %v)", codePos, err)
-	}
-
-	wcOut := []byte(strings.Join([]string{
-		"Encoding: utf8",
-		"Words in text: 1234",
-		"Words in headers: 56",
-		"Words outside text (captions, etc.): 78",
-		"Number of headers: 9",
-		"Number of floats/tables/figures: 3",
-		"Number of math inlines: 12",
-		"Number of math displayed: 4",
-		"!!! File not found: missing.tex",
-		"(errors:1)",
-	}, "\n"))
-	wc, err := parseWordCount(wcOut)
-	if err != nil || wc.Encoding != "utf8" || wc.TextWords != 1234 || wc.HeadWords != 56 ||
-		wc.Outside != 78 || wc.Headers != 9 || wc.Elements != 3 || wc.MathInline != 12 ||
-		wc.MathDisplay != 4 || wc.Errors != 1 || !strings.Contains(wc.Messages, "missing.tex") {
-		t.Fatalf("parseWordCount = (%+v, %v)", wc, err)
-	}
-}

@@ -14,11 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/riverqueue/river"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
-
-const syncQueue = "tex_synctex"
 
 type SyncQuery struct {
 	File      string `json:"file,omitempty"`
@@ -49,79 +46,9 @@ type SyncPositions struct {
 	Code []CodePosition
 }
 
-type syncExecutor interface {
-	SyncTeX(context.Context, SyncQuery, []byte) (SyncPositions, error)
-}
-
-type syncArgs struct {
-	BuildID   string    `json:"build_id"`
-	ProjectID string    `json:"project_id"`
-	UserID    string    `json:"user_id"`
-	Query     SyncQuery `json:"query"`
-}
-
-func (syncArgs) Kind() string { return "query_synctex" }
-
 type syncResult struct {
 	Available bool
 	Positions SyncPositions
-}
-
-type syncWorker struct {
-	river.WorkerDefaults[syncArgs]
-	service  *Service
-	executor syncExecutor
-}
-
-func (*syncWorker) Timeout(*river.Job[syncArgs]) time.Duration { return 12 * time.Second }
-
-func (w *syncWorker) Work(ctx context.Context, job *river.Job[syncArgs]) error {
-	args := job.Args
-	var input, syncMap []byte
-	err := w.service.db.QueryRowContext(ctx, `SELECT b.input, a.content`+readableArtifacts+`
-		AND a.name = 'output.synctex.gz'`, args.BuildID, args.ProjectID, args.UserID).Scan(&input, &syncMap)
-	if errors.Is(err, sql.ErrNoRows) {
-		return river.RecordOutput(ctx, syncResult{})
-	}
-	if err != nil {
-		return errors.New("cannot load SyncTeX input")
-	}
-	var captured struct {
-		Execution texprofiles.Execution
-		Snapshot  struct {
-			Files []struct {
-				Kind string
-				Path string
-			}
-		}
-	}
-	if err := json.Unmarshal(input, &captured); err != nil {
-		return errors.New("invalid SyncTeX snapshot")
-	}
-	documents := make(map[string]bool)
-	for _, file := range captured.Snapshot.Files {
-		if file.Kind == "doc" {
-			documents[file.Path] = true
-		}
-	}
-	if args.Query.File != "" && !documents[args.Query.File] {
-		return river.RecordOutput(ctx, syncResult{})
-	}
-	args.Query.Execution = captured.Execution
-	positions, err := w.executor.SyncTeX(ctx, args.Query, syncMap)
-	if err != nil {
-		return errors.New("SyncTeX execution failed")
-	}
-	// SyncTeX can report files from the image or paths fabricated by TeX.
-	// Expose only the documents captured in the authorized build.
-	code := make([]CodePosition, 0, len(positions.Code))
-	for _, item := range positions.Code {
-		if documents[item.File] {
-			code = append(code, item)
-		}
-	}
-	positions.Code = code
-	return river.RecordOutput(ctx, syncResult{Available: true, Positions: positions})
 }
 
 func (s *Service) evalSyncDirect(ctx context.Context, userID, projectID, buildID string, query SyncQuery) (syncResult, error) {

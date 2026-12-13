@@ -80,9 +80,23 @@ func (w *conversionWorker) Work(ctx context.Context, job *river.Job[conversionAr
 	} else {
 		input.Document = data
 	}
-	output, err := w.executor.ConvertDocument(ctx, input)
+	artifact, message, err := w.service.executeConversion(ctx, w.executor, input)
 	if err != nil {
-		return errors.New("document conversion runtime unavailable")
+		return err
+	}
+	if _, err := w.service.db.ExecContext(ctx, `
+		UPDATE syntrofic_tex.document_conversions
+		SET input = NULL, artifact = $2, failure = $3, expires_at = CURRENT_TIMESTAMP + interval '1 minute'
+		WHERE id = $1 AND input IS NOT NULL`, id, artifact, message); err != nil {
+		return errors.New("cannot publish converted document")
+	}
+	return nil
+}
+
+func (s *Service) executeConversion(ctx context.Context, executor conversionExecutor, input ConversionInput) ([]byte, string, error) {
+	output, err := executor.ConvertDocument(ctx, input)
+	if err != nil {
+		return nil, "", errors.New("document conversion runtime unavailable")
 	}
 	size := len(output.Artifact)
 	if size > MaxConversionBytes {
@@ -90,7 +104,7 @@ func (w *conversionWorker) Work(ctx context.Context, job *river.Job[conversionAr
 		size = 0
 	}
 	if (size == 0) == (output.Message == "") {
-		return errors.New("invalid document conversion result")
+		return nil, "", errors.New("invalid document conversion result")
 	}
 	message := strings.ToValidUTF8(strings.TrimSpace(output.Message), "\uFFFD")
 	message = strings.ReplaceAll(message, "\x00", "")
@@ -104,13 +118,7 @@ func (w *conversionWorker) Work(ctx context.Context, job *river.Job[conversionAr
 		_, last := utf8.DecodeLastRuneInString(message)
 		message = message[:len(message)-last]
 	}
-	if _, err := w.service.db.ExecContext(ctx, `
-		UPDATE syntrofic_tex.document_conversions
-		SET input = NULL, artifact = $2, failure = $3, expires_at = CURRENT_TIMESTAMP + interval '1 minute'
-		WHERE id = $1 AND input IS NOT NULL`, id, output.Artifact, message); err != nil {
-		return errors.New("cannot publish converted document")
-	}
-	return nil
+	return output.Artifact, message, nil
 }
 
 type savedConversion struct {
@@ -193,6 +201,11 @@ func (s *Service) startConversion(ctx context.Context, userID, projectID, format
 func (s *Service) convert(ctx context.Context, userID, projectID, format, name string, data []byte) (savedConversion, error) {
 	ctx, cancel := context.WithTimeout(ctx, 95*time.Second)
 	defer cancel()
+	if aw := s.attached.Load(); aw != nil {
+		if pandoc, ok := aw.exec.(conversionExecutor); ok {
+			return s.convertDirect(ctx, aw, pandoc, userID, projectID, format, name, data)
+		}
+	}
 	id, jobID, err := s.startConversion(ctx, userID, projectID, format, name, data)
 	if err != nil {
 		return savedConversion{}, err
@@ -206,6 +219,50 @@ func (s *Service) convert(ctx context.Context, userID, projectID, format, name s
 		s.removeConversion(ctx, id)
 	}
 	return result, err
+}
+
+func (s *Service) convertDirect(ctx context.Context, aw *attachedWorker, pandoc conversionExecutor, userID, projectID, format, name string, data []byte) (savedConversion, error) {
+	input := ConversionInput{Format: format}
+	if projectID != "" {
+		var member bool
+		if err := s.db.QueryRowContext(ctx, `SELECT syntrofic_tex.project_membership_active($1,$2)`, projectID, userID).Scan(&member); err != nil {
+			return savedConversion{}, err
+		}
+		if !member {
+			return savedConversion{}, projects.ErrForbidden
+		}
+		if err := json.Unmarshal(data, &input.Snapshot); err != nil || input.Snapshot.ProjectID != projectID {
+			return savedConversion{}, errors.New("invalid project conversion input")
+		}
+		if err := resolveSnapshotImages(ctx, s.projects, &input.Snapshot); err != nil {
+			return savedConversion{}, err
+		}
+	} else {
+		input.Document = data
+	}
+
+	release, err := aw.acquire(ctx)
+	if err != nil {
+		return savedConversion{}, err
+	}
+	artifact, message, err := s.executeConversion(ctx, pandoc, input)
+	release()
+	if err != nil {
+		return savedConversion{}, err
+	}
+	result := savedConversion{DownloadName: name, Data: artifact, Message: message}
+	if projectID != "" && message == "" {
+		id := conversionID()
+		if _, err := s.db.ExecContext(ctx, `
+			INSERT INTO syntrofic_tex.document_conversions (id, user_id, project_id, format, download_name, artifact, failure, expires_at)
+			SELECT $1, $2, $3, $4, $5, $6, '', CURRENT_TIMESTAMP + interval '1 minute'
+			WHERE syntrofic_tex.project_membership_active($3,$2)`,
+			id, userID, projectID, format, name, artifact); err != nil {
+			return savedConversion{}, err
+		}
+		result.ID = id
+	}
+	return result, nil
 }
 
 func (s *Service) getConversion(ctx context.Context, userID, projectID, format, id string) (savedConversion, error) {

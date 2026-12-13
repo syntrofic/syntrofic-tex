@@ -284,6 +284,121 @@ func (c *dockerAPIClient) streamContainer(
 	return stdinErr
 }
 
+func (c *dockerAPIClient) execContainer(
+	ctx context.Context,
+	containerID string,
+	cmd []string,
+	writeStdin func(io.Writer) error,
+	stdout io.Writer,
+	stderr io.Writer,
+) error {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	var created struct {
+		ID string `json:"Id"`
+	}
+	execCfg := struct {
+		AttachStdin  bool     `json:"AttachStdin"`
+		AttachStdout bool     `json:"AttachStdout"`
+		AttachStderr bool     `json:"AttachStderr"`
+		Cmd          []string `json:"Cmd"`
+	}{
+		AttachStdin:  writeStdin != nil,
+		AttachStdout: true,
+		AttachStderr: true,
+		Cmd:          cmd,
+	}
+	if _, _, err := c.doJSON(ctx, http.MethodPost, "/containers/"+url.PathEscape(containerID)+"/exec", execCfg, &created); err != nil {
+		return err
+	}
+	if created.ID == "" {
+		return errors.New("docker API returned empty exec ID")
+	}
+
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(ctx, "unix", c.socket)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancel()
+
+	startBody := []byte(`{"Detach":false,"Tty":false}`)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker/exec/"+url.PathEscape(created.ID)+"/start", bytes.NewReader(startBody))
+	if err != nil {
+		return err
+	}
+	req.ContentLength = int64(len(startBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "tcp")
+	if err := req.Write(conn); err != nil {
+		return err
+	}
+
+	br := bufio.NewReaderSize(conn, 32<<10)
+	resp, err := http.ReadResponse(br, req)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols && resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		return fmt.Errorf("docker exec %s: HTTP %d: %s", created.ID, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var stdinErrCh chan error
+	if writeStdin != nil {
+		stdinErrCh = make(chan error, 1)
+		go func() {
+			werr := writeStdin(conn)
+			if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+				_ = cw.CloseWrite()
+			}
+			stdinErrCh <- werr
+		}()
+	}
+
+	streamErr := demuxDockerStream(br, stdout, stderr)
+	var stdinErr error
+	if stdinErrCh != nil {
+		stdinErr = <-stdinErrCh
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	for attempt := 0; attempt < 20; attempt++ {
+		var inspected struct {
+			Running  bool `json:"Running"`
+			ExitCode int  `json:"ExitCode"`
+		}
+		if _, _, err := c.doJSON(ctx, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil, &inspected); err != nil {
+			return err
+		}
+		if !inspected.Running {
+			if inspected.ExitCode != 0 {
+				return fmt.Errorf("container exec exited with status %d", inspected.ExitCode)
+			}
+			if streamErr != nil {
+				return streamErr
+			}
+			return stdinErr
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	return errors.New("container exec did not finalize")
+}
+
 func demuxDockerStream(r *bufio.Reader, stdout, stderr io.Writer) error {
 	var header [8]byte
 	for {

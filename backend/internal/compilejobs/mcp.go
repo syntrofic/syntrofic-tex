@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -114,32 +113,23 @@ func (s *Service) DownloadProjectBuildArtifact(w http.ResponseWriter, r *http.Re
 	s.serveArtifact(w, request, userID, filename, true)
 }
 
-// ProjectWordCount counts the requested saved document in the TeX Live worker.
+// ProjectWordCount counts the requested saved document directly in Go from the confirmed snapshot.
 func (s *Service) ProjectWordCount(ctx context.Context, userID, projectID, file string) (WordCount, error) {
 	if file != "" && !validRelativePath(file) {
 		return WordCount{}, projects.ErrInvalid
 	}
-	if _, err := s.projects.OpenProject(ctx, userID, projectID); err != nil {
+	snapshot, err := s.projects.SnapshotForWordCount(ctx, userID, projectID)
+	if err != nil {
 		return WordCount{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 65*time.Second)
-	defer cancel()
-	var result wordCountResult
-	if err := s.runTool(ctx, wordCountQueue, wordCountArgs{ProjectID: projectID, UserID: userID, File: file}, &result); err != nil {
-		return WordCount{}, err
-	}
-	if _, err := s.projects.OpenProject(ctx, userID, projectID); err != nil {
-		return WordCount{}, err
-	}
-	switch result.Status {
-	case http.StatusOK:
-		if result.Count != nil {
-			return *result.Count, nil
-		}
-	case http.StatusNotFound:
+	input, err := prepareInput(snapshot, compileRequest{RootResourcePath: file})
+	switch {
+	case errors.Is(err, errInvalidMainFile):
 		return WordCount{}, projects.ErrNotFound
-	case http.StatusRequestEntityTooLarge:
+	case errors.Is(err, errLargeInput):
 		return WordCount{}, errLargeInput
+	case err != nil:
+		return WordCount{}, errors.New("invalid word count source")
 	}
-	return WordCount{}, errors.New("invalid word count response")
+	return EvalWordCount(input.Snapshot)
 }

@@ -119,6 +119,10 @@ func (f *fontCache) ensure(ctx context.Context, docker *dockerAPIClient, image, 
 	defer cancel()
 
 	tier := tierForCompiler("lualatex")
+	runtimeName, err := configuredSandboxRuntime()
+	if err != nil {
+		return ""
+	}
 	cfg := dockerContainerConfig{
 		Image:           image,
 		User:            user,
@@ -126,7 +130,7 @@ func (f *fontCache) ensure(ctx context.Context, docker *dockerAPIClient, image, 
 		Cmd:             []string{fontSeedScript},
 		NetworkDisabled: true,
 		Env:             []string{"TEXMFVAR=/work/texmf-var", "TEXMFCONFIG=/work/texmf-config", "XDG_CACHE_HOME=/work/cache"},
-		HostConfig:      tier.hostConfigBase([]string{seedDir + ":/fontseed:rw"}, nil),
+		HostConfig:      tier.hostConfigBase(runtimeName, []string{seedDir + ":/fontseed:rw"}, nil),
 	}
 	id, err := docker.createContainer(seedCtx, "", cfg)
 	if err != nil {

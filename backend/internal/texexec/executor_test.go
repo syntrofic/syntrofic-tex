@@ -242,4 +242,39 @@ First revision.
 	if err != nil || warm.Status != compilejobs.StatusSuccess {
 		t.Fatalf("revised source could not use the previous auxiliary: %v (%s)\n%s", err, warm.Status, warm.Files["output.log"])
 	}
+
+	// Sticky session 1-pass incremental fast-path test on a named ProjectID.
+	stickySnap := projects.Snapshot{
+		ProjectID:        "sticky-integration-test",
+		RootDocumentPath: "main.tex",
+		Compiler:         "pdflatex",
+		Files: []projects.SnapshotFile{{
+			Path:    "main.tex",
+			Content: []byte("\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nSticky compile v1: $x=1$.\n\\end{document}\n"),
+		}},
+	}
+	s1, err := executor.Compile(t.Context(), compilejobs.Input{
+		UserID:       "user-a",
+		AuxiliaryKey: "k1",
+		Snapshot:     stickySnap,
+	})
+	if err != nil || s1.Status != compilejobs.StatusSuccess || len(s1.AuxiliaryFiles) == 0 {
+		t.Fatalf("sticky build 1 failed: %v (%s)", err, s1.Status)
+	}
+	stickySnap.Files[0].Content = []byte("\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nSticky compile v2: $x=2$.\n\\end{document}\n")
+	t0 := time.Now()
+	s2, err := executor.Compile(t.Context(), compilejobs.Input{
+		UserID:         "user-a",
+		AuxiliaryKey:   "k1",
+		Snapshot:       stickySnap,
+		AuxiliaryFiles: s1.AuxiliaryFiles,
+	})
+	s2Elapsed := time.Since(t0)
+	if err != nil || s2.Status != compilejobs.StatusSuccess || !bytes.HasPrefix(s2.Files["output.pdf"], []byte("%PDF-")) {
+		t.Fatalf("sticky build 2 failed: %v (%s)\n%s", err, s2.Status, s2.Files["output.log"])
+	}
+	t.Logf("sticky real-gVisor incremental compile #2 took %dms", s2Elapsed.Milliseconds())
+	if s2Elapsed > 2500*time.Millisecond {
+		t.Fatalf("sticky build 2 unexpectedly slow: %v", s2Elapsed)
+	}
 }

@@ -3,6 +3,7 @@ package texexec
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -10,6 +11,20 @@ import (
 	"sync"
 	"time"
 )
+
+func configuredSandboxRuntime() (string, error) {
+	switch runtime := strings.TrimSpace(os.Getenv("SYNTROFIC_TEX_SANDBOX_RUNTIME")); runtime {
+	case "", "runsc":
+		return "runsc", nil
+	case "runc":
+		if os.Getenv("SYNTROFIC_TEX_ALLOW_UNSANDBOXED_RUNC") != "true" {
+			return "", errors.New("runc runtime requires SYNTROFIC_TEX_ALLOW_UNSANDBOXED_RUNC=true")
+		}
+		return "runc", nil
+	default:
+		return "", fmt.Errorf("unsupported SYNTROFIC_TEX_SANDBOX_RUNTIME %q", runtime)
+	}
+}
 
 type sandboxTier struct {
 	name       string
@@ -70,7 +85,14 @@ func tierPythonTool() sandboxTier {
 	}
 }
 
-func (t sandboxTier) hostConfigBase(binds []string, extraTmpfs map[string]string) dockerHostConfig {
+func (t sandboxTier) hostConfigBase(runtime string, binds []string, extraTmpfs map[string]string) dockerHostConfig {
+	if runtime == "" {
+		if configured, err := configuredSandboxRuntime(); err == nil {
+			runtime = configured
+		} else {
+			runtime = "runsc"
+		}
+	}
 	tmpfs := map[string]string{
 		"/work": fmt.Sprintf("rw,nosuid,nodev,noexec,size=%dm,mode=1777", t.workSizeMB),
 		"/tmp":  fmt.Sprintf("rw,nosuid,nodev,noexec,size=%dm,mode=1777", t.tmpSizeMB),
@@ -80,7 +102,7 @@ func (t sandboxTier) hostConfigBase(binds []string, extraTmpfs map[string]string
 	}
 	mem := t.memoryMB * 1024 * 1024
 	return dockerHostConfig{
-		Runtime:        "runsc",
+		Runtime:        runtime,
 		NetworkMode:    "none",
 		IpcMode:        "none",
 		ReadonlyRootfs: true,
@@ -103,7 +125,7 @@ type memoryGate struct {
 	readMB  func() int64
 }
 
-func (g *memoryGate) acquire(ctx context.Context, tier sandboxTier) (func(), error) {
+func (g *memoryGate) acquire(ctx context.Context, tier sandboxTier, evict func() bool) (func(), error) {
 	minFree := envPositiveInt64("SYNTROFIC_TEX_MIN_FREE_MEMORY_MB", 256)
 	readMem := g.readMB
 	if readMem == nil {
@@ -127,7 +149,14 @@ func (g *memoryGate) acquire(ctx context.Context, tier sandboxTier) (func(), err
 		admit := g.active == 0
 		if !admit {
 			avail := readMem()
-			admit = avail < 0 || avail >= minFree+tier.workingMB
+			if avail >= 0 && avail < minFree+tier.workingMB && evict != nil {
+				g.mu.Unlock()
+				if evict() {
+					avail = readMem()
+				}
+				g.mu.Lock()
+			}
+			admit = g.active == 0 || avail < 0 || avail >= minFree+tier.workingMB
 		}
 		if admit {
 			g.active++
