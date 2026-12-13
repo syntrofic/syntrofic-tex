@@ -20,17 +20,18 @@ flowchart TD
     end
 
     subgraph Entrypoints["组合根与进程入口"]
-        MainSrv["cmd/syntrofic-tex (HTTP 服务 + River Worker)"]
+        MainSrv["cmd/syntrofic-tex (productApp 分阶段装配 + River Worker)"]
         Importer["cmd/syntrofic-tex-import (MongoDB/历史迁移 CLI)"]
         Wasm["cmd/editor-wasm (前端 Ygo CRDT 编译目标)"]
     end
 
     subgraph Domain["业务领域模块"]
-        Web["表现层: webpages, preferences, notifications, learn, openin"]
+        Web["表现层: webpages (Options 配置), preferences, notifications, learn, openin"]
         RT["实时与协作: realtime, collaboration, textops, tracked, anchors, annotations, chat, reviewhistory"]
-        Core["核心项目域: projects (7856行), templates, history, accountfeatures"]
+        Core["核心项目域: projects (7423行), imagestore (S3/目录/内存), templates, history, accountfeatures"]
         Compile["编译沙箱: compilejobs, texexec, texprofiles"]
         AdminOps["管理与运维: admin, siteops, sourceoffer, connstats"]
+        SharedLeaf["基础原语叶包: objectid, secretbox, httpapp, remotefiles, buildinfo"]
         Integ["外部集成与网关: projectmcp, errorassistant, workbench, gitbridge, gitaccess, dropboxsync, remotesync, references"]
     end
 
@@ -45,7 +46,7 @@ flowchart TD
     Browser --> Health
     CLI --> Health
     Health --> Maint --> CSRF --> AuthMW --> GuestMW --> MainSrv
-    MainSrv --> Web & RT & Core & Compile & AdminOps & Integ
+    MainSrv --> Web & RT & Core & Compile & AdminOps & Integ & SharedLeaf
     Importer --> Core & Infra
     RT --> PG
     Core --> PG & S3
@@ -56,12 +57,12 @@ flowchart TD
 
 ---
 
-## 2. 内部 Go 包全量依赖图（Cycle 3：`43` 包，162 条内部依赖边）
+## 2. 内部 Go 包全量依赖图（最终态：`43` 包，162 条内部依赖边，12 个零内部依赖叶包）
 
 ```mermaid
 flowchart LR
-    subgraph AppRoot["应用组合根"]
-        cmd_srv["cmd/syntrofic-tex"]
+    subgraph AppRoot["应用组合根（productApp 分阶段装配）"]
+        cmd_srv["cmd/syntrofic-tex (initCore -> initIntegrations -> initEditorAndCompile -> initAdminAndTemplates -> initWebPages -> startWorkers)"]
         cmd_imp["cmd/syntrofic-tex-import"]
     end
 
@@ -212,7 +213,7 @@ sequenceDiagram
     autonumber
     participant UI as 浏览器 / MCP
     participant CJ as compilejobs
-    participant Prj as projects + ImageStore(S3)
+    participant Prj as projects + imagestore(S3)
     participant River as River Worker (PostgreSQL)
     participant Exec as texexec (gVisor Sandbox)
 
@@ -221,7 +222,7 @@ sequenceDiagram
     Prj-->>CJ: 源码 + 图像引用 (ObjectID, Size, SHA-256)
     CJ->>River: 插入 compileJob 事务队列 (状态 queuing)
     River->>Exec: Execute(BuildPlan, AuxiliaryFiles)
-    Exec->>Prj: ImageStore.ReadPrivate(objectID)
+    Exec->>Prj: imagestore.ReadPrivate(objectID)
     Prj-->>Exec: S3 SigV4 GET 原始图片字节 + SHA-256 校验
     Exec->>Exec: 挂载输入与辅助缓存目录运行 gVisor latexmk (-norc -no-shell-escape)
     Exec-->>CJ: 回传 output.pdf / log / .idx / .gls / .bcf 等白名单产物
@@ -259,34 +260,32 @@ flowchart LR
 
 ---
 
-## 5. 基线架构诊断与量化指标
+## 5. 重构前后量化对比与架构均衡评估
 
-| 指标项 | 基线现状（`c2165cd661`） | 架构问题诊断 |
-| --- | --- | --- |
-| Go 包总数 / 非测试代码行数 | 39 个内部+入口包 / ~41,501 行 | 存在横向样板重复与大包职责过载 |
-| `^[0-9a-f]{24}$` ObjectID 正则重复 | **13 处**（分布于 12 个包） | 需收口为纯零依赖 `internal/objectid` 包 |
-| AES-256-GCM 加解密样板代码 | **4 处**（`dropboxsync`、`references`、`remotesync`、`projects`） | 需收口为纯零依赖 `internal/secretbox` 包 |
-| HTTP JSON 编解码样板函数 | **10 处** `writeJSON` / `respond` / `readJSON` | 需收口至 `internal/httpapp` 统一提供 |
-| OAuth / 站点 Origin 校验重复 | **2+ 处** `publicOrigin` | 需收口至 `httpapp.PublicOrigin` |
-| 最大单体包 `internal/projects` | **37 个文件 / 7,856 行**（`projects.go` 743 行） | 图片存储（S3/内存/目录）与项目树/分享/历史/Git 混在同一包内 |
-| 表现层依赖耦合 `internal/webpages` | **13 个 `Set*` 注入方法**、直连 7 个业务包 | 初始化顺序脆弱，模板所需数据可直接聚合为单一清晰的 `Config`/`Hooks` 结构 |
-| 组合根复杂度 `cmd/syntrofic-tex/product.go` | **367 行单体函数** | 所有路由/中间件/服务装配混杂，拆分领域装配子函数更清晰 |
-| 无效的包依赖边 `-> texprofiles` | `admin`、`gitaccess`、`history`、`cmd` 仅读取 `DefaultTimeoutSeconds` 常量 | 属于非必要的编译超时配置耦合，可收敛传递边界 |
+| 指标项 | 重构前基线（`c2165cd661`） | 最终平衡态（Cycle 4） | 改善效果 |
+| --- | --- | --- | --- |
+| 内部与入口 Go 包总数 | 39 包 | **43 包** | 新增 `objectid`、`secretbox`、`imagestore` 三个零内部依赖叶包（叶包达 **12 个**） |
+| `^[0-9a-f]{24}$` ObjectID 校验重复 | 13 处（分布于 12 个包） | **0 处业务重复**（收口于 `objectid`） | 无正则编译开销、校验与生成唯一真源 |
+| AES-256-GCM 加密样板代码 | 4 处独立实现 | **1 处统一实现**（`secretbox.Box`） | 字节流格式 100% 兼容且测试覆盖密文一致性 |
+| HTTP JSON 编解码 / Origin 校验重复 | 10 处 JSON helper + 多处 Origin | **统一收口至 `internal/httpapp`** | 请求大小限制、错误返回、HTTPS 校验策略完全一致 |
+| `internal/projects` 职责与最大文件 | 37 文件 / 7,856 行（`projects.go` 743 行） | **36 文件 / 7,423 行**（`projects.go` 326 + `tree.go` 289 + `snapshot.go` 143） | S3 SigV4 / 目录 / 内存存储彻底剥离至 `internal/imagestore`（497 行） |
+| 表现层依赖耦合 `internal/webpages` | 13 个 `Set*` 注入方法，依赖 `dropboxsync` | **单结构体 `Configure(webpages.Options)`**，解耦 `dropboxsync` | 以值对象 `DropboxFlash` 解耦集成包，配置显式化、无顺序隐忧 |
+| 冗余编译配置边 `-> texprofiles` | 4 处非编译包仅读默认超时常量 | **全部裁剪**（统一读取 `accountfeatures.DefaultCompileTimeout`） | 消除 `admin`、`gitaccess`、`history`、`messages` 对编译镜像目录的无意义耦合 |
+| 组合根复杂度 `cmd/syntrofic-tex/product.go` | 367 行单体函数 `newProductWithClients` | **结构化 `productApp`**（7 个清晰装配阶段方法） | 依赖边界与初始化生命周期一目了然，中间件包装链零改动 |
+
+### 架构均衡点说明（为什么在此收敛停止）
+
+1. **高内聚低耦合的分层已成型**：43 个包形成严格的有向无环图（DAG），底部由 12 个零内部依赖叶包（`objectid`、`secretbox`、`imagestore`、`accountfeatures`、`texprofiles`、`connstats`、`siteops`、`sourceoffer`、`remotefiles`、`buildinfo`、`textops`、`anchors`）稳固支撑，上层由 `productApp` 分阶段统一装配。
+2. **避免过度抽象（Over-engineering）的边界**：第 4 节所示的多包共享 PostgreSQL 表（`users`、`projects`、`project_members`、`project_entries`）在 Go 单体进程内各自服务于隔离良好的领域事务（ACID、行级锁、`REPEATABLE READ` 快照）。若强行在其上再包一层全局 ORM 或跨模块 Repository，反而会引入额外的跨边界 DTO 转换与事务透传复杂度；当前“领域包自治 SQL + 基础设施叶包共用”正是可读性、性能与可维护性的最佳平衡点。
 
 ---
 
-## 6. 迭代重构路线图与演进记录
-
-- **Cycle 1（本轮）**：抽取并统一基础设施原语 —— 新增 `internal/objectid`、`internal/secretbox` 与 `internal/httpapp` JSON/Origin 工具函数，全面消除 13 处正则、4 处 AES-GCM、10 处 JSON helper 与重复 `publicOrigin`。
-- **Cycle 2**：领域存储解耦 —— 将 `projects` 中的 `ImageStore`（S3/内存/目录实现与环境变量装载）独立为 `internal/imagestore`；清理 `admin/features.go` 与 `dropboxsync` 的跨包 SQL / 冗余依赖边。
-- **Cycle 3**：拆分 `internal/projects` 巨型文件（`projects.go` 按只读视图/快照/生命周期拆分），收敛 `webpages` 的 13 个 `Set*` 方法为结构化 `Options/Hooks`，并将 `cmd/syntrofic-tex/product.go` 按子系统拆分为清晰的装配函数。
-- **Cycle 4**：全面审计循环依赖风险与表访问边界（如 `gitaccess`/`history`/`admin` 与 `accountfeatures`、`texprofiles` 的默认超时收口），验证全部单元测试与端到端行为零回归并定稿 `docs/architecture.md`。
-
-### 演进记录
+## 6. 迭代演进记录
 
 | 周期 | Commit | 主要变更与指标改善 | 验证状态 |
 | --- | --- | --- | --- |
 | Baseline | `c2165cd661` | 完成 P0–P3 全量修复并通过本地 PG + Chrome 全量验收（39 包，41,501 非测试行） | `go vet` / `go test -race` 全绿 |
 | Cycle 1 | `0c95af810b` | 抽取 `internal/objectid`（收口 13 处 `^[0-9a-f]{24}$` 与多处 12B ID 生成）、`internal/secretbox`（统一 4 处 AES-256-GCM 密盒）、`httpapp.WriteJSON/ReadJSON/PublicOrigin`（收口 10 处 JSON helper 与 Origin 校验）；42 包，41,428 行 | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
 | Cycle 2 | `205f0b1aae` | 抽取零内部依赖存储包 `internal/imagestore`（S3 SigV4 / 目录 / 内存实现及环境变量装载，497 行），`internal/projects` 通过兼容别名保持接口无损并拆分 `projects.go`（743→326 行）为 `projects.go` + `tree.go`（289 行）+ `snapshot.go`（143 行）；43 包，7,423 行 | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
-| Cycle 3 | `pending` | 收口 `webpages.Service` 的 12 个 `Set*` 为单结构体 `Configure(webpages.Options)` 并以 `webpages.DropboxFlash` 移除 `webpages → dropboxsync` 依赖；在 `accountfeatures` 提供默认编译超时常量，裁剪 `admin` / `gitaccess` / `history` / `messages` 的 4 条冗余 `texprofiles` 边（内部边降至 162） | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
+| Cycle 3 | `932b3c1343` | 收口 `webpages.Service` 的 12 个 `Set*` 为单结构体 `Configure(webpages.Options)` 并以 `webpages.DropboxFlash` 移除 `webpages → dropboxsync` 依赖；在 `accountfeatures` 提供默认编译超时常量，裁剪 `admin` / `gitaccess` / `history` / `messages` 的 4 条冗余 `texprofiles` 边（内部边降至 162） | `go vet` / `go build` / `go test -count=1 -race ./...` 全绿 |
+| Cycle 4 | `pending` | 将 `cmd/syntrofic-tex/product.go` 367 行单体函数重构为 `productApp` 分阶段装配结构（`initCore` / `initIntegrations` / `initEditorAndCompile` / `initAdminAndTemplates` / `initWebPages` / `startBackgroundWorkers` / `buildHandler`），完成全量单元测试、竞态检测及 PostgreSQL 17.2 + Chrome 集成验收 | `go vet` / `go build` / `go test -race` + 15 个 PG17/Chrome 集成包全绿 |

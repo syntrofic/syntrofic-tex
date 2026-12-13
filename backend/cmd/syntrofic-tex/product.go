@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/admin"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/chat"
@@ -36,7 +37,44 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/webpages"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/workbench"
 )
+
+type productApp struct {
+	db          *sql.DB
+	clients     productIntegrationClients
+	connections *connstats.Tracker
+	router      *http.ServeMux
+	userID      func(*http.Request) (string, bool)
+	csrf        func(*http.Request) string
+
+	identity            *auth.Service
+	siteOperations      *siteops.Service
+	userPreferences     *preferences.Service
+	projectService      *projects.Service
+	notificationService *notifications.Service
+	documents           *collaboration.Store
+	projectGit          *projects.GitProjectBackend
+	liveEditor          *realtime.Service
+	prefill             *openin.Service
+
+	gitBridgeEnabled bool
+	gitTokens        *gitaccess.Service
+	downloadKey      []byte
+	referenceService *references.Service
+	remoteGitURLs    map[string]string
+	dropbox          *dropboxsync.Service
+	ai               *workbench.Service
+	canUseWorkbench  func(context.Context, string) (bool, error)
+
+	review          *annotations.Service
+	projectChat     *chat.Service
+	projectHistory  *history.Service
+	compilations    *compilejobs.Service
+	gallery         *templates.Service
+	admins          *admin.Service
+	maintenancePage http.Handler
+}
 
 func newProduct(ctx context.Context, db *sql.DB) (http.Handler, error) {
 	return newProductWithReferencesClient(ctx, db, nil)
@@ -60,34 +98,70 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 	if db == nil {
 		return nil, errors.New("product routes require SYNTROFIC_TEX_DATABASE_URL")
 	}
-	connections := connstats.FromContext(ctx)
 
-	discoveryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	identity, err := auth.New(discoveryCtx, db, authConfig)
-	if err != nil {
-		return nil, fmt.Errorf("configure authentication: %w", err)
+	app := &productApp{
+		db:               db,
+		clients:          clients,
+		connections:      connstats.FromContext(ctx),
+		router:           http.NewServeMux(),
+		userID:           func(r *http.Request) (string, bool) { return auth.UserID(r.Context()) },
+		csrf:             func(r *http.Request) string { return auth.CSRFToken(r.Context()) },
+		gitBridgeEnabled: os.Getenv("SYNTROFIC_TEX_ENABLE_GIT_BRIDGE") == "true",
 	}
 
-	router := http.NewServeMux()
-	identity.Register(router)
-	siteOperations := siteops.New(db)
-	siteOperations.RegisterStatus(router)
-	userPreferences := preferences.New(db)
-	userPreferences.Register(router)
-	userID := func(r *http.Request) (string, bool) { return auth.UserID(r.Context()) }
-	projectService, err := newProjects(db)
-	if err != nil {
+	if err := app.initCore(ctx, authConfig); err != nil {
 		return nil, err
 	}
-	notificationService := notifications.New(db)
-	notificationService.Register(router)
-	projectService.SetNotifier(notificationService.Create)
-	documents := collaboration.NewStore(db)
-	projectGit := projectService.GitProjectBackend(documents.ReplaceGitDocumentInTx)
-	liveEditor := realtime.New(ctx, projectService, documents, identity)
-	projectService.ConfigureTreeEvents(liveEditor.PublishProjectEvent)
-	projectService.ConfigureUploadDocumentWriter(documents.ReplaceDocumentInTx)
+	if err := app.initIntegrations(); err != nil {
+		return nil, err
+	}
+	if err := app.initEditorAndCompile(); err != nil {
+		return nil, err
+	}
+	if err := app.initAdminAndTemplates(); err != nil {
+		return nil, err
+	}
+	if frontendDir != "" {
+		if err := app.initWebPages(frontendDir); err != nil {
+			return nil, err
+		}
+	}
+	if err := app.startBackgroundWorkers(ctx); err != nil {
+		return nil, err
+	}
+	return app.buildHandler(), nil
+}
+
+func (a *productApp) initCore(ctx context.Context, authConfig auth.Config) error {
+	discoveryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	identity, err := auth.New(discoveryCtx, a.db, authConfig)
+	if err != nil {
+		return fmt.Errorf("configure authentication: %w", err)
+	}
+	a.identity = identity
+	a.identity.Register(a.router)
+
+	a.siteOperations = siteops.New(a.db)
+	a.siteOperations.RegisterStatus(a.router)
+
+	a.userPreferences = preferences.New(a.db)
+	a.userPreferences.Register(a.router)
+
+	a.projectService, err = newProjects(a.db)
+	if err != nil {
+		return err
+	}
+	a.notificationService = notifications.New(a.db)
+	a.notificationService.Register(a.router)
+	a.projectService.SetNotifier(a.notificationService.Create)
+
+	a.documents = collaboration.NewStore(a.db)
+	a.projectGit = a.projectService.GitProjectBackend(a.documents.ReplaceGitDocumentInTx)
+	a.liveEditor = realtime.New(ctx, a.projectService, a.documents, a.identity)
+	a.projectService.ConfigureTreeEvents(a.liveEditor.PublishProjectEvent)
+	a.projectService.ConfigureUploadDocumentWriter(a.documents.ReplaceDocumentInTx)
+
 	mailConfig := projects.InvitationMailConfig{
 		SiteURL:  os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"),
 		Address:  os.Getenv("SYNTROFIC_TEX_SMTP_ADDRESS"),
@@ -95,46 +169,51 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		Password: os.Getenv("SYNTROFIC_TEX_SMTP_PASSWORD"),
 		From:     os.Getenv("SYNTROFIC_TEX_SMTP_FROM"),
 	}
-	if err := projectService.ConfigureSharing(os.Getenv("SYNTROFIC_TEX_SHARING_KEY"), mailConfig, liveEditor.PublishMembership); err != nil {
-		return nil, fmt.Errorf("configure project sharing: %w", err)
+	if err := a.projectService.ConfigureSharing(os.Getenv("SYNTROFIC_TEX_SHARING_KEY"), mailConfig, a.liveEditor.PublishMembership); err != nil {
+		return fmt.Errorf("configure project sharing: %w", err)
 	}
-	projectService.ConfigureGuestSharing(identity.SecureCookies(), os.Getenv("SYNTROFIC_TEX_ALLOW_ANONYMOUS_READ_AND_WRITE_SHARING") == "true")
-	projectService.Register(router, userID)
-	fetchPrefill := clients.openInFetch
+	a.projectService.ConfigureGuestSharing(a.identity.SecureCookies(), os.Getenv("SYNTROFIC_TEX_ALLOW_ANONYMOUS_READ_AND_WRITE_SHARING") == "true")
+	a.projectService.Register(a.router, a.userID)
+
+	fetchPrefill := a.clients.openInFetch
 	if fetchPrefill == nil {
 		fetchPrefill = remotefiles.Fetch
 	}
-	prefill, err := openin.New(db, projectService, openin.Config{
+	a.prefill, err = openin.New(a.db, a.projectService, openin.Config{
 		PublicURL: os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"), Fetch: fetchPrefill,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("configure Open in Overleaf: %w", err)
+		return fmt.Errorf("configure Open in Overleaf: %w", err)
 	}
-	prefill.Register(router)
-	gitBridgeEnabled := os.Getenv("SYNTROFIC_TEX_ENABLE_GIT_BRIDGE") == "true"
-	gitTokens := gitaccess.New(db, gitBridgeEnabled)
-	gitTokens.Register(router)
-	var downloadKey []byte
-	if gitBridgeEnabled {
-		downloadKey, err = projectmcp.ParseDownloadKey(os.Getenv("SYNTROFIC_TEX_MCP_DOWNLOAD_KEY"))
+	a.prefill.Register(a.router)
+	return nil
+}
+
+func (a *productApp) initIntegrations() error {
+	a.gitTokens = gitaccess.New(a.db, a.gitBridgeEnabled)
+	a.gitTokens.Register(a.router)
+	if a.gitBridgeEnabled {
+		downloadKey, err := projectmcp.ParseDownloadKey(os.Getenv("SYNTROFIC_TEX_MCP_DOWNLOAD_KEY"))
 		if err != nil {
-			return nil, fmt.Errorf("configure project MCP downloads: %w", err)
+			return fmt.Errorf("configure project MCP downloads: %w", err)
 		}
+		a.downloadKey = downloadKey
 		authenticate := func(ctx context.Context, token string) (string, error) {
-			user, err := gitTokens.Authenticate(ctx, token)
+			user, err := a.gitTokens.Authenticate(ctx, token)
 			if errors.Is(err, gitaccess.ErrUnauthorized) {
 				return "", gitbridge.ErrForbidden
 			}
 			return user, err
 		}
-		bridge, err := gitbridge.New(os.Getenv("SYNTROFIC_TEX_GIT_BRIDGE_DIR"),
-			authenticate, projectGit)
+		bridge, err := gitbridge.New(os.Getenv("SYNTROFIC_TEX_GIT_BRIDGE_DIR"), authenticate, a.projectGit)
 		if err != nil {
-			return nil, fmt.Errorf("configure Git bridge: %w", err)
+			return fmt.Errorf("configure Git bridge: %w", err)
 		}
-		bridge.Register(router)
+		bridge.Register(a.router)
 	}
-	referenceService, err := references.New(db, projectService, references.Config{
+
+	var err error
+	a.referenceService, err = references.New(a.db, a.projectService, references.Config{
 		PublicURL:     os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"),
 		EncryptionKey: os.Getenv("SYNTROFIC_TEX_REFERENCES_KEY"),
 		Zotero: references.OAuthClient{
@@ -143,218 +222,240 @@ func newProductWithClients(ctx context.Context, db *sql.DB, clients productInteg
 		Mendeley: references.OAuthClient{
 			ID: os.Getenv("SYNTROFIC_TEX_MENDELEY_CLIENT_ID"), Secret: os.Getenv("SYNTROFIC_TEX_MENDELEY_CLIENT_SECRET"),
 		},
-		HTTPClient: connections.HTTPClient(connstats.References, clients.references),
+		HTTPClient: a.connections.HTTPClient(connstats.References, a.clients.references),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("configure reference integrations: %w", err)
+		return fmt.Errorf("configure reference integrations: %w", err)
 	}
-	referenceService.Register(router)
-	remoteGit, err := newRemoteGit(db, projectGit, connections.HTTPClient(connstats.RemoteGit, nil))
+	a.referenceService.Register(a.router)
+
+	remoteGit, err := newRemoteGit(a.db, a.projectGit, a.connections.HTTPClient(connstats.RemoteGit, nil))
 	if err != nil {
-		return nil, fmt.Errorf("configure remote Git synchronization: %w", err)
+		return fmt.Errorf("configure remote Git synchronization: %w", err)
 	}
-	dropbox, err := newDropbox(db, projectService, projectGit, connections.HTTPClient(connstats.Dropbox, clients.dropbox))
+	a.dropbox, err = newDropbox(a.db, a.projectService, a.projectGit, a.connections.HTTPClient(connstats.Dropbox, a.clients.dropbox))
 	if err != nil {
-		return nil, fmt.Errorf("configure Dropbox: %w", err)
+		return fmt.Errorf("configure Dropbox: %w", err)
 	}
-	if dropbox != nil {
-		dropbox.SetNotifier(notificationService.Create)
+	if a.dropbox != nil {
+		a.dropbox.SetNotifier(a.notificationService.Create)
 	}
-	ai, err := newWorkbench(db, connections.HTTPClient(connstats.AI, nil))
+
+	a.ai, err = newWorkbench(a.db, a.connections.HTTPClient(connstats.AI, nil))
 	if err != nil {
-		return nil, fmt.Errorf("configure AI workbench: %w", err)
+		return fmt.Errorf("configure AI workbench: %w", err)
 	}
-	ai.Register(router)
-	registerErrorAssistant(router, db, projectService, ai)
-	canUseWorkbench := func(ctx context.Context, user string) (bool, error) {
-		if !ai.Configured() {
+	a.ai.Register(a.router)
+	registerErrorAssistant(a.router, a.db, a.projectService, a.ai)
+	a.canUseWorkbench = func(ctx context.Context, user string) (bool, error) {
+		if !a.ai.Configured() {
 			return false, nil
 		}
-		access, err := ai.Access(ctx, user)
+		access, err := a.ai.Access(ctx, user)
 		return access.Allowed, err
 	}
+
 	features := map[string]bool{
-		"ai": false, "githubSync": false, "gitlabSync": false, "giteaSync": false, "dropbox": dropbox != nil,
-		"zotero": referenceService.Enabled(references.Zotero), "mendeley": referenceService.Enabled(references.Mendeley),
-		"gitBridge": gitBridgeEnabled,
+		"ai": false, "githubSync": false, "gitlabSync": false, "giteaSync": false, "dropbox": a.dropbox != nil,
+		"zotero": a.referenceService.Enabled(references.Zotero), "mendeley": a.referenceService.Enabled(references.Mendeley),
+		"gitBridge": a.gitBridgeEnabled,
 	}
-	var remoteGitURLs map[string]string
 	if remoteGit != nil {
-		remoteGit.Register(router)
-		remoteGitURLs = make(map[string]string)
+		remoteGit.Register(a.router)
+		a.remoteGitURLs = make(map[string]string)
 		for _, name := range []string{remotesync.GitHub, remotesync.GitLab, remotesync.Gitea} {
 			features[name+"Sync"] = remoteGit.Enabled(name)
-			remoteGitURLs[name] = remoteGit.URL(name)
+			a.remoteGitURLs[name] = remoteGit.URL(name)
 		}
 	} else {
-		remotesync.RegisterUnlinkOnly(router, db, projectGit)
+		remotesync.RegisterUnlinkOnly(a.router, a.db, a.projectGit)
 	}
-	if dropbox != nil {
-		dropbox.Register(router)
+	if a.dropbox != nil {
+		a.dropbox.Register(a.router)
 	} else {
-		dropboxsync.RegisterUnlinkOnly(router, db)
+		dropboxsync.RegisterUnlinkOnly(a.router, a.db)
 	}
-	registerMessages(router, db, userID, features, canUseWorkbench)
-	collaboration.Register(router, documents, projectService, userID)
-	review := annotations.New(db, liveEditor.PublishReviewEvent)
-	review.SetTrackedChanges(documents, projectService.LockProjectEvents, liveEditor.PublishTrackedChanges)
-	liveEditor.SetReview(review)
-	liveEditor.Register(router)
-	review.Register(router)
-	projectChat := chat.New(db, liveEditor.PublishProjectEvent)
-	projectChat.Register(router)
-	projectHistory := history.New(db, projectService, liveEditor.PublishProjectEvent)
-	projectHistory.Register(router)
-	compilations, err := compilejobs.New(db, projectService)
+	registerMessages(a.router, a.db, a.userID, features, a.canUseWorkbench)
+	return nil
+}
+
+func (a *productApp) initEditorAndCompile() error {
+	collaboration.Register(a.router, a.documents, a.projectService, a.userID)
+	a.review = annotations.New(a.db, a.liveEditor.PublishReviewEvent)
+	a.review.SetTrackedChanges(a.documents, a.projectService.LockProjectEvents, a.liveEditor.PublishTrackedChanges)
+	a.liveEditor.SetReview(a.review)
+	a.liveEditor.Register(a.router)
+	a.review.Register(a.router)
+
+	a.projectChat = chat.New(a.db, a.liveEditor.PublishProjectEvent)
+	a.projectChat.Register(a.router)
+	a.projectHistory = history.New(a.db, a.projectService, a.liveEditor.PublishProjectEvent)
+	a.projectHistory.Register(a.router)
+
+	compilations, err := compilejobs.New(a.db, a.projectService)
 	if err != nil {
-		return nil, fmt.Errorf("configure compile service: %w", err)
+		return fmt.Errorf("configure compile service: %w", err)
 	}
-	compilations.Register(router)
-	if err := referenceService.ConfigureLinkedFiles(os.Getenv("SYNTROFIC_TEX_LINKED_FILE_TYPES"), compilations, clients.linkedFileFetch); err != nil {
-		return nil, fmt.Errorf("configure linked files: %w", err)
+	a.compilations = compilations
+	a.compilations.Register(a.router)
+	if err := a.referenceService.ConfigureLinkedFiles(os.Getenv("SYNTROFIC_TEX_LINKED_FILE_TYPES"), a.compilations, a.clients.linkedFileFetch); err != nil {
+		return fmt.Errorf("configure linked files: %w", err)
 	}
 	if pandocConversionsEnabled() {
-		compilations.RegisterDocumentConversions(router)
+		a.compilations.RegisterDocumentConversions(a.router)
 	}
 	if pythonRunsEnabled() {
-		compilations.EnablePython()
-		compilations.RegisterPython(router)
+		a.compilations.EnablePython()
+		a.compilations.RegisterPython(a.router)
 	}
-	var gallery *templates.Service
+	return nil
+}
+
+func (a *productApp) initAdminAndTemplates() error {
 	templateManagers := os.Getenv("SYNTROFIC_TEX_TEMPLATE_MANAGER_IDS")
 	if templateManagers != "" || os.Getenv("SYNTROFIC_TEX_ENABLE_TEMPLATES") == "true" {
 		mergedManagers := strings.TrimSpace(templateManagers + "," + os.Getenv("SYNTROFIC_TEX_ADMIN_USER_IDS"))
-		gallery, err = templates.New(db, projectService, compilations.TemplateBuild, compilations.RenderTemplatePreviews,
+		gallery, err := templates.New(a.db, a.projectService, a.compilations.TemplateBuild, a.compilations.RenderTemplatePreviews,
 			mergedManagers, os.Getenv("SYNTROFIC_TEX_TEMPLATE_CATEGORIES"))
 		if err != nil {
-			return nil, fmt.Errorf("configure template gallery: %w", err)
+			return fmt.Errorf("configure template gallery: %w", err)
 		}
-		gallery.Register(router)
+		a.gallery = gallery
+		a.gallery.Register(a.router)
 	}
 
-	admins, err := newAdmin(db, projectService, ai, gallery, projectHistory, siteOperations, liveEditor.SignalEditorMaintenance,
-		func() []connstats.Group { return connections.Snapshot(liveEditor.ActiveConnections()) })
+	admins, err := newAdmin(a.db, a.projectService, a.ai, a.gallery, a.projectHistory, a.siteOperations, a.liveEditor.SignalEditorMaintenance,
+		func() []connstats.Group { return a.connections.Snapshot(a.liveEditor.ActiveConnections()) })
 	if err != nil {
-		return nil, fmt.Errorf("configure site administration: %w", err)
+		return fmt.Errorf("configure site administration: %w", err)
 	}
 	if admins != nil {
-		admins.Register(router)
+		a.admins = admins
+		a.admins.Register(a.router)
 	}
-	csrf := func(r *http.Request) string { return auth.CSRFToken(r.Context()) }
-	var maintenancePage http.Handler
-	if frontendDir != "" {
-		pages, err := webpages.New(frontendDir, func(r *http.Request) (webpages.User, bool) {
-			u, ok := auth.CurrentUser(r.Context())
-			return webpages.User{
-				ID: u.ID, Email: u.Email, FirstName: u.FirstName, LastName: u.LastName,
-			}, ok
-		}, csrf)
-		if err != nil {
-			return nil, fmt.Errorf("configure upstream pages: %w", err)
-		}
-		opts := webpages.Options{
-			PandocConversions: pandocConversionsEnabled(),
-			PythonEnabled:     pythonRunsEnabled(),
-			GitBridgeEnabled:  gitBridgeEnabled,
-			PublicURL:         os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"),
-			ReferenceAccounts: referenceService.Linked,
-			LinkedFiles: webpages.LinkedFileFeatures{
-				URL:           referenceService.LinkedFileEnabled(references.LinkedURL),
-				ProjectFile:   referenceService.LinkedFileEnabled(references.LinkedProjectFile),
-				ProjectOutput: referenceService.LinkedFileEnabled(references.LinkedProjectOutput),
-			},
-			ProjectTags: projectService.ListTags,
-			Notifications: func(ctx context.Context, user string) (string, error) {
-				items, err := notificationService.List(ctx, user)
-				if err != nil {
-					return "", err
-				}
-				encoded, err := json.Marshal(items)
-				return string(encoded), err
-			},
-			WorkbenchAccess: canUseWorkbench,
-			SymbolPalette: func(ctx context.Context, user string) (bool, error) {
-				eff, err := accountfeatures.ForUser(ctx, db, user, accountfeatures.DefaultCompileTimeout)
-				return eff.SymbolPalette, err
-			},
-			RemoteGitURLs: remoteGitURLs,
-		}
-		if dropbox != nil {
-			opts.DropboxAppName = dropbox.AppName()
-			opts.DropboxFlash = func(ctx context.Context, user string) (webpages.DropboxFlash, error) {
-				flash, err := dropbox.TakeFlash(ctx, user)
-				return webpages.DropboxFlash{Key: flash.Key, Detail: flash.Detail, Success: flash.Success}, err
-			}
-		}
-		pages.Configure(opts)
-		if admins != nil {
-			if err := registerAdminPages(router, pages, admins); err != nil {
-				return nil, fmt.Errorf("configure original admin pages: %w", err)
-			}
-		}
-		if err := pages.RegisterPreferences(router, userPreferences.Load); err != nil {
-			return nil, fmt.Errorf("configure upstream preferences: %w", err)
-		}
-		if err := pages.RegisterAccountSessions(router, identity); err != nil {
-			return nil, fmt.Errorf("configure upstream account sessions: %w", err)
-		}
-		if err := pages.RegisterOpenInOverleaf(router, prefill); err != nil {
-			return nil, fmt.Errorf("configure original project import pages: %w", err)
-		}
-		if err := registerLearnPages(router, pages, clients.learnFetch); err != nil {
-			return nil, fmt.Errorf("configure original documentation pages: %w", err)
-		}
-		maintenancePage, err = pages.MaintenancePage()
-		if err != nil {
-			return nil, fmt.Errorf("configure the maintenance page: %w", err)
-		}
-		pages.Register(router)
-		if err := pages.RegisterEditor(router, projectService.OpenProject, identity.RecordEditorActivity); err != nil {
-			return nil, fmt.Errorf("configure upstream editor: %w", err)
-		}
-		if err := pages.RegisterInvitations(router, projectService); err != nil {
-			return nil, fmt.Errorf("configure upstream invitation pages: %w", err)
-		}
-		if gallery != nil {
-			if err := pages.RegisterTemplates(router, gallery); err != nil {
-				return nil, fmt.Errorf("configure upstream template pages: %w", err)
-			}
-		}
-	}
+	return nil
+}
 
-	if err := startProjectTrashMaintenance(ctx, projectService); err != nil {
-		return nil, err
+func (a *productApp) initWebPages(frontendDir string) error {
+	pages, err := webpages.New(frontendDir, func(r *http.Request) (webpages.User, bool) {
+		u, ok := auth.CurrentUser(r.Context())
+		return webpages.User{
+			ID: u.ID, Email: u.Email, FirstName: u.FirstName, LastName: u.LastName,
+		}, ok
+	}, a.csrf)
+	if err != nil {
+		return fmt.Errorf("configure upstream pages: %w", err)
 	}
-	if dropbox != nil {
-		go dropbox.Run(ctx)
+	opts := webpages.Options{
+		PandocConversions: pandocConversionsEnabled(),
+		PythonEnabled:     pythonRunsEnabled(),
+		GitBridgeEnabled:  a.gitBridgeEnabled,
+		PublicURL:         os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"),
+		ReferenceAccounts: a.referenceService.Linked,
+		LinkedFiles: webpages.LinkedFileFeatures{
+			URL:           a.referenceService.LinkedFileEnabled(references.LinkedURL),
+			ProjectFile:   a.referenceService.LinkedFileEnabled(references.LinkedProjectFile),
+			ProjectOutput: a.referenceService.LinkedFileEnabled(references.LinkedProjectOutput),
+		},
+		ProjectTags: a.projectService.ListTags,
+		Notifications: func(ctx context.Context, user string) (string, error) {
+			items, err := a.notificationService.List(ctx, user)
+			if err != nil {
+				return "", err
+			}
+			encoded, err := json.Marshal(items)
+			return string(encoded), err
+		},
+		WorkbenchAccess: a.canUseWorkbench,
+		SymbolPalette: func(ctx context.Context, user string) (bool, error) {
+			eff, err := accountfeatures.ForUser(ctx, a.db, user, accountfeatures.DefaultCompileTimeout)
+			return eff.SymbolPalette, err
+		},
+		RemoteGitURLs: a.remoteGitURLs,
 	}
-	go prefill.Run(ctx)
-	liveEditor.ConfigureMaintenance(siteOperations)
-	liveEditor.ConfigureCluster(db, os.Getenv("SYNTROFIC_TEX_DATABASE_URL"))
+	if a.dropbox != nil {
+		opts.DropboxAppName = a.dropbox.AppName()
+		opts.DropboxFlash = func(ctx context.Context, user string) (webpages.DropboxFlash, error) {
+			flash, err := a.dropbox.TakeFlash(ctx, user)
+			return webpages.DropboxFlash{Key: flash.Key, Detail: flash.Detail, Success: flash.Success}, err
+		}
+	}
+	pages.Configure(opts)
+
+	if a.admins != nil {
+		if err := registerAdminPages(a.router, pages, a.admins); err != nil {
+			return fmt.Errorf("configure original admin pages: %w", err)
+		}
+	}
+	if err := pages.RegisterPreferences(a.router, a.userPreferences.Load); err != nil {
+		return fmt.Errorf("configure upstream preferences: %w", err)
+	}
+	if err := pages.RegisterAccountSessions(a.router, a.identity); err != nil {
+		return fmt.Errorf("configure upstream account sessions: %w", err)
+	}
+	if err := pages.RegisterOpenInOverleaf(a.router, a.prefill); err != nil {
+		return fmt.Errorf("configure original project import pages: %w", err)
+	}
+	if err := registerLearnPages(a.router, pages, a.clients.learnFetch); err != nil {
+		return fmt.Errorf("configure original documentation pages: %w", err)
+	}
+	a.maintenancePage, err = pages.MaintenancePage()
+	if err != nil {
+		return fmt.Errorf("configure the maintenance page: %w", err)
+	}
+	pages.Register(a.router)
+	if err := pages.RegisterEditor(a.router, a.projectService.OpenProject, a.identity.RecordEditorActivity); err != nil {
+		return fmt.Errorf("configure upstream editor: %w", err)
+	}
+	if err := pages.RegisterInvitations(a.router, a.projectService); err != nil {
+		return fmt.Errorf("configure upstream invitation pages: %w", err)
+	}
+	if a.gallery != nil {
+		if err := pages.RegisterTemplates(a.router, a.gallery); err != nil {
+			return fmt.Errorf("configure upstream template pages: %w", err)
+		}
+	}
+	return nil
+}
+
+func (a *productApp) startBackgroundWorkers(ctx context.Context) error {
+	if err := startProjectTrashMaintenance(ctx, a.projectService); err != nil {
+		return err
+	}
+	if a.dropbox != nil {
+		go a.dropbox.Run(ctx)
+	}
+	go a.prefill.Run(ctx)
+	a.liveEditor.ConfigureMaintenance(a.siteOperations)
+	a.liveEditor.ConfigureCluster(a.db, os.Getenv("SYNTROFIC_TEX_DATABASE_URL"))
+	return nil
+}
+
+func (a *productApp) buildHandler() http.Handler {
 	browserCSRF := func(r *http.Request) string {
 		if r.Method == http.MethodPost && r.URL.Path == "/docs" {
 			return "" // The external form stages requests. The resume form checks CSRF itself.
 		}
-		return csrf(r)
+		return a.csrf(r)
 	}
-	webRoutes := siteOperations.Guard(httpapp.ProtectSessionWrites(browserCSRF, router), identity.CallbackPath(), maintenancePage)
-	browser := identity.Middleware(projectService.GuestMiddleware(webRoutes))
-	if !gitBridgeEnabled {
-		return browser, nil
+	webRoutes := a.siteOperations.Guard(httpapp.ProtectSessionWrites(browserCSRF, a.router), a.identity.CallbackPath(), a.maintenancePage)
+	browser := a.identity.Middleware(a.projectService.GuestMiddleware(webRoutes))
+	if !a.gitBridgeEnabled {
+		return browser
 	}
 	public := http.NewServeMux()
 	public.Handle("/", browser)
 	mcpConfig := projectmcp.Config{
-		PublicURL: os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"), DownloadKey: downloadKey,
-		EditorOpen: siteOperations.EditorOpen,
-		Projects:   projectService, Documents: documents, Review: review, History: projectHistory,
-		Chat: projectChat, Compile: compilations,
+		PublicURL: os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"), DownloadKey: a.downloadKey,
+		EditorOpen: a.siteOperations.EditorOpen,
+		Projects:   a.projectService, Documents: a.documents, Review: a.review, History: a.projectHistory,
+		Chat: a.projectChat, Compile: a.compilations,
 	}
-	if admins != nil {
-		mcpConfig.IsAdmin = admins.IsAdmin
+	if a.admins != nil {
+		mcpConfig.IsAdmin = a.admins.IsAdmin
 	}
-	projectmcp.New(db, gitTokens, mcpConfig).Register(public)
-	return public, nil
+	projectmcp.New(a.db, a.gitTokens, mcpConfig).Register(public)
+	return public
 }
 
 func newProjects(db *sql.DB) (*projects.Service, error) {
