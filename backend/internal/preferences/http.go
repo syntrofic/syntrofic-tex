@@ -12,6 +12,12 @@ import (
 	"strings"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+)
+
+const (
+	maxWordBytes           = 256
+	maxReferenceGroupCount = 500
 )
 
 func (s *Service) Register(mux *http.ServeMux) {
@@ -26,8 +32,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 
 func (s *Service) personalInfo(w http.ResponseWriter, r *http.Request, _ string) {
 	user, _ := auth.CurrentUser(r.Context())
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{
+	_ = httpapp.WriteJSON(w, http.StatusOK, map[string]string{
 		"id":         user.ID,
 		"email":      user.Email,
 		"first_name": user.FirstName,
@@ -36,6 +41,7 @@ func (s *Service) personalInfo(w http.ResponseWriter, r *http.Request, _ string)
 }
 
 func (s *Service) updateLocaleForm(w http.ResponseWriter, r *http.Request, user string) {
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "invalid locale form", http.StatusBadRequest)
 		return
@@ -120,8 +126,8 @@ func (s *Service) setWord(w http.ResponseWriter, r *http.Request, user string, l
 	var input struct {
 		Word string `json:"word"`
 	}
-	if err := decodeBody(w, r, maxDictionarySize+1024, &input); err != nil ||
-		input.Word == "" || strings.ContainsRune(input.Word, 0) || len(input.Word) > maxDictionarySize {
+	if err := decodeBody(w, r, maxWordBytes+1024, &input); err != nil ||
+		input.Word == "" || strings.ContainsRune(input.Word, 0) || len(input.Word) > maxWordBytes {
 		http.Error(w, "invalid dictionary entry", http.StatusBadRequest)
 		return
 	}
@@ -203,6 +209,15 @@ func isReferenceProvider(name string) bool {
 }
 
 func validReferenceProvider(value json.RawMessage) bool {
+	var rawFields map[string]json.RawMessage
+	if err := json.Unmarshal(value, &rawFields); err != nil || rawFields == nil {
+		return false
+	}
+	for _, fieldVal := range rawFields {
+		if bytes.Equal(bytes.TrimSpace(fieldVal), []byte("null")) {
+			return false
+		}
+	}
 	decoder := json.NewDecoder(bytes.NewReader(value))
 	decoder.DisallowUnknownFields()
 	var provider struct {
@@ -212,7 +227,10 @@ func validReferenceProvider(value json.RawMessage) bool {
 			ID string `json:"id"`
 		} `json:"groups"`
 	}
-	if err := decoder.Decode(&provider); err != nil {
+	if err := decoder.Decode(&provider); err != nil || decoder.Decode(new(any)) != io.EOF {
+		return false
+	}
+	if len(provider.Groups) > maxReferenceGroupCount {
 		return false
 	}
 	for _, group := range provider.Groups {

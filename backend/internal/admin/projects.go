@@ -310,7 +310,7 @@ func readProjectEntries(ctx context.Context, tx *sql.Tx, id string, result *Proj
 		UNION ALL
 		SELECT e.id,e.kind,e.created_at,t.path || '/' || e.name,t.depth+1
 		  FROM syntrofic_tex.project_entries e JOIN tree t ON t.id=e.parent_id WHERE e.project_id=$1
-	) SELECT t.id,t.kind,t.path,t.created_at,coalesce(octet_length(e.body),octet_length(a.content),0)
+	) SELECT t.id,t.kind,t.path,t.created_at,coalesce(octet_length(e.body),a.byte_size,octet_length(a.content),0)
 	    FROM tree t JOIN syntrofic_tex.project_entries e ON e.project_id=$1 AND e.id=t.id
 	    LEFT JOIN syntrofic_tex.project_attachments a ON a.project_id=$1 AND a.entry_id=t.id
 	    WHERE t.depth>0 ORDER BY t.path`, id)

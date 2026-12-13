@@ -108,9 +108,16 @@ func TestOIDCWithPostgres(t *testing.T) {
 	request(t, browserA, http.MethodPost, app.URL+"/logout", nil, nil, http.StatusForbidden)
 	form := url.Values{"_csrf": {csrf}}
 	request(t, browserA, http.MethodPost, app.URL+"/logout", strings.NewReader(form.Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, http.StatusSeeOther)
+	staleLogoutBrowser := newMockBrowser(t)
+	staleLogoutBrowser.Jar.SetCookies(base, cookies)
+	request(t, staleLogoutBrowser, http.MethodPost, app.URL+"/logout", nil, nil, http.StatusSeeOther)
+
 	newBrowser := newMockBrowser(t)
 	newBrowser.Jar.SetCookies(base, cookies)
 	request(t, newBrowser, http.MethodGet, app.URL+"/whoami", nil, nil, http.StatusUnauthorized)
+	if len(newBrowser.Jar.Cookies(base)) != 0 {
+		t.Fatal("expected Middleware to clear stale revoked session cookie")
+	}
 	loginA = startMockLogin(t, browserA, cfg, "/project")
 	request(t, browserA, http.MethodGet, issuer.callback(loginA, "first-subject", loginA.Get("nonce")), nil, nil, http.StatusSeeOther)
 	userAfter, csrfAfter := currentMockUser(t, browserA, app.URL)

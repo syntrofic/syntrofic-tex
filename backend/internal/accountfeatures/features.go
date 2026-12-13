@@ -9,6 +9,7 @@ import (
 const (
 	DefaultCompileTimeout = 180
 	MaxCompileTimeout     = 600
+	MaxCollaborators      = 10000
 )
 
 type Effective struct {

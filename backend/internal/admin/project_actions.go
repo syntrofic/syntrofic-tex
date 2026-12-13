@@ -119,7 +119,14 @@ func (s *Service) downloadProjectZIPHTTP(w http.ResponseWriter, r *http.Request)
 		writeAdminError(w, mapProjectError(err))
 		return
 	}
-	_ = postgres.RecordAudit(r.Context(), s.db, "project", projectID, "admin-download-project-zip", actor.ID, actor.Email, auth.ClientIP(r), nil)
+	ip := auth.ClientIPFromContext(r.Context())
+	if ip == "" {
+		ip = auth.ClientIP(r)
+	}
+	if err := postgres.RecordAudit(r.Context(), s.db, "project", projectID, "admin-download-project-zip", actor.ID, actor.Email, ip, nil); err != nil {
+		writeAdminError(w, err)
+		return
+	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Accel-Buffering", "no")

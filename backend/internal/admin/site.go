@@ -124,8 +124,10 @@ func (s *Service) postAnnouncement(r *http.Request, actor auth.User) error {
 		if values := r.PostForm["content"]; len(values) == 1 {
 			content = &values[0]
 		}
+	default:
+		return errBadRequest
 	}
-	if content == nil || strings.ContainsRune(*content, 0) || !utf8.ValidString(*content) {
+	if content == nil || strings.TrimSpace(*content) == "" || len(*content) > 16384 || strings.ContainsRune(*content, 0) || !utf8.ValidString(*content) {
 		return errBadRequest
 	}
 	return s.updateSite(r.Context(), actor, "post-system-message", func(tx *sql.Tx) (any, error) {
@@ -169,6 +171,13 @@ func (s *Service) closeEditor(r *http.Request, actor auth.User) error {
 				return errBadRequest
 			}
 			open = values[0] == "true"
+		}
+	default:
+		if r.Body != nil {
+			var extra [1]byte
+			if n, _ := r.Body.Read(extra[:]); n > 0 {
+				return errBadRequest
+			}
 		}
 	}
 	return s.setEditor(r.Context(), actor, open)

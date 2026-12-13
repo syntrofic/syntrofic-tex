@@ -95,3 +95,25 @@ func TestSourceRoutesStayOutsideTheApplication(t *testing.T) {
 		t.Fatalf("health status %d", health.Code)
 	}
 }
+
+func TestServeGracefulShutdownAndNilLogger(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- Serve(ctx, "127.0.0.1:0", NewHandler(func(context.Context) error { return nil }, nil, nil), nil)
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Serve returned error on graceful shutdown: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve did not shut down after context cancellation")
+	}
+}

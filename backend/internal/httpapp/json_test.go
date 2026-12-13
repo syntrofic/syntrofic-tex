@@ -32,6 +32,19 @@ func TestWriteAndReadJSON(t *testing.T) {
 	if err := ReadJSON(httptest.NewRecorder(), huge, 32, &parsed); err == nil {
 		t.Fatal("expected oversized JSON error")
 	}
+
+	defaultCapped := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"ok":"`+strings.Repeat("x", defaultMaxJSONBytes+64)+`"}`))
+	if err := ReadJSON(httptest.NewRecorder(), defaultCapped, 0, &parsed); err == nil {
+		t.Fatal("expected ReadJSON(maxBytes=0) to enforce default size cap")
+	}
+
+	badRec := httptest.NewRecorder()
+	if err := WriteJSON(badRec, http.StatusOK, make(chan int)); err == nil {
+		t.Fatal("expected WriteJSON to fail on unmarshalable value")
+	}
+	if badRec.Flushed {
+		t.Fatal("WriteJSON committed HTTP response header on marshal failure")
+	}
 }
 
 func TestPublicOrigin(t *testing.T) {
@@ -41,8 +54,11 @@ func TestPublicOrigin(t *testing.T) {
 	}{
 		{"https://tex.example.com", "https://tex.example.com"},
 		{"https://tex.example.com/", "https://tex.example.com"},
+		{"https://tex.example.com:8443/", "https://tex.example.com:8443"},
 		{"http://localhost:8080/", "http://localhost:8080"},
+		{"http://LOCALHOST:8080/", "http://LOCALHOST:8080"},
 		{"http://127.0.0.1:3000", "http://127.0.0.1:3000"},
+		{"http://[::1]:3000/", "http://[::1]:3000"},
 	} {
 		got, err := PublicOrigin(tc.raw)
 		if err != nil || got != tc.want {
@@ -52,9 +68,54 @@ func TestPublicOrigin(t *testing.T) {
 	if _, err := PublicOrigin("http://tex.example.com"); !errors.Is(err, ErrInsecureOrigin) {
 		t.Fatalf("expected ErrInsecureOrigin, got %v", err)
 	}
-	for _, bad := range []string{"https://tex.example.com/sub", "https://u@tex.example.com", "https://tex.example.com?a=1", "not-a-url"} {
+	for _, bad := range []string{
+		"https://tex.example.com/sub",
+		"https://u@tex.example.com",
+		"https://tex.example.com?a=1",
+		"https://tex.example.com#",
+		"https://tex.example.com:",
+		"https://tex.example.com:0",
+		"https://tex.example.com:99999",
+		"https:opaque@example.com",
+		"not-a-url",
+	} {
 		if _, err := PublicOrigin(bad); !errors.Is(err, ErrInvalidOrigin) {
 			t.Fatalf("PublicOrigin(%q) = %v, want ErrInvalidOrigin", bad, err)
 		}
+	}
+}
+
+func TestClientIP(t *testing.T) {
+	if got := ClientIP(nil); got != "" {
+		t.Fatalf("ClientIP(nil) = %q", got)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "10.0.0.2:12345"
+	req.Header.Add("X-Forwarded-For", "1.2.3.4")
+	req.Header.Add("X-Forwarded-For", "198.51.100.77, 10.0.0.1")
+
+	t.Setenv("SYNTROFIC_TEX_TRUST_PROXY", "")
+	if got := ClientIP(req); got != "10.0.0.2" {
+		t.Fatalf("untrusted proxy ClientIP = %q, want 10.0.0.2", got)
+	}
+
+	t.Setenv("SYNTROFIC_TEX_TRUST_PROXY", "true")
+	if got := ClientIP(req); got != "198.51.100.77" {
+		t.Fatalf("anti-spoof multi-header XFF ClientIP = %q, want 198.51.100.77", got)
+	}
+
+	badLeft := httptest.NewRequest(http.MethodGet, "/", nil)
+	badLeft.RemoteAddr = "127.0.0.1:4444"
+	badLeft.Header.Set("X-Forwarded-For", "not-an-ip, 203.0.113.42")
+	if got := ClientIP(badLeft); got != "203.0.113.42" {
+		t.Fatalf("malformed leftmost XFF ClientIP = %q, want 203.0.113.42", got)
+	}
+
+	realIPReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	realIPReq.RemoteAddr = "127.0.0.1:4444"
+	realIPReq.Header.Set("X-Real-IP", "203.0.113.88")
+	if got := ClientIP(realIPReq); got != "203.0.113.88" {
+		t.Fatalf("X-Real-IP fallback = %q, want 203.0.113.88", got)
 	}
 }

@@ -25,11 +25,12 @@ const (
 	// scripts/archive-source.sh writes the same sentence.
 	AttributionSentence = "Syntrofic TeX is a modified version of Ayakaleaf Pro pro-v6.3.4 and is licensed under AGPL-3.0."
 
-	markerName                = "REVISION"
-	attributionName           = "ATTRIBUTION"
-	maxArchiveBytes     int64 = 512 << 20
-	maxMarkerBytes            = 64
-	maxAttributionBytes       = 4096
+	markerName                    = "REVISION"
+	attributionName               = "ATTRIBUTION"
+	maxArchiveBytes         int64 = 512 << 20
+	maxDecompressedBytes    int64 = 2 << 30
+	maxMarkerBytes                = 64
+	maxAttributionBytes           = 4096
 )
 
 // Offer is a read-only corresponding-source archive for one revision.
@@ -117,7 +118,7 @@ func (o *Offer) serveArchive(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !os.SameFile(o.info, info) || info.Size() != o.info.Size() {
+	if err != nil || !os.SameFile(o.info, info) || info.Size() != o.info.Size() || !info.ModTime().Equal(o.info.ModTime()) {
 		http.Error(w, "corresponding source archive changed", http.StatusServiceUnavailable)
 		return
 	}
@@ -154,7 +155,7 @@ func validateArchive(reader io.Reader, revision string) error {
 		return fmt.Errorf("read source archive gzip: %w", err)
 	}
 	defer gzipReader.Close()
-	archive := tar.NewReader(gzipReader)
+	archive := tar.NewReader(io.LimitReader(gzipReader, maxDecompressedBytes))
 	sawRevision := false
 	sawAttribution := false
 	for {
@@ -166,7 +167,11 @@ func validateArchive(reader io.Reader, revision string) error {
 			return fmt.Errorf("read source archive: %w", err)
 		}
 		name := header.Name
-		if !allowedName(name) || rejectedName(name) {
+		checkName := name
+		if header.Typeflag == tar.TypeDir {
+			checkName = strings.TrimSuffix(name, "/")
+		}
+		if !allowedName(checkName) || rejectedName(checkName) {
 			return fmt.Errorf("source archive member %q is not allowed", name)
 		}
 		switch header.Typeflag {
@@ -247,7 +252,7 @@ func rejectedName(name string) bool {
 		return true
 	case strings.HasSuffix(lower, ".key"), strings.HasSuffix(lower, ".p12"), strings.HasSuffix(lower, ".pfx"):
 		return true
-	case lower == "saml-key.pem", lower == "id_rsa", lower == "id_dsa", lower == "credentials.json":
+	case lower == "saml-key.pem", lower == "id_rsa", lower == "id_dsa", lower == "id_ed25519", lower == "id_ecdsa", lower == "credentials.json":
 		return true
 	default:
 		return false

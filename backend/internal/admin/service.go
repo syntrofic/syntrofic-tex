@@ -113,7 +113,8 @@ func (s *Service) api(write bool, handle endpoint) http.HandlerFunc {
 		user, err := s.requireAdmin(r.Context())
 		if err == nil && write {
 			expected := auth.CSRFToken(r.Context())
-			if expected == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(expected)) != 1 {
+			tokens := r.Header.Values("X-CSRF-Token")
+			if expected == "" || len(tokens) != 1 || subtle.ConstantTimeCompare([]byte(tokens[0]), []byte(expected)) != 1 {
 				err = ErrForbidden
 			}
 		}

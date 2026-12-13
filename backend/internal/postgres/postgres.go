@@ -115,7 +115,8 @@ func backfillTemplateImageRefs(ctx context.Context, db *sql.DB) error {
 		for _, objectID := range entry.objectIDs {
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO syntrofic_tex.template_image_refs(template_id, image_object_id)
-				VALUES ($1, $2) ON CONFLICT DO NOTHING`, entry.templateID, objectID); err != nil {
+				SELECT t.id, $2 FROM syntrofic_tex.templates t WHERE t.id = $1
+				ON CONFLICT DO NOTHING`, entry.templateID, objectID); err != nil {
 				return err
 			}
 		}

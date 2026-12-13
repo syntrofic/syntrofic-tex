@@ -28,7 +28,10 @@ import (
 func TestAdminUsesCasdoorSessionAndAuditsActions(t *testing.T) {
 	dsn := os.Getenv("SYNTROFIC_TEX_TEST_ADMIN_DATABASE_URL")
 	if dsn == "" {
-		t.Skip("set SYNTROFIC_TEX_TEST_ADMIN_DATABASE_URL to a disposable PostgreSQL database")
+		dsn = os.Getenv("SYNTROFIC_TEX_TEST_DATABASE_URL")
+	}
+	if dsn == "" {
+		t.Skip("set SYNTROFIC_TEX_TEST_ADMIN_DATABASE_URL or SYNTROFIC_TEX_TEST_DATABASE_URL to a disposable PostgreSQL database")
 	}
 	ctx := t.Context()
 	db, err := postgres.Open(dsn)

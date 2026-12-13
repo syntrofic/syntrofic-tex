@@ -132,5 +132,43 @@ func TestLogoutRedirectsAndConfirmationPage(t *testing.T) {
 		if got := ClientIP(req); got != "198.51.100.42" {
 			t.Fatalf("trusted ClientIP = %q", got)
 		}
+
+		// Attacker-prepended X-Forwarded-For must not spoof the real client IP appended by the reverse proxy.
+		spoof := httptest.NewRequest(http.MethodGet, "/login", nil)
+		spoof.RemoteAddr = "10.1.0.5:4444"
+		spoof.Header.Add("X-Forwarded-For", "1.2.3.4")
+		spoof.Header.Add("X-Forwarded-For", "198.51.100.42, 10.1.0.5")
+		if got := ClientIP(spoof); got != "198.51.100.42" {
+			t.Fatalf("anti-spoof ClientIP = %q, want 198.51.100.42", got)
+		}
+	})
+
+	t.Run("POST /logout accepts empty JSON body and nosniff JSON response", func(t *testing.T) {
+		s := &Service{callbackPath: DefaultCallbackPath}
+		mux := http.NewServeMux()
+		s.Register(mux)
+
+		req := httptest.NewRequest(http.MethodPost, "/logout", strings.NewReader(""))
+		req.Header.Set("Content-Type", "Application/JSON; charset=utf-8")
+		req.Header.Set("Accept", "Application/JSON")
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		if res.Code != http.StatusOK || res.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(res.Body.String(), `"/logout"`) {
+			t.Fatalf("empty JSON POST /logout: code=%d headers=%v body=%q", res.Code, res.Header(), res.Body.String())
+		}
+
+		trailingReq := httptest.NewRequest(http.MethodPost, "/logout", strings.NewReader(`{"redirect":"/project"}{}`))
+		trailingReq.Header.Set("Content-Type", "application/json")
+		trailingRes := httptest.NewRecorder()
+		mux.ServeHTTP(trailingRes, trailingReq)
+		if trailingRes.Code != http.StatusBadRequest {
+			t.Fatalf("trailing JSON POST /logout = %d, want 400", trailingRes.Code)
+		}
+	})
+
+	t.Run("cleanClaim strips NUL and caps rune length", func(t *testing.T) {
+		if got := cleanClaim("Ada\x00Lovelace", 5); got != "AdaLo" {
+			t.Fatalf("cleanClaim = %q, want AdaLo", got)
+		}
 	})
 }

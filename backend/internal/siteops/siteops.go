@@ -87,12 +87,13 @@ type Disconnect struct {
 	Generation int64
 	IssuedAt   time.Time
 	Delay      time.Duration
+	Remaining  time.Duration
 }
 
 // RequestDisconnect increments the generation in the same transaction as the
 // command, so admissions and consumers observe a single ordered history.
 func RequestDisconnect(ctx context.Context, tx *sql.Tx, delay time.Duration) (Disconnect, error) {
-	command := Disconnect{Delay: delay}
+	command := Disconnect{Delay: delay, Remaining: delay}
 	err := tx.QueryRowContext(ctx, `
 		WITH next_generation AS (
 			UPDATE syntrofic_tex.site_editor_state
@@ -108,7 +109,9 @@ func RequestDisconnect(ctx context.Context, tx *sql.Tx, delay time.Duration) (Di
 
 func (s *Service) DisconnectsAfter(ctx context.Context, generation int64) ([]Disconnect, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT generation,issued_at,delay_ms FROM syntrofic_tex.site_editor_disconnects
+		SELECT generation,issued_at,delay_ms,
+		       greatest(0, delay_ms - (extract(epoch FROM (clock_timestamp() - issued_at)) * 1000)::bigint)
+		  FROM syntrofic_tex.site_editor_disconnects
 		 WHERE generation>$1 ORDER BY generation LIMIT 100`, generation)
 	if err != nil {
 		return nil, err
@@ -117,11 +120,12 @@ func (s *Service) DisconnectsAfter(ctx context.Context, generation int64) ([]Dis
 	var commands []Disconnect
 	for rows.Next() {
 		var item Disconnect
-		var delayMS int64
-		if err := rows.Scan(&item.Generation, &item.IssuedAt, &delayMS); err != nil {
+		var delayMS, remainingMS int64
+		if err := rows.Scan(&item.Generation, &item.IssuedAt, &delayMS, &remainingMS); err != nil {
 			return nil, err
 		}
 		item.Delay = time.Duration(delayMS) * time.Millisecond
+		item.Remaining = time.Duration(remainingMS) * time.Millisecond
 		commands = append(commands, item)
 	}
 	return commands, rows.Err()

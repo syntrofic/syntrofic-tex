@@ -56,4 +56,18 @@ func TestRoundTripAndWireCompatibility(t *testing.T) {
 	if _, err := NewFromBytes([]byte("short")); err == nil {
 		t.Fatal("expected short key to fail")
 	}
+	if _, err := NewFromBase64("not-valid-base64!!!"); err == nil {
+		t.Fatal("expected invalid base64 key to fail")
+	}
+	if _, err := NewFromBase64(base64.URLEncoding.EncodeToString(key[:])); err == nil {
+		t.Fatal("expected padded base64url key to fail")
+	}
+	var nilBox *Box
+	if _, err := nilBox.Open(sealed, aad); err != ErrInvalidKey {
+		t.Fatalf("nil Box.Open = %v, want ErrInvalidKey", err)
+	}
+	var zeroBox Box
+	if _, err := zeroBox.Open(sealed, aad); err != ErrInvalidKey {
+		t.Fatalf("zero Box.Open = %v, want ErrInvalidKey", err)
+	}
 }

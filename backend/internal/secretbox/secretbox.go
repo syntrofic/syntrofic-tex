@@ -44,12 +44,15 @@ func NewFromBase64(encoded string) (*Box, error) {
 
 // Seal encrypts and authenticates plaintext with optional associated data aad.
 func (b *Box) Seal(plaintext, aad []byte) []byte {
+	if b == nil || b.aead == nil {
+		panic("secretbox: Seal called on uninitialized Box")
+	}
 	return b.aead.Seal(nil, nil, plaintext, aad)
 }
 
 // Open decrypts and authenticates ciphertext using associated data aad.
 func (b *Box) Open(ciphertext, aad []byte) ([]byte, error) {
-	if b == nil {
+	if b == nil || b.aead == nil {
 		return nil, ErrInvalidKey
 	}
 	return b.aead.Open(nil, nil, ciphertext, aad)

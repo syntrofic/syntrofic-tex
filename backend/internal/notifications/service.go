@@ -15,9 +15,12 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 )
 
+const maxListedNotifications = 100
+
 var (
-	ErrNotFound = errors.New("not found")
-	ErrInvalid  = errors.New("invalid notification request")
+	ErrNotFound    = errors.New("not found")
+	ErrInvalid     = errors.New("invalid notification request")
+	ErrUnavailable = errors.New("notifications unavailable")
 )
 
 var projectPreferenceKeys = []string{
@@ -70,7 +73,10 @@ func filterProjectPreferences(patch map[string]bool) map[string]bool {
 }
 
 func (s *Service) Create(ctx context.Context, userID, key, templateKey string, opts map[string]any) error {
-	if s.db == nil || !objectid.Valid(userID) || key == "" || templateKey == "" {
+	if s == nil || s.db == nil {
+		return ErrUnavailable
+	}
+	if !objectid.Valid(userID) || key == "" || templateKey == "" {
 		return ErrInvalid
 	}
 	if opts == nil {
@@ -93,14 +99,18 @@ func (s *Service) Create(ctx context.Context, userID, key, templateKey string, o
 }
 
 func (s *Service) List(ctx context.Context, userID string) ([]Notification, error) {
-	if s.db == nil || !objectid.Valid(userID) {
+	if s == nil || s.db == nil {
+		return nil, ErrUnavailable
+	}
+	if !objectid.Valid(userID) {
 		return []Notification{}, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, key, template_key, message_opts, hide_html, created_at
 		  FROM syntrofic_tex.notifications
 		 WHERE user_id = $1
-		 ORDER BY created_at DESC, id DESC`, userID)
+		 ORDER BY created_at DESC, id DESC
+		 LIMIT $2`, userID, maxListedNotifications)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +128,10 @@ func (s *Service) List(ctx context.Context, userID string) ([]Notification, erro
 }
 
 func (s *Service) Get(ctx context.Context, userID, id string) (Notification, error) {
-	if s.db == nil || !objectid.Valid(userID) || !objectid.Valid(id) {
+	if s == nil || s.db == nil {
+		return Notification{}, ErrUnavailable
+	}
+	if !objectid.Valid(userID) || !objectid.Valid(id) {
 		return Notification{}, ErrNotFound
 	}
 	row := s.db.QueryRowContext(ctx, `
@@ -133,7 +146,10 @@ func (s *Service) Get(ctx context.Context, userID, id string) (Notification, err
 }
 
 func (s *Service) Dismiss(ctx context.Context, userID, id string) error {
-	if s.db == nil || !objectid.Valid(userID) || !objectid.Valid(id) {
+	if s == nil || s.db == nil {
+		return ErrUnavailable
+	}
+	if !objectid.Valid(userID) || !objectid.Valid(id) {
 		return nil
 	}
 	_, err := s.db.ExecContext(ctx, `
@@ -211,7 +227,12 @@ func scanNotification(row rowScanner) (Notification, error) {
 	}
 	item.MessageOpts = map[string]any{}
 	if len(rawOpts) > 0 {
-		_ = json.Unmarshal(rawOpts, &item.MessageOpts)
+		if err := json.Unmarshal(rawOpts, &item.MessageOpts); err != nil {
+			return Notification{}, err
+		}
+		if item.MessageOpts == nil {
+			item.MessageOpts = map[string]any{}
+		}
 	}
 	if !item.HideHTML {
 		item.HTML = renderNotificationHTML(item.TemplateKey, item.MessageOpts)

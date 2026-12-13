@@ -9,16 +9,16 @@ import (
 	"encoding/json"
 	"errors"
 	"html"
-	"net"
+	"io"
+	"mime"
 	"net/http"
-	"net/netip"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"golang.org/x/oauth2"
 )
 
@@ -43,30 +43,7 @@ func CurrentUser(ctx context.Context) (User, bool) {
 }
 
 func ClientIP(r *http.Request) string {
-	if r == nil {
-		return ""
-	}
-	if os.Getenv("SYNTROFIC_TEX_TRUST_PROXY") == "true" {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first, _, _ := strings.Cut(xff, ",")
-			if addr, err := netip.ParseAddr(strings.TrimSpace(first)); err == nil {
-				return addr.String()
-			}
-		}
-		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
-			if addr, err := netip.ParseAddr(realIP); err == nil {
-				return addr.String()
-			}
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	if len(host) > 64 {
-		return host[:64]
-	}
-	return host
+	return httpapp.ClientIP(r)
 }
 
 func ClientIPFromContext(ctx context.Context) string {
@@ -129,11 +106,12 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		user, err := s.sessionUser(ctx, token)
 		cancel()
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
+			s.writeCookie(w, sessionCookie, "", -1)
+		} else if err != nil {
 			unavailable(w)
 			return
-		}
-		if err == nil {
+		} else {
 			data := sessionData{user: user, csrf: csrfToken(token), hash: tokenHash(token)}
 			r = r.WithContext(context.WithValue(r.Context(), sessionContextKey{}, data))
 		}
@@ -206,9 +184,18 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	var target string
 	var err error
-	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaType == "application/json" {
 		var body struct{ Redirect string }
-		err = json.NewDecoder(r.Body).Decode(&body)
+		decoder := json.NewDecoder(r.Body)
+		err = decoder.Decode(&body)
+		if errors.Is(err, io.EOF) {
+			err = nil
+		} else if err == nil {
+			if tailErr := decoder.Decode(new(any)); !errors.Is(tailErr, io.EOF) {
+				err = errors.New("unexpected trailing JSON data")
+			}
+		}
 		target = body.Redirect
 	} else {
 		err = r.ParseForm()
@@ -224,19 +211,33 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 			provided = r.PostForm.Get("_csrf")
 		}
 		if subtle.ConstantTimeCompare([]byte(provided), []byte(csrfToken(token))) != 1 {
-			http.Error(w, "Invalid CSRF token", http.StatusForbidden)
-			return
-		}
-		if err := s.revokeSession(r.Context(), token); err != nil {
-			unavailable(w)
-			return
+			active := true
+			if s.db != nil {
+				ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+				_, lookupErr := s.sessionUser(ctx, token)
+				cancel()
+				if errors.Is(lookupErr, sql.ErrNoRows) {
+					active = false
+				} else if lookupErr != nil {
+					unavailable(w)
+					return
+				}
+			}
+			if active {
+				http.Error(w, "Invalid CSRF token", http.StatusForbidden)
+				return
+			}
+		} else if s.db != nil {
+			if err := s.revokeSession(r.Context(), token); err != nil {
+				unavailable(w)
+				return
+			}
 		}
 	}
 	s.writeCookie(w, sessionCookie, "", -1)
 	target = s.logoutRedirectURL(target)
-	if strings.Contains(r.Header.Get("Accept"), "application/json") {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"redir": target})
+	if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json") {
+		_ = httpapp.WriteJSON(w, http.StatusOK, map[string]string{"redir": target})
 		return
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther)

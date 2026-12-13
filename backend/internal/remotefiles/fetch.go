@@ -23,7 +23,7 @@ var (
 var client = &http.Client{
 	Timeout: 30 * time.Second,
 	Transport: &http.Transport{
-		Proxy:                  http.ProxyFromEnvironment,
+		Proxy:                  nil,
 		DialContext:            dialPublic,
 		TLSHandshakeTimeout:    10 * time.Second,
 		ResponseHeaderTimeout:  15 * time.Second,
@@ -84,19 +84,54 @@ func Fetch(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
+// ValidPublicTarget reports whether rawURL is a syntactically valid public
+// HTTP(S) target excluding private, loopback, CGNAT, single-label, and
+// non-canonical numeric IPv4 forms, without consulting local host allowlists.
+func ValidPublicTarget(rawURL string) bool {
+	address, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	return validTargetURL(address, false)
+}
+
 func validURL(address *url.URL) bool {
+	return validTargetURL(address, true)
+}
+
+func validTargetURL(address *url.URL, allowExtra bool) bool {
 	if address == nil || address.Opaque != "" || address.User != nil || address.Hostname() == "" ||
 		address.Scheme != "http" && address.Scheme != "https" {
 		return false
 	}
 	host := strings.TrimSuffix(strings.ToLower(address.Hostname()), ".")
-	if allowedExtraHost(host) {
+	if allowExtra && allowedExtraHost(host) {
 		return true
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return publicAddress(ip)
 	}
-	return strings.Contains(host, ".") && !strings.HasSuffix(host, ".localhost") && !strings.HasSuffix(host, ".local")
+	if !strings.Contains(host, ".") || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
+		return false
+	}
+	return !numericOrHexFinalLabel(host)
+}
+
+func numericOrHexFinalLabel(host string) bool {
+	idx := strings.LastIndexByte(host, '.')
+	label := host
+	if idx >= 0 {
+		label = host[idx+1:]
+	}
+	if label == "" || strings.HasPrefix(label, "0x") {
+		return true
+	}
+	for i := 0; i < len(label); i++ {
+		if label[i] < '0' || label[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func allowedExtraHost(host string) bool {

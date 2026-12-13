@@ -73,4 +73,10 @@ func TestCustomTransportIsKept(t *testing.T) {
 	if groups := tracker.Snapshot(0); len(groups) != 2 {
 		t.Fatalf("untracked client was reported: %+v", groups)
 	}
+
+	var nilTracker *Tracker
+	nilTracker.ConnState(nil, http.StateNew)
+	if fallback := nilTracker.HTTPClient(Casdoor, nil); fallback == nil {
+		t.Fatal("nil Tracker.HTTPClient(group, nil) returned nil *http.Client")
+	}
 }

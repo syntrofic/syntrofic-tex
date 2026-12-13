@@ -105,7 +105,7 @@ func (s *Service) clearSessions(ctx context.Context, actor auth.User, id string)
 		}
 		rows, err := tx.QueryContext(ctx, `
 			DELETE FROM syntrofic_tex.sessions WHERE user_id=$1 AND ($2::bytea IS NULL OR token_hash<>$2)
-			RETURNING created_at, expires_at > CURRENT_TIMESTAMP`, id, preserve)
+			RETURNING coalesce(ip_address,''), created_at, expires_at > CURRENT_TIMESTAMP`, id, preserve)
 		if err != nil {
 			return err
 		}
@@ -114,7 +114,7 @@ func (s *Service) clearSessions(ctx context.Context, actor auth.User, id string)
 		for rows.Next() {
 			var session BrowserSession
 			var active bool
-			if err := rows.Scan(&session.CreatedAt, &active); err != nil {
+			if err := rows.Scan(&session.IPAddress, &session.CreatedAt, &active); err != nil {
 				return err
 			}
 			if active {

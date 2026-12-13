@@ -126,6 +126,62 @@ func TestCorrespondingSourceRejectsMismatchedOrUnsafeArchives(t *testing.T) {
 	if _, err := Open("source.tar.gz", revision); err == nil {
 		t.Fatal("Open accepted a relative path")
 	}
+
+	ed25519Key := writeArchive(t, revision, map[string]string{
+		markerName:        revision + "\n",
+		attributionName:   AttributionSentence + "\n",
+		".ssh/id_ed25519": "secret\n",
+	})
+	if _, err := Open(ed25519Key, revision); err == nil {
+		t.Fatal("Open accepted an archive containing id_ed25519")
+	}
+
+	// Verify POSIX/GNU tar directory entries with trailing slash are accepted.
+	dirArchive := filepath.Join(t.TempDir(), "with-dir.tar.gz")
+	func() {
+		f, err := os.Create(dirArchive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		gz := gzip.NewWriter(f)
+		tw := tar.NewWriter(gz)
+		if err := tw.WriteHeader(&tar.Header{Name: "backend/", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range []struct{ name, body string }{
+			{markerName, revision + "\n"},
+			{attributionName, AttributionSentence + "\n"},
+			{"backend/go.mod", "module example\n"},
+		} {
+			if err := tw.WriteHeader(&tar.Header{Name: item.name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(item.body))}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write([]byte(item.body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	offer, err := Open(dirArchive, revision)
+	if err != nil {
+		t.Fatalf("Open rejected archive with trailing-slash TypeDir entry: %v", err)
+	}
+	// Verify in-place modification with changed mtime is detected.
+	future := offer.info.ModTime().Add(10_000_000_000)
+	if err := os.Chtimes(dirArchive, future, future); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	offer.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ArchivePath, nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 after archive mtime changed, got %d", rec.Code)
+	}
 }
 
 func TestCorrespondingSourceAbsent(t *testing.T) {

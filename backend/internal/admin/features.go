@@ -117,7 +117,7 @@ func readFeatureUpdate(fields map[string]json.RawMessage) (accountfeatures.Overr
 	}
 	if features.Count() != len(fields) ||
 		(features.CompileTimeout != nil && (*features.CompileTimeout < 1 || *features.CompileTimeout > accountfeatures.MaxCompileTimeout)) ||
-		(features.Collaborators != nil && *features.Collaborators != -1 && *features.Collaborators < 1) {
+		(features.Collaborators != nil && *features.Collaborators != -1 && (*features.Collaborators < 1 || *features.Collaborators > accountfeatures.MaxCollaborators)) {
 		return features, errBadRequest
 	}
 	return features, nil
@@ -140,10 +140,8 @@ func (s *Service) updateUserFeatures(ctx context.Context, actor auth.User, id st
 			if err := accountfeatures.Update(ctx, tx, id, patch); err != nil {
 				return err
 			}
-			if patch.Dropbox != nil && !*patch.Dropbox {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.dropbox_accounts WHERE user_id=$1`, id); err != nil {
-					return err
-				}
+			if err := revokeDisabledIntegrationCredentials(ctx, tx, id, patch); err != nil {
+				return err
 			}
 			features, err := s.userFeatures(ctx, tx, id)
 			if err != nil {
@@ -185,12 +183,58 @@ func updateSuspended(ctx context.Context, tx *sql.Tx, actor auth.User, id string
 	operation := "unsuspend-user"
 	if suspended {
 		operation = "suspend-user"
-		if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.sessions WHERE user_id=$1`, id); err != nil {
-			return err
+		for _, query := range []string{
+			`DELETE FROM syntrofic_tex.sessions WHERE user_id=$1`,
+			`DELETE FROM syntrofic_tex.dropbox_accounts WHERE user_id=$1`,
+			`DELETE FROM syntrofic_tex.remote_git_credentials WHERE user_id=$1`,
+			`DELETE FROM syntrofic_tex.reference_accounts WHERE user_id=$1`,
+			`DELETE FROM syntrofic_tex.git_access_tokens WHERE user_id=$1`,
+		} {
+			if _, err := tx.ExecContext(ctx, query, id); err != nil {
+				return err
+			}
 		}
+	}
+	return auditAction(ctx, tx, actor, "user", id, operation, nil)
+}
+
+func revokeDisabledIntegrationCredentials(ctx context.Context, tx *sql.Tx, id string, patch accountfeatures.Overrides) error {
+	if patch.Dropbox != nil && !*patch.Dropbox {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.dropbox_accounts WHERE user_id=$1`, id); err != nil {
 			return err
 		}
 	}
-	return auditAction(ctx, tx, actor, "user", id, operation, nil)
+	if patch.GitBridge != nil && !*patch.GitBridge {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.git_access_tokens WHERE user_id=$1`, id); err != nil {
+			return err
+		}
+	}
+	for _, remote := range []struct {
+		flag     *bool
+		provider string
+	}{
+		{patch.GitHub, "github"},
+		{patch.GitLab, "gitlab"},
+		{patch.Gitea, "gitea"},
+	} {
+		if remote.flag != nil && !*remote.flag {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.remote_git_credentials WHERE user_id=$1 AND provider=$2`, id, remote.provider); err != nil {
+				return err
+			}
+		}
+	}
+	for _, ref := range []struct {
+		flag     *bool
+		provider string
+	}{
+		{patch.Zotero, "zotero"},
+		{patch.Mendeley, "mendeley"},
+	} {
+		if ref.flag != nil && !*ref.flag {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.reference_accounts WHERE user_id=$1 AND provider=$2`, id, ref.provider); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

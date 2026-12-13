@@ -90,6 +90,18 @@ func TestNotificationsHTTP_AuthAndValidation(t *testing.T) {
 	if res.Code != http.StatusBadRequest {
 		t.Fatalf("POST unknown preference keys = %d, want 400", res.Code)
 	}
+
+	// Nil DB must fail closed with 503 rather than masking unavailability as 200 [].
+	listRec := httptest.NewRecorder()
+	svc.listHTTP(listRec, httptest.NewRequest(http.MethodGet, "/notifications", nil), userID)
+	if listRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil-DB GET /notifications = %d, want 503", listRec.Code)
+	}
+	dismissRec := httptest.NewRecorder()
+	svc.dismissHTTP(dismissRec, httptest.NewRequest(http.MethodDelete, "/notifications/"+userID, nil), userID)
+	if dismissRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil-DB DELETE /notifications = %d, want 503", dismissRec.Code)
+	}
 }
 
 func TestNotificationsAndProjectPrefsWithPostgreSQL(t *testing.T) {

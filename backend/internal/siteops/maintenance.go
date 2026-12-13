@@ -1,11 +1,14 @@
 package siteops
 
 import (
-	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 )
 
 const maintenanceMessage = "Syntrofic TeX is currently down for maintenance."
@@ -31,13 +34,12 @@ func (s *Service) Guard(next http.Handler, callbackPath string, maintenancePage 
 		w.Header().Set("Cache-Control", "no-store")
 		switch {
 		case maintenanceJSON(r):
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(maintenanceStatus(r))
-			_ = json.NewEncoder(w).Encode(map[string]string{"message": maintenanceMessage})
+			_ = httpapp.WriteJSON(w, maintenanceStatus(r), map[string]string{"message": maintenanceMessage})
 		case maintenancePage != nil:
 			maintenancePage.ServeHTTP(w, r)
 		default:
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.WriteHeader(maintenanceStatus(r))
 			_, _ = io.WriteString(w, maintenanceMessage)
 		}
@@ -45,16 +47,25 @@ func (s *Service) Guard(next http.Handler, callbackPath string, maintenancePage 
 }
 
 func maintenanceJSON(r *http.Request) bool {
-	for content := range strings.SplitSeq(r.Header.Get("Accept"), ",") {
-		content, _, _ = strings.Cut(strings.TrimSpace(content), ";")
-		switch content {
+	for raw := range strings.SplitSeq(r.Header.Get("Accept"), ",") {
+		mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(raw))
+		if err != nil {
+			continue
+		}
+		if q, ok := params["q"]; ok {
+			if weight, err := strconv.ParseFloat(strings.TrimSpace(q), 64); err == nil && weight <= 0 {
+				continue
+			}
+		}
+		switch mediaType {
 		case "application/json":
 			return true
 		case "text/html":
 			return false
 		}
 	}
-	return false
+	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return contentType == "application/json"
 }
 
 func maintenanceStatus(r *http.Request) int {
@@ -66,8 +77,8 @@ func maintenanceStatus(r *http.Request) int {
 
 func maintenanceExempt(r *http.Request, callbackPath string) bool {
 	path := r.URL.Path
-	if path == callbackPath || path == "/status" || path == "/admin" || strings.HasPrefix(path, "/admin/") ||
-		strings.HasPrefix(path, "/socket.io/") || strings.HasPrefix(path, "/git/") {
+	if path == callbackPath || path == "/status" || path == "/logout" ||
+		path == "/admin" || strings.HasPrefix(path, "/admin/") || strings.HasPrefix(path, "/socket.io/") {
 		return true
 	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {

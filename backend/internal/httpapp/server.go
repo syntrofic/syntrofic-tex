@@ -47,6 +47,9 @@ func NewHandler(ping func(context.Context) error, application http.Handler, sour
 }
 
 func Serve(ctx context.Context, address string, handler http.Handler, logger *slog.Logger) error {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", address)
 	if err != nil {
 		return fmt.Errorf("bind HTTP listener: %w", err)

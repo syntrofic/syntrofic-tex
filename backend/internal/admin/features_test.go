@@ -41,6 +41,8 @@ func TestReadFeatureUpdateAllFlagsAndValidation(t *testing.T) {
 	for _, invalid := range []map[string]json.RawMessage{
 		{"collaborators": json.RawMessage(`0`)},
 		{"collaborators": json.RawMessage(`-2`)},
+		{"collaborators": json.RawMessage(`10001`)},
+		{"collaborators": json.RawMessage(`3000000000`)},
 		{"compileTimeout": json.RawMessage(`601`)},
 		{"unknownFlag": json.RawMessage(`true`)},
 	} {
@@ -82,7 +84,10 @@ func TestAllowOpenAnyProjectRouteGating(t *testing.T) {
 func TestAdminSuspendAndTransferProjectsPostgreSQL(t *testing.T) {
 	dsn := os.Getenv("SYNTROFIC_TEX_TEST_ADMIN_DATABASE_URL")
 	if dsn == "" {
-		t.Skip("set SYNTROFIC_TEX_TEST_ADMIN_DATABASE_URL to a disposable PostgreSQL database")
+		dsn = os.Getenv("SYNTROFIC_TEX_TEST_DATABASE_URL")
+	}
+	if dsn == "" {
+		t.Skip("set SYNTROFIC_TEX_TEST_ADMIN_DATABASE_URL or SYNTROFIC_TEX_TEST_DATABASE_URL to a disposable PostgreSQL database")
 	}
 	ctx := t.Context()
 	db, err := postgres.Open(dsn)
@@ -110,6 +115,18 @@ func TestAdminSuspendAndTransferProjectsPostgreSQL(t *testing.T) {
 	}()
 
 	createTestSession(t, db, departingID)
+	// Seed git_access_tokens, remote_git_credentials, and reference_accounts to verify revocation on feature disable & suspend.
+	var tokenHash [32]byte
+	tokenHash[0] = 1
+	if _, err := db.ExecContext(ctx, `INSERT INTO syntrofic_tex.git_access_tokens (id, user_id, token_hash, token_partial) VALUES ($1, $2, $3, 'olp_abcd')`, fixtureID(), departingID, tokenHash[:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO syntrofic_tex.remote_git_credentials (provider, user_id, sealed) VALUES ('github', $1, $2)`, departingID, make([]byte, 32)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO syntrofic_tex.reference_accounts (user_id, provider, credentials) VALUES ($1, 'zotero', $2)`, departingID, []byte("enc")); err != nil {
+		t.Fatal(err)
+	}
 	store := projects.New(db)
 	proj, err := store.Create(ctx, departingID, "Handover Paper", "blank")
 	if err != nil {
@@ -135,6 +152,13 @@ func TestAdminSuspendAndTransferProjectsPostgreSQL(t *testing.T) {
 	var sessionCount int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM syntrofic_tex.sessions WHERE user_id=$1`, departingID).Scan(&sessionCount); err != nil || sessionCount != 0 {
 		t.Fatalf("expected sessions revoked on suspend, count=%d err=%v", sessionCount, err)
+	}
+	var remainingCreds int
+	if err := db.QueryRowContext(ctx, `
+		SELECT (SELECT count(*) FROM syntrofic_tex.git_access_tokens WHERE user_id=$1) +
+		       (SELECT count(*) FROM syntrofic_tex.remote_git_credentials WHERE user_id=$1) +
+		       (SELECT count(*) FROM syntrofic_tex.reference_accounts WHERE user_id=$1)`, departingID).Scan(&remainingCreds); err != nil || remainingCreds != 0 {
+		t.Fatalf("expected third-party & git credentials revoked on suspend, remaining=%d err=%v", remainingCreds, err)
 	}
 	var suspendedDB bool
 	if err := db.QueryRowContext(ctx, `SELECT suspended FROM syntrofic_tex.users WHERE id=$1`, departingID).Scan(&suspendedDB); err != nil || !suspendedDB {

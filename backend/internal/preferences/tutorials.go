@@ -1,6 +1,8 @@
 package preferences
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -32,11 +34,9 @@ func (s *Service) updateTutorial(completed bool) func(http.ResponseWriter, *http
 			var input struct {
 				PostponedUntil *time.Time `json:"postponedUntil"`
 			}
-			if r.ContentLength != 0 {
-				if err := decodeBody(w, r, 1024, &input); err != nil {
-					http.Error(w, "invalid tutorial date", http.StatusBadRequest)
-					return
-				}
+			if err := decodeBody(w, r, 1024, &input); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, "invalid tutorial date", http.StatusBadRequest)
+				return
 			}
 			until = input.PostponedUntil
 		}

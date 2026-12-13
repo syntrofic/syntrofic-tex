@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/connstats"
@@ -151,12 +152,27 @@ func (s *Service) exchange(ctx context.Context, code string, flow loginFlow) (id
 	if (claims.AuthorizedParty != "" || len(verified.Audience) > 1) && claims.AuthorizedParty != s.oauth.ClientID {
 		return identity{}, errors.New("invalid OIDC authorized party")
 	}
+	if strings.ContainsRune(verified.Issuer, 0) || strings.ContainsRune(verified.Subject, 0) {
+		return identity{}, errors.New("invalid OIDC identity subject")
+	}
 	return identity{
 		Issuer: verified.Issuer, Subject: verified.Subject,
 		User: User{
-			Email: claims.Email, EmailVerified: claims.EmailVerified,
-			FirstName: claims.FirstName, LastName: claims.LastName,
-			DisplayName: claims.DisplayName, Username: claims.Username,
+			Email: cleanClaim(claims.Email, 320), EmailVerified: claims.EmailVerified,
+			FirstName: cleanClaim(claims.FirstName, 255), LastName: cleanClaim(claims.LastName, 255),
+			DisplayName: cleanClaim(claims.DisplayName, 255), Username: cleanClaim(claims.Username, 255),
 		},
 	}, nil
+}
+
+func cleanClaim(value string, maxRunes int) string {
+	value = strings.ReplaceAll(value, "\x00", "")
+	if !utf8.ValidString(value) {
+		value = strings.ToValidUTF8(value, "")
+	}
+	runes := []rune(value)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes])
+	}
+	return value
 }

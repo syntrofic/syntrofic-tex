@@ -62,8 +62,14 @@ func FromContext(ctx context.Context) *Tracker {
 // ConnState counts inbound HTTP sockets until the server closes or hijacks them.
 // A hijacked editor connection is counted separately by the realtime service.
 func (t *Tracker) ConnState(conn net.Conn, state http.ConnState) {
+	if t == nil || conn == nil {
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.inbound == nil {
+		t.inbound = make(map[net.Conn]http.ConnState)
+	}
 	if previous, ok := t.inbound[conn]; ok {
 		t.states[previous]--
 	}
@@ -108,13 +114,13 @@ func (t *Tracker) Snapshot(realtime int) []Group {
 // transport, including idle keepalive connections. Custom clients keep their
 // existing transports and connection pools.
 func (t *Tracker) HTTPClient(group ClientGroup, original *http.Client) *http.Client {
+	if original == nil {
+		original = &http.Client{}
+	}
 	if t == nil || group >= clientGroupCount {
 		return original
 	}
-	client := http.Client{}
-	if original != nil {
-		client = *original
-	}
+	client := *original
 	transport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok || transport == nil || transport.DialContext == nil || transport.DialTLSContext != nil || transport.DialTLS != nil {
 		return original
