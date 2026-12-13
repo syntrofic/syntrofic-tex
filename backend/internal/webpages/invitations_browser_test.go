@@ -70,6 +70,10 @@ func TestBuiltInvitationsInBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	legacyProject, err := projectService.Create(ctx, owner, projectName, "blank")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var raw [32]byte
 	rand.Read(raw[:])
 	invite := base64.RawURLEncoding.EncodeToString(raw[:])
@@ -137,15 +141,18 @@ func TestBuiltInvitationsInBrowser(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &link); err != nil || link.Token == "" {
 		t.Fatalf("could not enable sharing, status=%d, decoding error=%v", response.Code, err)
 	}
-	ownerRequest("POST", base+"/settings/admin", `{"publicAccessLevel":"tokenBased"}`, http.StatusNoContent)
-	response = ownerRequest("GET", base+"/tokens", "", http.StatusOK)
+	legacyBase := "/project/" + legacyProject.ID
+	ownerRequest("POST", legacyBase+"/settings/admin", `{"publicAccessLevel":"tokenBased"}`, http.StatusNoContent)
+	response = ownerRequest("GET", legacyBase+"/tokens", "", http.StatusOK)
 	var original struct{ ReadOnly, ReadAndWrite string }
 	if err := json.Unmarshal(response.Body.Bytes(), &original); err != nil || original.ReadOnly == "" || original.ReadAndWrite == "" {
 		t.Fatalf("could not load legacy sharing links, decoding error=%v", err)
 	}
 	fixture, err := json.Marshal(map[string]string{
-		"project": project.ID, "projectName": projectName, "recipient": recipient, "viewer": viewer,
-		"share": base + "/share#" + link.Token, "invite": base + "/invite/token/" + invite,
+		"project": project.ID, "legacyProject": legacyProject.ID, "projectName": projectName,
+		"recipient": recipient, "viewer": viewer,
+		"share": base + "/share#" + link.Token, "privateShare": legacyBase + "/share#" + link.Token,
+		"invite": base + "/invite/token/" + invite,
 		"invalid": base + "/invite/token/invalid", "legacyUser": legacyUser,
 		"legacyReader": "/read/" + original.ReadOnly, "legacyEditor": "/" + original.ReadAndWrite,
 	})
@@ -157,10 +164,13 @@ func TestBuiltInvitationsInBrowser(t *testing.T) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("upstream invite browser test: %v\n%s", err, output)
 	}
-	for id, role := range map[string]string{recipient: "review", viewer: "readOnly", legacyUser: "readAndWrite"} {
+	for id, role := range map[string]string{recipient: "review", viewer: "readOnly"} {
 		view, err := projectService.OpenProject(ctx, id, project.ID)
 		if err != nil || view.PrivilegeLevel != role {
 			t.Fatalf("browser invitation did not grant %s: %v", role, err)
 		}
+	}
+	if view, err := projectService.OpenProject(ctx, legacyUser, legacyProject.ID); err != nil || view.PrivilegeLevel != "readAndWrite" {
+		t.Fatalf("browser legacy link did not grant readAndWrite: %v", err)
 	}
 }

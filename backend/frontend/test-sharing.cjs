@@ -12,9 +12,10 @@ async function main() {
     const pageErrors = []
     page.on('pageerror', error => pageErrors.push(error.message))
 
-    await page.goto(baseURL + fixture.share)
+    const privateShare = fixture.privateShare || fixture.share
+    await page.goto(baseURL + privateShare)
     await page.waitForURL(url => url.pathname === '/login')
-    assert.equal(new URL(page.url()).searchParams.get('redir'), fixture.share)
+    assert.equal(new URL(page.url()).searchParams.get('redir'), privateShare)
 
     await context.addCookies([{ name: 'local-invite-user', value: fixture.recipient, url: baseURL }])
     const invalid = await page.goto(baseURL + fixture.invalid)
@@ -33,12 +34,13 @@ async function main() {
     await page.getByRole('button', { name: /^join project$/i }).click()
     await page.waitForURL(baseURL + '/project/' + fixture.project)
 
+    const legacyProject = fixture.legacyProject || fixture.project
     await context.addCookies([{ name: 'local-invite-user', value: fixture.legacyUser, url: baseURL }])
     for (const link of [fixture.legacyReader, fixture.legacyEditor]) {
       await page.goto(baseURL + link)
       await page.locator('#token-access-page h1').getByText(fixture.projectName, { exact: false }).waitFor()
       await page.getByRole('button', { name: /^join project$/i }).click()
-      await page.waitForURL(baseURL + '/project/' + fixture.project)
+      await page.waitForURL(baseURL + '/project/' + legacyProject)
     }
     assert.deepEqual(pageErrors, [])
   } finally {
