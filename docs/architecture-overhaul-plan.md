@@ -292,7 +292,7 @@ sequenceDiagram
 
 #### 改造任务清单
 
-- [ ] **5.1 将 50 个 SQL 迁移折叠为唯一基线 `00050_baseline_schema.sql`**
+- [x] **5.1 将 50 个 SQL 迁移折叠为唯一基线 `00050_baseline_schema.sql`**
   - 将 `00001..00050` 中历次 `ALTER TABLE`、多次重定义的 `project_membership_active`、`capture_project_history`、`review_ranges` 以及历史数据回填一次性整合成分节清晰、注释完备的单一基线文件 `00050_baseline_schema.sql`（约 `~550` 行，比原 `1,501` 行净减 `~950` 行）。
   - Phase 3 / Phase 4 所需的增量 DDL 紧随其后命名为 `00051_blobstore_and_slim_compile.sql`（若合并实施，亦可全部并入最终基线或保留清晰增量）。
   - **存量 `v50` 数据库零风险无缝兼容机制**（写死在 [postgres.go](file:///Users/fengyuchen/Desktop/tex/backend/internal/postgres/postgres.go#L70-L104) `Migrate` 入口并在单元测试专项验证）：
@@ -301,7 +301,7 @@ sequenceDiagram
       - 若库已从旧版跑到了 `version_id >= 50`（`EXISTS (SELECT 1 FROM public.goose_db_version WHERE version_id = 50 AND is_applied)`）：自动删去 `version_id < 50` 的历史日志行、保留 `version_id = 50` 已应用标记，使老库**零重跑 `00050`、直接从 `00051+` 平滑升级**；
       - 若库处于 `< 50` 的中间版本：清晰报错提示先用旧版升级到 `v50`（或由单测覆盖空库 + `v50` 老库两种路径）。
 
-- [ ] **5.2 剥离 `legacyimport` (`3,278` 行) 出核心服务端模块树**
+- [x] **5.2 剥离 `legacyimport` (`3,278` 行) 出核心服务端模块树**
   - 将 `backend/internal/legacyimport` 整体移入 Go `internal/` 工具链原生支持的工具私有路径：`backend/cmd/syntrofic-tex-import/internal/legacyimport`；同步调整 `cmd/syntrofic-tex-import` 导入路径。
   - **收益**：
     - `cmd/syntrofic-tex` 主服务进程与所有在线领域包的架构视图彻底清净，`backend/internal` 代码量立减 **`3,278` 行**；

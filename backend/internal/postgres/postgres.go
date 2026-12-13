@@ -68,6 +68,9 @@ func envPositiveInt(name string, fallback int) int {
 }
 
 func Migrate(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
+	if err := normalizeBaselineVersionTable(ctx, db); err != nil {
+		return err
+	}
 	files, err := fs.Sub(migrations, "migrations")
 	if err != nil {
 		return fmt.Errorf("read embedded migrations: %w", err)
@@ -101,6 +104,45 @@ func Migrate(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 	}
 	logger.Info("PostgreSQL migrations complete", "applied", len(applied))
 	return nil
+}
+
+// normalizeBaselineVersionTable reconciles databases migrated with historical
+// 00001..00050 files against the squashed 00050_baseline_schema.sql.
+func normalizeBaselineVersionTable(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(5050505051)`); err != nil {
+		return err
+	}
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('public.goose_db_version') IS NOT NULL`).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return tx.Commit()
+	}
+	var maxVersion int64
+	var hasV50 bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT coalesce(max(version_id), 0),
+		       EXISTS (SELECT 1 FROM public.goose_db_version WHERE version_id = 50 AND is_applied)
+		  FROM public.goose_db_version
+		 WHERE is_applied`).Scan(&maxVersion, &hasV50); err != nil {
+		return err
+	}
+	if maxVersion == 0 {
+		return tx.Commit()
+	}
+	if !hasV50 {
+		return fmt.Errorf("PostgreSQL schema at version %d precedes baseline v50; upgrade to v50 before running squashed migrations", maxVersion)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM public.goose_db_version WHERE version_id > 0 AND version_id < 50`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func backfillTemplateImageRefs(ctx context.Context, db *sql.DB) error {
