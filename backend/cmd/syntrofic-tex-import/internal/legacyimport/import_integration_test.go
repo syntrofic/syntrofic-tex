@@ -93,7 +93,7 @@ func testImportAyakaleafProject(t *testing.T, sourceURI string) {
 		_, _ = db.ExecContext(cleanup, `DELETE FROM syntrofic_tex.projects WHERE id=$1`, pid.Hex())
 		_, _ = db.ExecContext(cleanup, `DELETE FROM syntrofic_tex.users WHERE id IN ($1,$2)`, owner, reviewer)
 	})
-	issuer := "https://auth.example.test"
+	issuer := "https://iam.example.test"
 	_, err = pg.ExecContext(ctx, `INSERT INTO syntrofic_tex.users(id,issuer,subject) VALUES ($1,$3,$1),($2,$3,$2)`, owner, reviewer, issuer)
 	must(t, err)
 	at := time.Now().UTC().Truncate(time.Millisecond)

@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -30,7 +30,7 @@ func (s *Service) RegisterPython(mux *http.ServeMux) {
 func pythonAuthenticated(fn func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
-		user, ok := auth.UserID(r.Context())
+		user, ok := iam.UserID(r.Context())
 		if !ok {
 			http.Error(w, "Login required", http.StatusUnauthorized)
 			return

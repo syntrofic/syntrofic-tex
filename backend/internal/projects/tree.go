@@ -13,7 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
@@ -495,7 +495,7 @@ func (s *Service) WriteTextAtPath(ctx context.Context, userID, projectID, value 
 			return ErrInvalid
 		}
 		if track && previous.id != "" {
-			features, err := accountfeatures.ForProject(ctx, tx, projectID, s.compile.CompileTimeoutSeconds())
+			features, err := iam.FeaturesForProject(ctx, tx, projectID, s.compile.CompileTimeoutSeconds())
 			if err != nil {
 				return notFound(err)
 			}

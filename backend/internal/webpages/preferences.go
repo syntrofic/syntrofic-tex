@@ -5,10 +5,10 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 )
 
-type preferenceLoader func(context.Context, string) (preferences.State, error)
+type preferenceLoader func(context.Context, string) (iam.PreferencesState, error)
 
 // RegisterPreferences connects the authenticated account's preferences to
 // every product page and installs the upstream account settings page.

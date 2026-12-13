@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -76,7 +76,7 @@ func earliestVisibleVersion(ctx context.Context, tx *sql.Tx, access projectAcces
 	if administrator {
 		return 0, nil
 	}
-	features, err := accountfeatures.ForProject(ctx, tx, access.id, accountfeatures.DefaultCompileTimeout)
+	features, err := iam.FeaturesForProject(ctx, tx, access.id, iam.DefaultCompileTimeout)
 	if err != nil || features.Versioning {
 		return 0, err
 	}

@@ -13,22 +13,19 @@ import (
 	"sync"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/admin"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/blobstore"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/chat"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/dropboxsync"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/gitaccess"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/notifications"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/openin"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projectmcp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/realtime"
@@ -49,9 +46,9 @@ type productApp struct {
 	userID      func(*http.Request) (string, bool)
 	csrf        func(*http.Request) string
 
-	identity            *auth.Service
+	identity            *iam.Service
 	siteOperations      *siteops.Service
-	userPreferences     *preferences.Service
+	userPreferences     *iam.PreferencesService
 	projectService      *projects.Service
 	notificationService *notifications.Service
 	documents           *collaboration.Store
@@ -60,7 +57,7 @@ type productApp struct {
 	prefill             *openin.Service
 
 	gitBridgeEnabled bool
-	gitTokens        *gitaccess.Service
+	gitTokens        *iam.PATService
 	downloadKey      []byte
 	referenceService *references.Service
 	remoteGitURLs    map[string]string
@@ -110,14 +107,14 @@ func newProductWithWorker(ctx context.Context, db *sql.DB, embedWorker bool, log
 }
 
 func buildProduct(ctx context.Context, db *sql.DB, clients productIntegrationClients, embedWorker bool, logger *slog.Logger) (http.Handler, error) {
-	authConfig := auth.Config{
+	authConfig := iam.Config{
 		Issuer:       os.Getenv("SYNTROFIC_TEX_OIDC_ISSUER"),
 		ClientID:     os.Getenv("SYNTROFIC_TEX_OIDC_CLIENT_ID"),
 		ClientSecret: os.Getenv("SYNTROFIC_TEX_OIDC_CLIENT_SECRET"),
 		RedirectURL:  os.Getenv("SYNTROFIC_TEX_OIDC_REDIRECT_URL"),
 	}
 	frontendDir := os.Getenv("SYNTROFIC_TEX_FRONTEND_DIR")
-	if authConfig == (auth.Config{}) && frontendDir == "" {
+	if authConfig == (iam.Config{}) && frontendDir == "" {
 		return nil, nil
 	}
 	if db == nil {
@@ -130,8 +127,8 @@ func buildProduct(ctx context.Context, db *sql.DB, clients productIntegrationCli
 		clients:          clients,
 		connections:      httpapp.ConnTrackerFromContext(ctx),
 		router:           http.NewServeMux(),
-		userID:           func(r *http.Request) (string, bool) { return auth.UserID(r.Context()) },
-		csrf:             func(r *http.Request) string { return auth.CSRFToken(r.Context()) },
+		userID:           func(r *http.Request) (string, bool) { return iam.UserID(r.Context()) },
+		csrf:             func(r *http.Request) string { return iam.CSRFToken(r.Context()) },
 		gitBridgeEnabled: os.Getenv("SYNTROFIC_TEX_ENABLE_GIT_BRIDGE") == "true",
 		workerCtx:        workerCtx,
 		cancelWorkers:    cancelWorkers,
@@ -172,20 +169,23 @@ func buildProduct(ctx context.Context, db *sql.DB, clients productIntegrationCli
 	return productHandler{Handler: app.buildHandler(), close: app.Close}, nil
 }
 
-func (a *productApp) initCore(ctx context.Context, authConfig auth.Config) error {
+func (a *productApp) initCore(ctx context.Context, authConfig iam.Config) error {
 	discoveryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	identity, err := auth.New(discoveryCtx, a.db, authConfig)
+	identity, err := iam.New(discoveryCtx, a.db, authConfig)
 	if err != nil {
 		return fmt.Errorf("configure authentication: %w", err)
 	}
 	a.identity = identity
+	if err := a.identity.ConfigureRoles(os.Getenv("SYNTROFIC_TEX_ADMIN_USER_IDS"), os.Getenv("SYNTROFIC_TEX_TEMPLATE_MANAGER_IDS")); err != nil {
+		return fmt.Errorf("configure IAM roles: %w", err)
+	}
 	a.identity.Register(a.router)
 
 	a.siteOperations = siteops.New(a.db)
 	a.siteOperations.RegisterStatus(a.router)
 
-	a.userPreferences = preferences.New(a.db)
+	a.userPreferences = iam.NewPreferencesService(a.db)
 	a.userPreferences.Register(a.router)
 
 	a.projectService, err = newProjects(a.db)
@@ -230,7 +230,7 @@ func (a *productApp) initCore(ctx context.Context, authConfig auth.Config) error
 }
 
 func (a *productApp) initIntegrations() error {
-	a.gitTokens = gitaccess.New(a.db, a.gitBridgeEnabled)
+	a.gitTokens = iam.NewPATService(a.db, a.gitBridgeEnabled)
 	a.gitTokens.Register(a.router)
 	if a.gitBridgeEnabled {
 		downloadKey, err := projectmcp.ParseDownloadKey(os.Getenv("SYNTROFIC_TEX_MCP_DOWNLOAD_KEY"))
@@ -240,7 +240,7 @@ func (a *productApp) initIntegrations() error {
 		a.downloadKey = downloadKey
 		authenticate := func(ctx context.Context, token string) (string, error) {
 			user, err := a.gitTokens.Authenticate(ctx, token)
-			if errors.Is(err, gitaccess.ErrUnauthorized) {
+			if errors.Is(err, iam.ErrInvalidPAT) {
 				return "", gitbridge.ErrForbidden
 			}
 			return user, err
@@ -315,7 +315,8 @@ func (a *productApp) initIntegrations() error {
 	} else {
 		dropboxsync.RegisterUnlinkOnly(a.router, a.db)
 	}
-	registerMessages(a.router, a.db, a.userID, features, a.canUseWorkbench)
+	a.siteOperations.RegisterSystemRoutes(a.router, a.userID)
+	iam.RegisterFeatureRoutes(a.router, a.db, a.userID, features, a.canUseWorkbench)
 	return nil
 }
 
@@ -378,7 +379,7 @@ func (a *productApp) initAdminAndTemplates() error {
 
 func (a *productApp) initWebPages(frontendDir string) error {
 	pages, err := webpages.New(frontendDir, func(r *http.Request) (webpages.User, bool) {
-		u, ok := auth.CurrentUser(r.Context())
+		u, ok := iam.CurrentUser(r.Context())
 		return webpages.User{
 			ID: u.ID, Email: u.Email, FirstName: u.FirstName, LastName: u.LastName,
 		}, ok
@@ -394,7 +395,7 @@ func (a *productApp) initWebPages(frontendDir string) error {
 			if !a.gitBridgeEnabled {
 				return false, nil
 			}
-			eff, err := accountfeatures.ForUser(ctx, a.db, user, accountfeatures.DefaultCompileTimeout)
+			eff, err := iam.FeaturesForUser(ctx, a.db, user, iam.DefaultCompileTimeout)
 			return eff.GitBridge, err
 		},
 		PublicURL:         os.Getenv("SYNTROFIC_TEX_PUBLIC_URL"),
@@ -415,7 +416,7 @@ func (a *productApp) initWebPages(frontendDir string) error {
 		},
 		WorkbenchAccess: a.canUseWorkbench,
 		SymbolPalette: func(ctx context.Context, user string) (bool, error) {
-			eff, err := accountfeatures.ForUser(ctx, a.db, user, accountfeatures.DefaultCompileTimeout)
+			eff, err := iam.FeaturesForUser(ctx, a.db, user, iam.DefaultCompileTimeout)
 			return eff.SymbolPalette, err
 		},
 		RemoteGitURLs: a.remoteGitURLs,

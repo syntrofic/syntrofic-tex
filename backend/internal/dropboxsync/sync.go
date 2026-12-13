@@ -14,8 +14,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -30,7 +30,7 @@ type projectLink struct {
 }
 
 func (s *Service) syncAccount(ctx context.Context, userID string) error {
-	eff, err := accountfeatures.ForUser(ctx, s.db, userID, accountfeatures.DefaultCompileTimeout)
+	eff, err := iam.FeaturesForUser(ctx, s.db, userID, iam.DefaultCompileTimeout)
 	if err != nil {
 		return err
 	}

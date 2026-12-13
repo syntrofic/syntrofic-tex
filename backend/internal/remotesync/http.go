@@ -7,15 +7,14 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
-func providerFeatureEnabled(eff accountfeatures.Effective, name string) bool {
+func providerFeatureEnabled(eff iam.EffectiveFeatures, name string) bool {
 	switch name {
 	case GitHub:
 		return eff.GitHub
@@ -29,7 +28,7 @@ func providerFeatureEnabled(eff accountfeatures.Effective, name string) bool {
 }
 
 func (s *Service) requireProviderUser(ctx context.Context, providerName, user string) error {
-	eff, err := accountfeatures.ForUser(ctx, s.db, user, accountfeatures.DefaultCompileTimeout)
+	eff, err := iam.FeaturesForUser(ctx, s.db, user, iam.DefaultCompileTimeout)
 	if err != nil {
 		return err
 	}
@@ -43,7 +42,7 @@ func (s *Service) requireProviderProject(ctx context.Context, providerName, proj
 	if err := s.requireProviderUser(ctx, providerName, user); err != nil {
 		return err
 	}
-	eff, err := accountfeatures.ForProject(ctx, s.db, projectID, accountfeatures.DefaultCompileTimeout)
+	eff, err := iam.FeaturesForProject(ctx, s.db, projectID, iam.DefaultCompileTimeout)
 	if err != nil {
 		return err
 	}
@@ -59,7 +58,7 @@ func authRoute(fn route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		user, ok := auth.UserID(r.Context())
+		user, ok := iam.UserID(r.Context())
 		if !ok {
 			respondError(w, errUnauthenticated, "")
 			return
@@ -96,8 +95,8 @@ func registerUnlinkRoutes(mux *http.ServeMux, db *sql.DB, projects ProjectBacken
 				respondError(w, err, "")
 				return
 			}
-			actor, _ := auth.CurrentUser(r.Context())
-			_ = postgres.RecordAudit(r.Context(), db, "user", user, "unlink-"+providerName, user, actor.Email, auth.ClientIP(r), nil)
+			actor, _ := iam.CurrentUser(r.Context())
+			_ = postgres.RecordAudit(r.Context(), db, "user", user, "unlink-"+providerName, user, actor.Email, iam.ClientIP(r), nil)
 			w.WriteHeader(http.StatusOK)
 		}))
 		mux.HandleFunc("DELETE "+project, authRoute(func(w http.ResponseWriter, r *http.Request, user string) {
@@ -126,8 +125,8 @@ func registerUnlinkRoutes(mux *http.ServeMux, db *sql.DB, projects ProjectBacken
 				respondError(w, err, "")
 				return
 			}
-			actor, _ := auth.CurrentUser(r.Context())
-			_ = postgres.RecordAudit(r.Context(), db, "project", id, "integration-repo-unlinked", user, actor.Email, auth.ClientIP(r), map[string]string{"provider": providerName})
+			actor, _ := iam.CurrentUser(r.Context())
+			_ = postgres.RecordAudit(r.Context(), db, "project", id, "integration-repo-unlinked", user, actor.Email, iam.ClientIP(r), map[string]string{"provider": providerName})
 			w.WriteHeader(http.StatusOK)
 		}))
 	}
@@ -153,7 +152,7 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 		}))
 	}
 	mux.HandleFunc("GET "+account+"oauth2", userAllowed(func(w http.ResponseWriter, r *http.Request, user string) {
-		location, err := s.startOAuth(r.Context(), p, user, auth.CSRFToken(r.Context()))
+		location, err := s.startOAuth(r.Context(), p, user, iam.CSRFToken(r.Context()))
 		if err != nil {
 			respondError(w, err, "")
 			return
@@ -162,13 +161,13 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 	}))
 	mux.HandleFunc("GET "+account+"oauth2/callback", userAllowed(func(w http.ResponseWriter, r *http.Request, user string) {
 		q := r.URL.Query()
-		err := s.completeOAuth(r.Context(), p, user, auth.CSRFToken(r.Context()), q.Get("state"), q.Get("code"))
+		err := s.completeOAuth(r.Context(), p, user, iam.CSRFToken(r.Context()), q.Get("state"), q.Get("code"))
 		if err != nil {
 			respondError(w, err, "")
 			return
 		}
-		actor, _ := auth.CurrentUser(r.Context())
-		_ = postgres.RecordAudit(r.Context(), s.db, "user", user, "link-"+p.name, user, actor.Email, auth.ClientIP(r), nil)
+		actor, _ := iam.CurrentUser(r.Context())
+		_ = postgres.RecordAudit(r.Context(), s.db, "user", user, "link-"+p.name, user, actor.Email, iam.ClientIP(r), nil)
 		http.Redirect(w, r, "/user/settings?oauth-complete="+p.name+"#project-sync", http.StatusFound)
 	}))
 	mux.HandleFunc("GET "+account+"status", authRoute(func(w http.ResponseWriter, r *http.Request, user string) {
@@ -252,8 +251,8 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 			respondError(w, err, "github_validation_check")
 			return
 		}
-		actor, _ := auth.CurrentUser(r.Context())
-		_ = postgres.RecordAudit(r.Context(), s.db, "project", id, "integration-repo-linked", user, actor.Email, auth.ClientIP(r), map[string]string{"provider": p.name})
+		actor, _ := iam.CurrentUser(r.Context())
+		_ = postgres.RecordAudit(r.Context(), s.db, "project", id, "integration-repo-linked", user, actor.Email, iam.ClientIP(r), map[string]string{"provider": p.name})
 		w.WriteHeader(http.StatusOK)
 	}))
 }

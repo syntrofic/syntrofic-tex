@@ -10,7 +10,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 )
 
 type countingFS struct {
@@ -45,7 +45,7 @@ func TestLazyTemplateLoadsLocalesOnDemandAndConcurrently(t *testing.T) {
 
 	// Render missing locale ("ja") multiple times and verify negative caching.
 	for range 3 {
-		page := pageData{ScriptNonce: "n1", Preferences: preferences.State{Locale: "ja"}}
+		page := pageData{ScriptNonce: "n1", Preferences: iam.PreferencesState{Locale: "ja"}}
 		rec := httptest.NewRecorder()
 		renderPage(rec, tmpl, page, page, false)
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `<html lang="en">n1</html>`) {
@@ -65,7 +65,7 @@ func TestLazyTemplateLoadsLocalesOnDemandAndConcurrently(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 5 {
-				page := pageData{ScriptNonce: "nonce", Preferences: preferences.State{Locale: locale}}
+				page := pageData{ScriptNonce: "nonce", Preferences: iam.PreferencesState{Locale: locale}}
 				rec := httptest.NewRecorder()
 				renderPage(rec, tmpl, page, page, false)
 				wantLang := locale

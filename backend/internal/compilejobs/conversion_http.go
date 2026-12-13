@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -25,7 +25,7 @@ func (s *Service) RegisterDocumentConversions(mux *http.ServeMux) {
 	handle := func(pattern string, handler func(http.ResponseWriter, *http.Request, string)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "private, no-store")
-			userID, signedIn := auth.UserID(r.Context())
+			userID, signedIn := iam.UserID(r.Context())
 			if !signedIn {
 				http.Error(w, "Login required", http.StatusUnauthorized)
 				return

@@ -12,9 +12,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -37,7 +36,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 func RegisterUnlinkOnly(mux *http.ServeMux, db *sql.DB) {
 	mux.HandleFunc("POST /user/dropbox/unlink", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
-		userID, ok := auth.UserID(r.Context())
+		userID, ok := iam.UserID(r.Context())
 		if !ok {
 			http.Error(w, "Authentication required", http.StatusUnauthorized)
 			return
@@ -46,8 +45,8 @@ func RegisterUnlinkOnly(mux *http.ServeMux, db *sql.DB) {
 			http.Error(w, "Dropbox is unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		actor, _ := auth.CurrentUser(r.Context())
-		_ = postgres.RecordAudit(r.Context(), db, "user", userID, "unlink-dropbox", userID, actor.Email, auth.ClientIP(r), nil)
+		actor, _ := iam.CurrentUser(r.Context())
+		_ = postgres.RecordAudit(r.Context(), db, "user", userID, "unlink-dropbox", userID, actor.Email, iam.ClientIP(r), nil)
 		w.WriteHeader(http.StatusNoContent)
 	})
 }
@@ -55,7 +54,7 @@ func RegisterUnlinkOnly(mux *http.ServeMux, db *sql.DB) {
 func (s *Service) session(handle func(http.ResponseWriter, *http.Request, string) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
-		userID, ok := auth.UserID(r.Context())
+		userID, ok := iam.UserID(r.Context())
 		if !ok {
 			http.Error(w, "Authentication required", http.StatusUnauthorized)
 			return
@@ -77,7 +76,7 @@ func (s *Service) session(handle func(http.ResponseWriter, *http.Request, string
 }
 
 func (s *Service) requireDropboxFeature(r *http.Request, userID string) error {
-	eff, err := accountfeatures.ForUser(r.Context(), s.db, userID, accountfeatures.DefaultCompileTimeout)
+	eff, err := iam.FeaturesForUser(r.Context(), s.db, userID, iam.DefaultCompileTimeout)
 	if err != nil {
 		return err
 	}
@@ -107,7 +106,7 @@ func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request, userID strin
 	if len(names) != 0 {
 		return s.redirectMessage(w, r, userID, "dropbox_duplicate_names_error", strings.Join(names, ", "), false)
 	}
-	redirect, err := s.authorize(ctx, userID, auth.CSRFToken(ctx))
+	redirect, err := s.authorize(ctx, userID, iam.CSRFToken(ctx))
 	if err == nil {
 		http.Redirect(w, r, redirect, http.StatusSeeOther)
 	}
@@ -120,7 +119,7 @@ func (s *Service) callbackHTTP(w http.ResponseWriter, r *http.Request, userID st
 	}
 	ctx := r.Context()
 	query := r.URL.Query()
-	verifier, err := s.consumeFlow(ctx, userID, auth.CSRFToken(ctx), query.Get("state"))
+	verifier, err := s.consumeFlow(ctx, userID, iam.CSRFToken(ctx), query.Get("state"))
 	if err != nil {
 		return err
 	}
@@ -134,8 +133,8 @@ func (s *Service) callbackHTTP(w http.ResponseWriter, r *http.Request, userID st
 	case err != nil:
 		return s.redirectMessage(w, r, userID, "generic_something_went_wrong", "", false)
 	default:
-		actor, _ := auth.CurrentUser(ctx)
-		_ = postgres.RecordAudit(ctx, s.db, "user", userID, "link-dropbox", userID, actor.Email, auth.ClientIP(r), nil)
+		actor, _ := iam.CurrentUser(ctx)
+		_ = postgres.RecordAudit(ctx, s.db, "user", userID, "link-dropbox", userID, actor.Email, iam.ClientIP(r), nil)
 		return s.redirectMessage(w, r, userID, "dropbox_successfully_linked_description", "", true)
 	}
 }
@@ -160,8 +159,8 @@ func (s *Service) unlinkHTTP(w http.ResponseWriter, r *http.Request, userID stri
 	if err := s.unlink(r.Context(), userID); err != nil {
 		return err
 	}
-	actor, _ := auth.CurrentUser(r.Context())
-	_ = postgres.RecordAudit(r.Context(), s.db, "user", userID, "unlink-dropbox", userID, actor.Email, auth.ClientIP(r), nil)
+	actor, _ := iam.CurrentUser(r.Context())
+	_ = postgres.RecordAudit(r.Context(), s.db, "user", userID, "unlink-dropbox", userID, actor.Email, iam.ClientIP(r), nil)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

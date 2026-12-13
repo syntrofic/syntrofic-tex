@@ -1,4 +1,4 @@
-package preferences
+package iam
 
 import (
 	"bytes"
@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 )
 
@@ -20,7 +19,7 @@ const (
 	maxReferenceGroupCount = 500
 )
 
-func (s *Service) Register(mux *http.ServeMux) {
+func (s *PreferencesService) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /user/personal_info", authenticated(s.personalInfo))
 	mux.HandleFunc("POST /user/settings", authenticated(s.update))
 	mux.HandleFunc("POST /user/settings/locale", authenticated(s.updateLocaleForm))
@@ -30,8 +29,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /tutorial/{tutorialKey}/postpone", authenticated(s.updateTutorial(false)))
 }
 
-func (s *Service) personalInfo(w http.ResponseWriter, r *http.Request, _ string) {
-	user, _ := auth.CurrentUser(r.Context())
+func (s *PreferencesService) personalInfo(w http.ResponseWriter, r *http.Request, _ string) {
+	user, _ := CurrentUser(r.Context())
 	_ = httpapp.WriteJSON(w, http.StatusOK, map[string]string{
 		"id":         user.ID,
 		"email":      user.Email,
@@ -40,7 +39,7 @@ func (s *Service) personalInfo(w http.ResponseWriter, r *http.Request, _ string)
 	})
 }
 
-func (s *Service) updateLocaleForm(w http.ResponseWriter, r *http.Request, user string) {
+func (s *PreferencesService) updateLocaleForm(w http.ResponseWriter, r *http.Request, user string) {
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "invalid locale form", http.StatusBadRequest)
@@ -67,7 +66,7 @@ func (s *Service) updateLocaleForm(w http.ResponseWriter, r *http.Request, user 
 
 func authenticated(serve func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := auth.UserID(r.Context())
+		user, ok := UserID(r.Context())
 		if !ok {
 			http.Error(w, "authentication required", http.StatusUnauthorized)
 			return
@@ -77,7 +76,7 @@ func authenticated(serve func(http.ResponseWriter, *http.Request, string)) http.
 	}
 }
 
-func (s *Service) update(w http.ResponseWriter, r *http.Request, user string) {
+func (s *PreferencesService) update(w http.ResponseWriter, r *http.Request, user string) {
 	var patch settings
 	if err := decodeBody(w, r, 128<<10, &patch); err != nil || patch == nil {
 		http.Error(w, "invalid user settings", http.StatusBadRequest)
@@ -99,7 +98,7 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request, user string) {
 			locale = &language
 			delete(patch, name)
 		default:
-			if !ValidSetting(name, value) {
+			if !ValidPreferenceSetting(name, value) {
 				http.Error(w, "invalid user settings", http.StatusBadRequest)
 				return
 			}
@@ -114,15 +113,15 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request, user string) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Service) learn(w http.ResponseWriter, r *http.Request, user string) {
+func (s *PreferencesService) learn(w http.ResponseWriter, r *http.Request, user string) {
 	s.setWord(w, r, user, true)
 }
 
-func (s *Service) unlearn(w http.ResponseWriter, r *http.Request, user string) {
+func (s *PreferencesService) unlearn(w http.ResponseWriter, r *http.Request, user string) {
 	s.setWord(w, r, user, false)
 }
 
-func (s *Service) setWord(w http.ResponseWriter, r *http.Request, user string, learn bool) {
+func (s *PreferencesService) setWord(w http.ResponseWriter, r *http.Request, user string, learn bool) {
 	var input struct {
 		Word string `json:"word"`
 	}
@@ -156,7 +155,7 @@ func SupportedLocale(locale string) bool {
 	}, locale)
 }
 
-func ValidSetting(name string, value json.RawMessage) bool {
+func ValidPreferenceSetting(name string, value json.RawMessage) bool {
 	if bytes.Equal(value, []byte("null")) {
 		return false
 	}

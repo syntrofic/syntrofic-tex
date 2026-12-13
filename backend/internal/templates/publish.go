@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -154,8 +154,8 @@ func (s *Service) publish(ctx context.Context, userID, projectID string, form pu
 			return "", err
 		}
 	}
-	actor, _ := auth.CurrentUser(ctx)
-	ip := auth.ClientIPFromContext(ctx)
+	actor, _ := iam.CurrentUser(ctx)
+	ip := iam.ClientIPFromContext(ctx)
 	info := map[string]string{"templateId": templateID, "name": name}
 	if err := postgres.RecordAudit(ctx, tx, "user", userID, "publish-template", userID, actor.Email, ip, info); err != nil {
 		return "", err
@@ -194,8 +194,8 @@ func (s *Service) edit(ctx context.Context, userID, templateID string, form Form
 		 WHERE id=$1 RETURNING `+detailColumns, templateID, form.Name, form.Category, form.Language, form.License, form.Author, form.Desc))
 	err = uniqueConflict(err)
 	if err == nil {
-		actor, _ := auth.CurrentUser(ctx)
-		_ = postgres.RecordAudit(ctx, s.db, "user", userID, "edit-template", userID, actor.Email, auth.ClientIPFromContext(ctx), map[string]string{"templateId": templateID, "name": template.Name})
+		actor, _ := iam.CurrentUser(ctx)
+		_ = postgres.RecordAudit(ctx, s.db, "user", userID, "edit-template", userID, actor.Email, iam.ClientIPFromContext(ctx), map[string]string{"templateId": templateID, "name": template.Name})
 	}
 	return template, err
 }
@@ -207,8 +207,8 @@ func (s *Service) delete(ctx context.Context, userID, templateID, version string
 	if !validVersion(version) {
 		return projects.ErrNotFound
 	}
-	actor, _ := auth.CurrentUser(ctx)
-	ip := auth.ClientIPFromContext(ctx)
+	actor, _ := iam.CurrentUser(ctx)
+	ip := iam.ClientIPFromContext(ctx)
 	return s.removeTemplate(ctx, templateID, version, func(tx *sql.Tx, name string) error {
 		return postgres.RecordAudit(ctx, tx, "user", userID, "delete-template", userID, actor.Email, ip, map[string]string{"templateId": templateID, "name": name})
 	})

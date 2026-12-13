@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
@@ -68,7 +68,7 @@ func TestChatCompactsBeforeCondensingAndEnforcesMultiStepAndFallbackQuota(t *tes
 		})
 	}))
 	defer oidc.Close()
-	identity, err := auth.New(ctx, db, auth.Config{
+	identity, err := iam.New(ctx, db, iam.Config{
 		Issuer: oidc.URL, ClientID: "wb", ClientSecret: "wb", RedirectURL: "http://127.0.0.1:8080/auth/callback",
 	})
 	if err != nil {

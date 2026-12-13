@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -104,7 +104,7 @@ func TestReferencesLinkedFilesFeatureGateAndUserRateLimit(t *testing.T) {
 		})
 	}))
 	defer oidc.Close()
-	identity, err := auth.New(ctx, db, auth.Config{
+	identity, err := iam.New(ctx, db, iam.Config{
 		Issuer: oidc.URL, ClientID: "test-ref", ClientSecret: "secret",
 		RedirectURL: "http://127.0.0.1:8080/auth/callback",
 	})

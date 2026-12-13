@@ -3,7 +3,7 @@ package legacyimport
 import (
 	"testing"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
@@ -54,7 +54,7 @@ func TestReadFeaturesImportsAllExtendedOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got accountfeatures.Overrides
+	var got iam.FeatureOverrides
 	readFeatures(raw, &got)
 	if got.Count() != 12 || *got.CompileTimeout != 300 || *got.Collaborators != 4 || *got.Dropbox || *got.GitBridge {
 		t.Fatalf("readFeatures did not read all 12 override fields: %+v (count=%d)", got, got.Count())

@@ -5,13 +5,13 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-func (i *Importer) readFeatureOverrides(ctx context.Context, source string) (accountfeatures.Overrides, error) {
+func (i *Importer) readFeatureOverrides(ctx context.Context, source string) (iam.FeatureOverrides, error) {
 	id, _ := bson.ObjectIDFromHex(source)
 	fields := []string{"featuresOverrides.note"}
 	for _, key := range []string{
@@ -22,7 +22,7 @@ func (i *Importer) readFeatureOverrides(ctx context.Context, source string) (acc
 	}
 	var record bson.Raw
 	err := i.source.Collection("users").FindOne(ctx, bson.M{"_id": id}, options.FindOne().SetProjection(projection(fields...))).Decode(&record)
-	var value accountfeatures.Overrides
+	var value iam.FeatureOverrides
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return value, nil
 	}
@@ -50,16 +50,16 @@ func (i *Importer) readFeatureOverrides(ctx context.Context, source string) (acc
 	return value, nil
 }
 
-func readFeatures(record bson.Raw, target *accountfeatures.Overrides) {
+func readFeatures(record bson.Raw, target *iam.FeatureOverrides) {
 	timeout := record.Lookup("compileTimeout")
-	if seconds, ok := timeout.AsInt64OK(); ok && seconds >= 1 && seconds <= accountfeatures.MaxCompileTimeout {
+	if seconds, ok := timeout.AsInt64OK(); ok && seconds >= 1 && seconds <= iam.MaxCompileTimeout {
 		if raw, double := timeout.DoubleOK(); !double || raw == float64(seconds) {
 			value := int(seconds)
 			target.CompileTimeout = &value
 		}
 	}
 	collaborators := record.Lookup("collaborators")
-	if count, ok := collaborators.AsInt64OK(); ok && (count == -1 || (count >= 1 && count <= accountfeatures.MaxCollaborators)) {
+	if count, ok := collaborators.AsInt64OK(); ok && (count == -1 || (count >= 1 && count <= iam.MaxCollaborators)) {
 		if raw, double := collaborators.DoubleOK(); !double || raw == float64(count) {
 			value := int(count)
 			target.Collaborators = &value
@@ -88,7 +88,7 @@ func readFeatures(record bson.Raw, target *accountfeatures.Overrides) {
 }
 
 func (i *Importer) importExistingAccountFeatures(ctx context.Context, tx *sql.Tx, result AccountResult, user string,
-	features accountfeatures.Overrides, apply bool) (AccountResult, error) {
+	features iam.FeatureOverrides, apply bool) (AccountResult, error) {
 	if !apply {
 		result.Status = "ready"
 		return result, nil
@@ -106,7 +106,7 @@ func (i *Importer) importExistingAccountFeatures(ctx context.Context, tx *sql.Tx
 		result.Status = "already_imported"
 		return result, nil
 	}
-	if err := accountfeatures.Import(ctx, tx, user, features); err != nil {
+	if err := iam.ImportFeatureOverrides(ctx, tx, user, features); err != nil {
 		return result, targetError("write account features", err)
 	}
 	if err := tx.Commit(); err != nil {

@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -89,7 +89,7 @@ func (s *Service) open(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	ctx := r.Context()
-	user, signedIn := auth.UserID(ctx)
+	user, signedIn := iam.UserID(ctx)
 	ok, err := s.limit(ctx, r, user)
 	if err != nil {
 		s.problem(w, r, http.StatusServiceUnavailable, err, "")
@@ -186,7 +186,7 @@ func (s *Service) resume(w http.ResponseWriter, r *http.Request, user, token str
 }
 
 func (s *Service) validConfirmation(w http.ResponseWriter, r *http.Request) bool {
-	expected := auth.CSRFToken(r.Context())
+	expected := iam.CSRFToken(r.Context())
 	// The global CSRF exemption only applies to this endpoint's published
 	// import forms; the same-origin cross-site confirmation always checks CSRF.
 	// Chrome can report a null Origin after a no-referrer navigation. In that

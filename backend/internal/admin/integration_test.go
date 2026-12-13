@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
@@ -54,7 +54,7 @@ func TestAdminUsesCasdoorSessionAndAuditsActions(t *testing.T) {
 			"authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token", "jwks_uri": issuer + "/jwks"})
 	}))
 	defer fixture.Close()
-	login, err := auth.New(ctx, db, auth.Config{Issuer: fixture.URL, ClientID: "fixture", ClientSecret: "local", RedirectURL: "http://127.0.0.1:8080/auth/callback"})
+	login, err := iam.New(ctx, db, iam.Config{Issuer: fixture.URL, ClientID: "fixture", ClientSecret: "local", RedirectURL: "http://127.0.0.1:8080/auth/callback"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestAdminUsesCasdoorSessionAndAuditsActions(t *testing.T) {
 	mux := http.NewServeMux()
 	service.Register(mux)
 	mux.HandleFunc("GET /session", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := auth.CurrentUser(r.Context()); !ok {
+		if _, ok := iam.CurrentUser(r.Context()); !ok {
 			w.WriteHeader(http.StatusUnauthorized)
 		}
 	})

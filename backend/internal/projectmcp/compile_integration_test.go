@@ -19,7 +19,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/gitaccess"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -111,7 +111,7 @@ func TestMCPCompileUsesRiverAndDownloads(t *testing.T) {
 	mux := http.NewServeMux()
 	server := httptest.NewServer(mux)
 	defer server.Close()
-	service := New(db, gitaccess.New(db, true), Config{PublicURL: server.URL, DownloadKey: bytes.Repeat([]byte{5}, 32), Projects: projectService, Compile: compiles})
+	service := New(db, iam.NewPATService(db, true), Config{PublicURL: server.URL, DownloadKey: bytes.Repeat([]byte{5}, 32), Projects: projectService, Compile: compiles})
 	service.Register(mux)
 	connect := func(token string) *mcp.ClientSession {
 		t.Helper()

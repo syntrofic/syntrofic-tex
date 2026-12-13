@@ -14,8 +14,8 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverdatabasesql"
 	"github.com/riverqueue/river/rivermigrate"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/blobstore"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
@@ -191,7 +191,7 @@ func compileTimeout(catalog texprofiles.Catalog, captured int) time.Duration {
 }
 
 func rescueStuckJobsAfter(catalog texprofiles.Catalog) time.Duration {
-	maxTimeout := max(compileTimeout(catalog, 0), time.Duration(accountfeatures.MaxCompileTimeout)*time.Second)
+	maxTimeout := max(compileTimeout(catalog, 0), time.Duration(iam.MaxCompileTimeout)*time.Second)
 	compileLimit := maxTimeout + time.Minute
 	return max(compileLimit+2*time.Minute, workerTimeout+2*time.Minute, 5*time.Minute)
 }

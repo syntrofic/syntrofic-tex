@@ -15,9 +15,9 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
 )
@@ -34,14 +34,14 @@ type projectReader interface {
 	ReadDocument(context.Context, string, string, string) (projects.Document, error)
 	Snapshot(context.Context, string, string) (projects.Snapshot, error)
 	LockProjectEvents(string) func()
-	ResolveProjectGuest(context.Context, *http.Request, string) (auth.ProjectGuest, error)
+	ResolveProjectGuest(context.Context, *http.Request, string) (iam.ProjectGuest, error)
 }
 
 type Service struct {
 	projects        projectReader
 	documents       *collaboration.Store
 	review          *annotations.Service
-	identity        *auth.Service
+	identity        *iam.Service
 	lifetime        context.Context
 	maintenance     *siteops.Service
 	maintenanceWake chan struct{}
@@ -76,7 +76,7 @@ type cursor struct {
 
 type peer struct {
 	id, project          string
-	user                 auth.User
+	user                 iam.User
 	socket               *websocket.Conn
 	position             *cursor
 	room                 *room
@@ -90,7 +90,7 @@ type peer struct {
 	maintenanceWrites    sync.Mutex
 }
 
-func New(ctx context.Context, projects projectReader, documents *collaboration.Store, identity *auth.Service) *Service {
+func New(ctx context.Context, projects projectReader, documents *collaboration.Store, identity *iam.Service) *Service {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -155,12 +155,12 @@ func (s *Service) ticketProject(ctx context.Context, id string) string {
 	return s.ticketProjectDB(ctx, id)
 }
 
-func (s *Service) socketUser(r *http.Request, projectID string) (auth.User, bool, bool) {
-	if user, ok := auth.CurrentUser(r.Context()); ok {
+func (s *Service) socketUser(r *http.Request, projectID string) (iam.User, bool, bool) {
+	if user, ok := iam.CurrentUser(r.Context()); ok {
 		return user, false, true
 	}
 	guest, err := s.projects.ResolveProjectGuest(r.Context(), r, projectID)
-	return auth.User{ID: guest.UserID}, true, err == nil
+	return iam.User{ID: guest.UserID}, true, err == nil
 }
 
 func (s *Service) activeSession(ctx context.Context, client *peer) bool {

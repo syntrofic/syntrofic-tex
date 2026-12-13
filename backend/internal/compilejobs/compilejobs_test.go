@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
@@ -57,7 +57,7 @@ func TestRescueStuckJobsAfterExceedsCompileTimeout(t *testing.T) {
 			t.Fatal(err)
 		}
 		compileWorkerLimit := compileTimeout(catalog, 0) + time.Minute
-		maxOverrideWorkerLimit := time.Duration(accountfeatures.MaxCompileTimeout)*time.Second + time.Minute
+		maxOverrideWorkerLimit := time.Duration(iam.MaxCompileTimeout)*time.Second + time.Minute
 		rescue := rescueStuckJobsAfter(catalog)
 		if rescue <= compileWorkerLimit || rescue <= maxOverrideWorkerLimit {
 			t.Fatalf("timeout=%q: rescue %v <= worker timeout (%v / %v)", rawSeconds, rescue, compileWorkerLimit, maxOverrideWorkerLimit)

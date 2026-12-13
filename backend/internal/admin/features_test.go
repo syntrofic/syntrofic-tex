@@ -11,7 +11,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -66,7 +66,7 @@ func TestParseUserUpdateSuspensionAndSelfGuard(t *testing.T) {
 
 	svc := &Service{ids: map[string]bool{"0123456789abcdef01234567": true}}
 	flag := true
-	if _, err := svc.updateUserFeatures(context.Background(), auth.User{ID: "0123456789abcdef01234567"}, "0123456789abcdef01234567", parsed.features, nil, &flag); !errors.Is(err, errBadRequest) {
+	if _, err := svc.updateUserFeatures(context.Background(), iam.User{ID: "0123456789abcdef01234567"}, "0123456789abcdef01234567", parsed.features, nil, &flag); !errors.Is(err, errBadRequest) {
 		t.Fatalf("expected errBadRequest for self-suspension, got %v", err)
 	}
 }
@@ -76,7 +76,7 @@ func TestAllowOpenAnyProjectRouteGating(t *testing.T) {
 	if restricted.AllowOpenAnyProject() {
 		t.Fatal("expected AllowOpenAnyProject false by default")
 	}
-	if _, err := restricted.transferProjectOwnershipHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), auth.User{ID: "0123456789abcdef01234567"}); !errors.Is(err, ErrNotFound) {
+	if _, err := restricted.transferProjectOwnershipHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), iam.User{ID: "0123456789abcdef01234567"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound when AllowOpenAnyProject is false, got %v", err)
 	}
 }
@@ -140,7 +140,7 @@ func TestAdminSuspendAndTransferProjectsPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	actor := auth.User{ID: actorID, Email: "admin@example.test"}
+	actor := iam.User{ID: actorID, Email: "admin@example.test"}
 	flag := true
 	res, err := svc.updateUserFeatures(ctx, actor, departingID, parsedUserUpdate{}.features, nil, &flag)
 	if err != nil {

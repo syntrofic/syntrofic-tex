@@ -331,9 +331,9 @@ flowchart TD
 - [x] **1.3** 将 `connstats` 与 `sourceoffer` 迁入 `internal/httpapp`（注意保持 `/source.tar.gz` 与连接统计测试全部通过），在 `httpapp/json.go` 新增泛型 `DecodeJSONStrict[T]` 与统一 `RespondError`，先覆盖迁移 `internal/admin`、`internal/compilejobs`、`internal/workbench` 与 `internal/references` 的 HTTP 解码样板。
 
 ### Phase 2：构建统一权限与配额中心 `internal/iam`
-- [ ] **2.1** 创建 `internal/iam`，按职责合并 `auth`、`gitaccess`、`accountfeatures`、`preferences`，定义统一 `Principal` 中间件上下文（兼容 Cookie Session、Git/MCP PAT、ProjectGuest）。
-- [ ] **2.2** 将 `cmd/syntrofic-tex/messages.go` 中的 `/user/features`、`/system/features` 迁入 `iam`，`/system/messages` 迁入 `siteops`，并将站点管理员 / 模板管理员校验收归 `iam`。
-- [ ] **2.3** 实现 `iam.LockActiveUserTx`、`iam.LookupProfiles`（批量消除 `annotations`/`chat`/`history` 对 `syntrofic_tex.users` 的直查）、`iam.SuspendUserTx` 与 `CredentialRevoker` 注册机制。
+- [x] **2.1** 创建 `internal/iam`，按职责合并 `auth`、`gitaccess`、`accountfeatures`、`preferences`，定义统一 `Principal` 中间件上下文（兼容 Cookie Session、Git/MCP PAT、ProjectGuest）。
+- [x] **2.2** 将 `cmd/syntrofic-tex/messages.go` 中的 `/user/features`、`/system/features` 迁入 `iam`，`/system/messages` 迁入 `siteops`，并将站点管理员 / 模板管理员校验收归 `iam`。
+- [x] **2.3** 实现 `iam.LockActiveUserTx`、`iam.LookupProfiles`（批量消除 `annotations`/`chat`/`history` 对 `syntrofic_tex.users` 的直查）、`iam.SuspendUserTx` 与 `CredentialRevoker` 注册机制。
 
 ### Phase 3：项目域统一策略守卫 `AuthorizeActionTx` 与通知内聚
 - [ ] **3.1** 将 `internal/notifications` 并入 `internal/projects/notifications.go`，移除 `projects.SetNotifier`、`dropbox.SetNotifier` 及跨包 `project_membership_active` 查询。

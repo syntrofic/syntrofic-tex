@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -97,7 +97,7 @@ func TestProductPersonalPreferences(t *testing.T) {
 	post(secondSession, "/spelling/unlearn", `{"word":"测试词"}`, 204)
 	post(owner, "/spelling/unlearn", `{"word":""}`, 400)
 
-	stored, err := preferences.New(db).Load(ctx, owner.id)
+	stored, err := iam.NewPreferencesService(db).Load(ctx, owner.id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestProductPersonalPreferences(t *testing.T) {
 		len(stored.LearnedWords) != 1 || stored.LearnedWords[0] != word {
 		t.Fatalf("unexpected persisted preferences: %+v", stored)
 	}
-	isolated, err := preferences.New(db).Load(ctx, other.id)
+	isolated, err := iam.NewPreferencesService(db).Load(ctx, other.id)
 	if err != nil || isolated.InitialTheme() != "system" || len(isolated.LearnedWords) != 0 {
 		t.Fatalf("other account inherited preferences: %+v, %v", isolated, err)
 	}
@@ -136,7 +136,7 @@ func TestProductPersonalPreferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	browser := exec.CommandContext(ctx, "node",
-		filepath.Join(root, "backend", "frontend", "test-preferences.cjs"),
+		filepath.Join(root, "backend", "frontend", "test-iam.cjs"),
 		filepath.Join(root, "prototypes", "collaboration", "node_modules", "playwright-core"),
 		chrome, server.URL, project.ID, word)
 	browser.Env = append(os.Environ(),

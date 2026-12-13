@@ -1,4 +1,4 @@
-package accountfeatures
+package iam
 
 import (
 	"context"
@@ -14,7 +14,7 @@ const (
 	MaxCollaborators      = 10000
 )
 
-type Effective struct {
+type EffectiveFeatures struct {
 	CompileTimeout int  `json:"compileTimeout"`
 	Collaborators  int  `json:"collaborators"`
 	Versioning     bool `json:"versioning"`
@@ -29,7 +29,7 @@ type Effective struct {
 	Mendeley       bool `json:"mendeley"`
 }
 
-type Overrides struct {
+type FeatureOverrides struct {
 	CompileTimeout *int  `json:"compileTimeout,omitempty"`
 	Collaborators  *int  `json:"collaborators,omitempty"`
 	Versioning     *bool `json:"versioning,omitempty"`
@@ -44,7 +44,7 @@ type Overrides struct {
 	Mendeley       *bool `json:"mendeley,omitempty"`
 }
 
-func (o Overrides) Count() int {
+func (o FeatureOverrides) Count() int {
 	count := 0
 	for _, set := range []bool{
 		o.CompileTimeout != nil,
@@ -69,7 +69,7 @@ func (o Overrides) Count() int {
 
 const selectColumns = `compile_timeout,collaborators,versioning,track_changes,symbol_palette,git_bridge,dropbox,github,gitlab,gitea,zotero,mendeley`
 
-func ForUser(ctx context.Context, q postgres.DBTX, user string, defaultCompileTimeout int) (Effective, error) {
+func FeaturesForUser(ctx context.Context, q postgres.DBTX, user string, defaultCompileTimeout int) (EffectiveFeatures, error) {
 	row := q.QueryRowContext(ctx, `SELECT `+selectColumns+`
 		FROM syntrofic_tex.account_feature_overrides WHERE user_id=$1`, user)
 	features, err := effective(row, defaultCompileTimeout)
@@ -79,18 +79,18 @@ func ForUser(ctx context.Context, q postgres.DBTX, user string, defaultCompileTi
 	return features, err
 }
 
-func ForProject(ctx context.Context, q postgres.DBTX, project string, defaultCompileTimeout int) (Effective, error) {
+func FeaturesForProject(ctx context.Context, q postgres.DBTX, project string, defaultCompileTimeout int) (EffectiveFeatures, error) {
 	row := q.QueryRowContext(ctx, `SELECT f.compile_timeout,f.collaborators,f.versioning,f.track_changes,f.symbol_palette,f.git_bridge,f.dropbox,f.github,f.gitlab,f.gitea,f.zotero,f.mendeley
 		FROM syntrofic_tex.projects p LEFT JOIN syntrofic_tex.account_feature_overrides f ON f.user_id=p.owner_id
 		WHERE p.id=$1 AND p.deleted_at IS NULL`, project)
 	return effective(row, defaultCompileTimeout)
 }
 
-func effective(row *sql.Row, defaultCompileTimeout int) (Effective, error) {
+func effective(row *sql.Row, defaultCompileTimeout int) (EffectiveFeatures, error) {
 	if defaultCompileTimeout <= 0 {
 		defaultCompileTimeout = DefaultCompileTimeout
 	}
-	features := Effective{
+	features := EffectiveFeatures{
 		CompileTimeout: defaultCompileTimeout,
 		Collaborators:  -1,
 		Versioning:     true,
@@ -137,7 +137,7 @@ func effective(row *sql.Row, defaultCompileTimeout int) (Effective, error) {
 	return features, nil
 }
 
-func Update(ctx context.Context, tx *sql.Tx, user string, o Overrides) error {
+func UpdateFeatureOverrides(ctx context.Context, tx *sql.Tx, user string, o FeatureOverrides) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO syntrofic_tex.account_feature_overrides AS f
 		(user_id,`+selectColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 		ON CONFLICT (user_id) DO UPDATE SET
@@ -158,7 +158,7 @@ func Update(ctx context.Context, tx *sql.Tx, user string, o Overrides) error {
 	return err
 }
 
-func Import(ctx context.Context, tx *sql.Tx, user string, o Overrides) error {
+func ImportFeatureOverrides(ctx context.Context, tx *sql.Tx, user string, o FeatureOverrides) error {
 	if o.Count() == 0 {
 		return nil
 	}

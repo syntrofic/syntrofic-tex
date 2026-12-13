@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
@@ -114,7 +114,7 @@ func (s *Service) snapshot(ctx context.Context, userID, projectID string, mode s
 		Png2PDF: p.png2pdf, SpellCheckLanguage: p.spellCheckLanguage, Files: []SnapshotFile{},
 	}
 	if mode == snapshotReferences {
-		features, err := accountfeatures.ForUser(ctx, tx, p.owner.ID, s.compile.CompileTimeoutSeconds())
+		features, err := iam.FeaturesForUser(ctx, tx, p.owner.ID, s.compile.CompileTimeoutSeconds())
 		if err != nil {
 			return Snapshot{}, err
 		}
@@ -407,9 +407,8 @@ func (s *Service) CreateFromTemplateLoader(
 		return "", err
 	}
 	defer tx.Rollback()
-	var owner string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.users WHERE id=$1 AND NOT suspended FOR UPDATE`, userID).Scan(&owner)
-	if errors.Is(err, sql.ErrNoRows) {
+	err = iam.LockActiveUserTx(ctx, tx, userID)
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, iam.ErrSuspended) {
 		return "", ErrForbidden
 	}
 	if err != nil {

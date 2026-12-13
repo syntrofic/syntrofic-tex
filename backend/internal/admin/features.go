@@ -6,27 +6,26 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 type userFeatures struct {
-	accountfeatures.Effective
+	iam.EffectiveFeatures
 }
 
 func (s *Service) userFeatures(ctx context.Context, q postgres.DBTX, id string) (userFeatures, error) {
-	timeout := accountfeatures.DefaultCompileTimeout
+	timeout := iam.DefaultCompileTimeout
 	if s.config.Projects != nil {
 		timeout = s.config.Projects.CompileProfiles().CompileTimeoutSeconds()
 	}
-	features, err := accountfeatures.ForUser(ctx, q, id, timeout)
-	return userFeatures{Effective: features}, err
+	features, err := iam.FeaturesForUser(ctx, q, id, timeout)
+	return userFeatures{EffectiveFeatures: features}, err
 }
 
 type parsedUserUpdate struct {
-	features  accountfeatures.Overrides
+	features  iam.FeatureOverrides
 	ai        *bool
 	suspended *bool
 }
@@ -67,7 +66,7 @@ func parseUserUpdate(body map[string]json.RawMessage) (parsedUserUpdate, error) 
 	return parsed, nil
 }
 
-func (s *Service) updateUserHTTP(w http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+func (s *Service) updateUserHTTP(w http.ResponseWriter, r *http.Request, actor iam.User) (any, error) {
 	body, err := httpapp.DecodeJSON[map[string]json.RawMessage](w, r, 4096)
 	if err != nil {
 		return nil, errBadRequest
@@ -79,8 +78,8 @@ func (s *Service) updateUserHTTP(w http.ResponseWriter, r *http.Request, actor a
 	return s.updateUserFeatures(r.Context(), actor, r.PathValue("userId"), parsed.features, parsed.ai, parsed.suspended)
 }
 
-func readFeatureUpdate(fields map[string]json.RawMessage) (accountfeatures.Overrides, error) {
-	var features accountfeatures.Overrides
+func readFeatureUpdate(fields map[string]json.RawMessage) (iam.FeatureOverrides, error) {
+	var features iam.FeatureOverrides
 	for name, raw := range fields {
 		var target any
 		switch name {
@@ -116,14 +115,14 @@ func readFeatureUpdate(fields map[string]json.RawMessage) (accountfeatures.Overr
 		}
 	}
 	if features.Count() != len(fields) ||
-		(features.CompileTimeout != nil && (*features.CompileTimeout < 1 || *features.CompileTimeout > accountfeatures.MaxCompileTimeout)) ||
-		(features.Collaborators != nil && *features.Collaborators != -1 && (*features.Collaborators < 1 || *features.Collaborators > accountfeatures.MaxCollaborators)) {
+		(features.CompileTimeout != nil && (*features.CompileTimeout < 1 || *features.CompileTimeout > iam.MaxCompileTimeout)) ||
+		(features.Collaborators != nil && *features.Collaborators != -1 && (*features.Collaborators < 1 || *features.Collaborators > iam.MaxCollaborators)) {
 		return features, errBadRequest
 	}
 	return features, nil
 }
 
-func (s *Service) updateUserFeatures(ctx context.Context, actor auth.User, id string, patch accountfeatures.Overrides, ai, suspended *bool) (any, error) {
+func (s *Service) updateUserFeatures(ctx context.Context, actor iam.User, id string, patch iam.FeatureOverrides, ai, suspended *bool) (any, error) {
 	changeFeatures := patch.Count() > 0
 	if actor.ID == id {
 		if suspended != nil {
@@ -137,7 +136,7 @@ func (s *Service) updateUserFeatures(ctx context.Context, actor auth.User, id st
 	result := map[string]any{}
 	err := s.changeUser(ctx, id, func(tx *sql.Tx) error {
 		if changeFeatures {
-			if err := accountfeatures.Update(ctx, tx, id, patch); err != nil {
+			if err := iam.UpdateFeatureOverrides(ctx, tx, id, patch); err != nil {
 				return err
 			}
 			if err := revokeDisabledIntegrationCredentials(ctx, tx, id, patch); err != nil {
@@ -169,7 +168,7 @@ func (s *Service) updateUserFeatures(ctx context.Context, actor auth.User, id st
 	return result, err
 }
 
-func updateSuspended(ctx context.Context, tx *sql.Tx, actor auth.User, id string, suspended bool) error {
+func updateSuspended(ctx context.Context, tx *sql.Tx, actor iam.User, id string, suspended bool) error {
 	var previous bool
 	if err := tx.QueryRowContext(ctx, `SELECT suspended FROM syntrofic_tex.users WHERE id=$1`, id).Scan(&previous); err != nil {
 		return err
@@ -198,7 +197,7 @@ func updateSuspended(ctx context.Context, tx *sql.Tx, actor auth.User, id string
 	return auditAction(ctx, tx, actor, "user", id, operation, nil)
 }
 
-func revokeDisabledIntegrationCredentials(ctx context.Context, tx *sql.Tx, id string, patch accountfeatures.Overrides) error {
+func revokeDisabledIntegrationCredentials(ctx context.Context, tx *sql.Tx, id string, patch iam.FeatureOverrides) error {
 	if patch.Dropbox != nil && !*patch.Dropbox {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.dropbox_accounts WHERE user_id=$1`, id); err != nil {
 			return err

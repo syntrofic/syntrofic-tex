@@ -7,24 +7,24 @@ import (
 	"mime"
 	"net/http"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
-func (s *Service) deleteProjectHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+func (s *Service) deleteProjectHTTP(_ http.ResponseWriter, r *http.Request, actor iam.User) (any, error) {
 	_, err := s.setProjectDeleted(r.Context(), actor, r.PathValue("projectId"), true)
 	return nil, err
 }
 
-func (s *Service) restoreProjectHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+func (s *Service) restoreProjectHTTP(_ http.ResponseWriter, r *http.Request, actor iam.User) (any, error) {
 	name, err := s.setProjectDeleted(r.Context(), actor, r.PathValue("projectId"), false)
 	return map[string]string{"name": name}, err
 }
 
-func (s *Service) purgeProjectHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+func (s *Service) purgeProjectHTTP(_ http.ResponseWriter, r *http.Request, actor iam.User) (any, error) {
 	projectID := r.PathValue("projectId")
 	ctx := r.Context()
 	err := s.config.Projects.AdminPurgeProject(ctx, projectID, func(tx *sql.Tx, name string) error {
@@ -38,7 +38,7 @@ func (s *Service) purgeProjectHTTP(_ http.ResponseWriter, r *http.Request, actor
 	return nil, err
 }
 
-func (s *Service) restoreDocumentHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+func (s *Service) restoreDocumentHTTP(_ http.ResponseWriter, r *http.Request, actor iam.User) (any, error) {
 	projectID, documentID := r.PathValue("projectId"), r.PathValue("docId")
 	if !kernel.ValidObjectID(projectID) || !kernel.ValidObjectID(documentID) {
 		return nil, ErrNotFound
@@ -57,7 +57,7 @@ func (s *Service) restoreDocumentHTTP(_ http.ResponseWriter, r *http.Request, ac
 	return document, err
 }
 
-func (s *Service) setProjectDeleted(ctx context.Context, actor auth.User, projectID string, deleted bool) (string, error) {
+func (s *Service) setProjectDeleted(ctx context.Context, actor iam.User, projectID string, deleted bool) (string, error) {
 	if s.config.Projects == nil || !kernel.ValidObjectID(projectID) {
 		return "", ErrNotFound
 	}
@@ -71,7 +71,7 @@ func (s *Service) setProjectDeleted(ctx context.Context, actor auth.User, projec
 	return name, mapProjectError(err)
 }
 
-func (s *Service) transferProjectOwnershipHTTP(w http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+func (s *Service) transferProjectOwnershipHTTP(w http.ResponseWriter, r *http.Request, actor iam.User) (any, error) {
 	if !s.config.AllowOpenAnyProject || s.config.Projects == nil {
 		return nil, ErrNotFound
 	}
@@ -117,9 +117,9 @@ func (s *Service) downloadProjectZIPHTTP(w http.ResponseWriter, r *http.Request)
 		writeAdminError(w, mapProjectError(err))
 		return
 	}
-	ip := auth.ClientIPFromContext(r.Context())
+	ip := iam.ClientIPFromContext(r.Context())
 	if ip == "" {
-		ip = auth.ClientIP(r)
+		ip = iam.ClientIP(r)
 	}
 	if err := postgres.RecordAudit(r.Context(), s.db, "project", projectID, "admin-download-project-zip", actor.ID, actor.Email, ip, nil); err != nil {
 		writeAdminError(w, err)

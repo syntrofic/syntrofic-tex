@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
@@ -20,7 +20,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 func (s *Service) requireUser(handle func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
-		userID, ok := auth.UserID(r.Context())
+		userID, ok := iam.UserID(r.Context())
 		if !ok || !kernel.ValidObjectID(userID) {
 			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 			return

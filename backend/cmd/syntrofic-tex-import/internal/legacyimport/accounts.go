@@ -8,8 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -105,7 +104,7 @@ func (i *Importer) RunAccount(ctx context.Context, source string, apply bool) (A
 	if err := account.write(ctx, tx, user); err != nil {
 		return result, targetError("write account settings", err)
 	}
-	if err := accountfeatures.Import(ctx, tx, user, features); err != nil {
+	if err := iam.ImportFeatureOverrides(ctx, tx, user, features); err != nil {
 		return result, targetError("write account features", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -139,7 +138,7 @@ func (i *Importer) importedAccount(ctx context.Context, tx *sql.Tx, source, user
 func (i *Importer) readAccount(ctx context.Context, source string) (accountSettings, error) {
 	account := accountSettings{editor: map[string]json.RawMessage{}, words: []string{}, tutorials: map[string]*time.Time{}}
 	id, _ := bson.ObjectIDFromHex(source)
-	keys := preferences.TutorialKeys()
+	keys := iam.TutorialKeys()
 	fields := []string{"_id"}
 	for _, field := range sortedKeys(editorFields) {
 		fields = append(fields, "ace."+field)
@@ -154,7 +153,7 @@ func (i *Importer) readAccount(ctx context.Context, source string) (accountSetti
 	}
 	for sourceName, targetName := range editorFields {
 		value := jsonEditorSetting(raw.Lookup("ace", sourceName))
-		if value != nil && preferences.ValidSetting(targetName, value) {
+		if value != nil && iam.ValidPreferenceSetting(targetName, value) {
 			account.editor[targetName] = value
 		}
 	}

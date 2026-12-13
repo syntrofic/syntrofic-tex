@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -38,7 +38,7 @@ type action func(*http.Request, *sql.Tx, access, chatInput) (chatResponse, error
 
 func (s *Service) handle(route action) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := auth.UserID(r.Context())
+		user, ok := iam.UserID(r.Context())
 		if !ok {
 			http.Error(w, "authentication required", http.StatusUnauthorized)
 			return

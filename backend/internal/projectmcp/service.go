@@ -19,8 +19,8 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/chat"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/gitaccess"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -39,7 +39,7 @@ type Config struct {
 
 type Service struct {
 	db          *sql.DB
-	tokens      *gitaccess.Service
+	tokens      *iam.PATService
 	projects    *projects.Service
 	documents   *collaboration.Store
 	review      *annotations.Service
@@ -69,7 +69,7 @@ func requestActor(ctx context.Context) actor {
 	return ctx.Value(actorKey{}).(actor)
 }
 
-func New(db *sql.DB, tokens *gitaccess.Service, config Config) *Service {
+func New(db *sql.DB, tokens *iam.PATService, config Config) *Service {
 	s := &Service{
 		db: db, tokens: tokens, projects: config.Projects, documents: config.Documents,
 		review: config.Review, history: config.History, chat: config.Chat, compile: config.Compile,
@@ -114,7 +114,7 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	user, err := s.tokens.Authenticate(r.Context(), secret)
-	if errors.Is(err, gitaccess.ErrUnauthorized) {
+	if errors.Is(err, iam.ErrInvalidPAT) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="Syntrofic TeX Git"`)
 		writeError(w, http.StatusUnauthorized, "Unauthorized request: invalid token")
 		return

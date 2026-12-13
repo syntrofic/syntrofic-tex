@@ -1,4 +1,4 @@
-package auth
+package iam
 
 import (
 	"context"
@@ -112,8 +112,22 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			unavailable(w)
 			return
 		} else {
+			ip := ClientIPFromContext(r.Context())
 			data := sessionData{user: user, csrf: csrfToken(token), hash: tokenHash(token)}
-			r = r.WithContext(context.WithValue(r.Context(), sessionContextKey{}, data))
+			ctx := context.WithValue(r.Context(), sessionContextKey{}, data)
+			ctx = WithPrincipal(ctx, Principal{
+				UserID:        user.ID,
+				Email:         user.Email,
+				FirstName:     user.FirstName,
+				LastName:      user.LastName,
+				Method:        AuthSession,
+				CSRFToken:     data.csrf,
+				SessionHash:   append([]byte(nil), data.hash...),
+				ClientIP:      ip,
+				IsSiteAdmin:   s.IsAdmin(user.ID),
+				IsTemplateMgr: s.IsTemplateManager(user.ID),
+			})
+			r = r.WithContext(ctx)
 		}
 		next.ServeHTTP(w, r)
 	})

@@ -1,4 +1,4 @@
-package auth
+package iam
 
 import (
 	"context"
@@ -28,13 +28,16 @@ type Config struct {
 }
 
 type Service struct {
-	db            *sql.DB
-	oauth         oauth2.Config
-	verifier      *oidc.IDTokenVerifier
-	client        *http.Client
-	callbackPath  string
-	endSessionURL string
-	secure        bool
+	db                 *sql.DB
+	oauth              oauth2.Config
+	verifier           *oidc.IDTokenVerifier
+	client             *http.Client
+	callbackPath       string
+	endSessionURL      string
+	secure             bool
+	adminIDs           map[string]bool
+	templateManagerIDs map[string]bool
+	revokers           []CredentialRevoker
 }
 
 var callbackPathPattern = regexp.MustCompile(`^(/[A-Za-z0-9_-]+)+$`)

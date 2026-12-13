@@ -1,4 +1,4 @@
-// Package notifications stores per-user in-app notifications and per-project notification preferences.
+// Package notifications stores per-user in-app notifications and per-project notification iam.
 package notifications
 
 import (

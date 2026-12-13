@@ -19,9 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -186,7 +185,7 @@ func TestImportAccountAndSharingContinuity(t *testing.T) {
 			t.Fatal("account settings were not imported")
 		}
 	}
-	ownerFeatures, err := accountfeatures.ForUser(ctx, db, owner, 180)
+	ownerFeatures, err := iam.FeaturesForUser(ctx, db, owner, 180)
 	must(t, err)
 	if ownerFeatures.CompileTimeout != 94 || ownerFeatures.Versioning || ownerFeatures.TrackChanges {
 		t.Fatalf("saved admin settings did not take final precedence: %+v", ownerFeatures)
@@ -205,7 +204,7 @@ func TestImportAccountAndSharingContinuity(t *testing.T) {
 	if backfill.Status != "imported" || backfill.Features != 3 || backfill.Settings != 0 {
 		t.Fatalf("feature backfill rewrote preferences: %+v", backfill)
 	}
-	readerFeatures, err := accountfeatures.ForUser(ctx, db, reader, 180)
+	readerFeatures, err := iam.FeaturesForUser(ctx, db, reader, 180)
 	must(t, err)
 	if readerFeatures.CompileTimeout != 217 || readerFeatures.Versioning || readerFeatures.TrackChanges {
 		t.Fatalf("feature backfill did not preserve the current target override: %+v", readerFeatures)
@@ -215,7 +214,7 @@ func TestImportAccountAndSharingContinuity(t *testing.T) {
 	if backfill.Status != "already_imported" {
 		t.Fatal("repeat account feature backfill is not idempotent")
 	}
-	prefs, err := preferences.New(db).Load(ctx, owner)
+	prefs, err := iam.NewPreferencesService(db).Load(ctx, owner)
 	must(t, err)
 	if string(prefs.Settings["mode"]) != `"vim"` || string(prefs.Settings["fontSize"]) != "18" ||
 		string(prefs.Settings["autoComplete"]) != "false" || string(prefs.Settings["lineHeight"]) != `"normal"` ||
@@ -228,7 +227,7 @@ func TestImportAccountAndSharingContinuity(t *testing.T) {
 	if !postponed.Equal(now.Add(24 * time.Hour)) {
 		t.Fatal("default source postpone expiry changed")
 	}
-	prefs, err = preferences.New(db).Load(ctx, reader)
+	prefs, err = iam.NewPreferencesService(db).Load(ctx, reader)
 	must(t, err)
 	if string(prefs.Settings["mode"]) != `"vim"` || string(prefs.Settings["fontSize"]) != "22" ||
 		prefs.Locale != "de" || !slices.Equal(prefs.LearnedWords, []string{"new-dictionary"}) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
 )
 
@@ -111,8 +112,7 @@ func (s *Service) connect(ctx context.Context, name, user string, credentials ac
 		return err
 	}
 	defer tx.Rollback()
-	var accountID string
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.users WHERE id=$1 FOR UPDATE`, user).Scan(&accountID); err != nil {
+	if err := iam.LockUserExistsTx(ctx, tx, user); err != nil {
 		return err
 	}
 	var previous []byte

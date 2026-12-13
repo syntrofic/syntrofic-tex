@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 )
 
 const (
@@ -89,9 +91,8 @@ func (s *Service) importConfiguredZIP(ctx context.Context, userID, filename stri
 		return "", err
 	}
 	defer tx.Rollback()
-	var owner string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.users WHERE id = $1 AND NOT suspended FOR UPDATE`, userID).Scan(&owner)
-	if errors.Is(err, sql.ErrNoRows) {
+	err = iam.LockActiveUserTx(ctx, tx, userID)
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, iam.ErrSuspended) {
 		return "", ErrForbidden
 	}
 	if err != nil {

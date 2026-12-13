@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
@@ -32,7 +32,7 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 			id, ok := userID(r)
 			w.Header().Set("Cache-Control", "private, no-store")
 			if !ok && access != accountsOnly {
-				guest, found := auth.ProjectGuestFor(r.Context(), r.PathValue("projectID"))
+				guest, found := iam.ProjectGuestFor(r.Context(), r.PathValue("projectID"))
 				if found && access == guestWriteAccess && guest.Role != "readAndWrite" {
 					writeError(w, r, ErrForbidden)
 					return
@@ -69,7 +69,7 @@ func (s *Service) Register(mux *http.ServeMux, userID func(*http.Request) (strin
 			w.Header().Set("Cache-Control", "private, no-store")
 			id, ok := userID(r)
 			if !ok || invalidOwner(id) != nil {
-				if _, guest := auth.ProjectGuestFor(r.Context(), r.PathValue("projectID")); guest {
+				if _, guest := iam.ProjectGuestFor(r.Context(), r.PathValue("projectID")); guest {
 					_ = writeJSON(w, map[string]string{"redir": "/login"})
 					return
 				}

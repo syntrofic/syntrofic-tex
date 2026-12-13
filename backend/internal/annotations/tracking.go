@@ -9,10 +9,9 @@ import (
 	"net/http"
 
 	"github.com/Deln0r/ygo/persist"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -36,7 +35,7 @@ func (s *Service) TrackSettings(ctx context.Context, project string) (map[string
 
 func (s *Service) withProjectEvents(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, signedIn := auth.UserID(r.Context()); !signedIn || !kernel.ValidObjectID(r.PathValue("projectID")) || s.lockEvents == nil {
+		if _, signedIn := iam.UserID(r.Context()); !signedIn || !kernel.ValidObjectID(r.PathValue("projectID")) || s.lockEvents == nil {
 			next(w, r)
 			return
 		}
@@ -77,7 +76,7 @@ func (s *Service) setTrackChanges(w http.ResponseWriter, r *http.Request, tx *sq
 		}
 	}
 	ctx := r.Context()
-	features, err := accountfeatures.ForProject(ctx, tx, caller.project, 0)
+	features, err := iam.FeaturesForProject(ctx, tx, caller.project, 0)
 	if err != nil {
 		return missing(err)
 	}

@@ -12,7 +12,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 )
 
 func TestPreferencesGitBridgeAccessLearnAndMaintenancePages(t *testing.T) {
@@ -45,8 +45,8 @@ func TestPreferencesGitBridgeAccessLearnAndMaintenancePages(t *testing.T) {
 	})
 
 	mux := http.NewServeMux()
-	if err := service.RegisterPreferences(mux, func(context.Context, string) (preferences.State, error) {
-		return preferences.Default(), nil
+	if err := service.RegisterPreferences(mux, func(context.Context, string) (iam.PreferencesState, error) {
+		return iam.DefaultPreferences(), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

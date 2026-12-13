@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
@@ -76,13 +76,13 @@ func (s *Service) AllowOpenAnyProject() bool {
 	return s != nil && s.config.AllowOpenAnyProject
 }
 
-func (s *Service) requireAdmin(ctx context.Context) (auth.User, error) {
-	user, ok := auth.CurrentUser(ctx)
+func (s *Service) requireAdmin(ctx context.Context) (iam.User, error) {
+	user, ok := iam.CurrentUser(ctx)
 	switch {
 	case !ok:
-		return auth.User{}, ErrUnauthorized
+		return iam.User{}, ErrUnauthorized
 	case !s.IsAdmin(user.ID):
-		return auth.User{}, ErrForbidden
+		return iam.User{}, ErrForbidden
 	default:
 		return user, nil
 	}
@@ -103,7 +103,7 @@ func missingRecord(err error) error {
 	return err
 }
 
-type endpoint func(http.ResponseWriter, *http.Request, auth.User) (any, error)
+type endpoint func(http.ResponseWriter, *http.Request, iam.User) (any, error)
 
 func (s *Service) api(write bool, handle endpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +111,7 @@ func (s *Service) api(write bool, handle endpoint) http.HandlerFunc {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		user, err := s.requireAdmin(r.Context())
 		if err == nil && write {
-			expected := auth.CSRFToken(r.Context())
+			expected := iam.CSRFToken(r.Context())
 			tokens := r.Header.Values("X-CSRF-Token")
 			if expected == "" || len(tokens) != 1 || subtle.ConstantTimeCompare([]byte(tokens[0]), []byte(expected)) != 1 {
 				err = ErrForbidden

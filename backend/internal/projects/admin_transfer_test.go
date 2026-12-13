@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
@@ -129,7 +129,7 @@ func TestAdminTransferLegacyOwnerCollaboratorQuotaAndCloneParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	one := 1
-	if err := accountfeatures.Update(ctx, tx, ownerA, accountfeatures.Overrides{Collaborators: &one}); err != nil {
+	if err := iam.UpdateFeatureOverrides(ctx, tx, ownerA, iam.FeatureOverrides{Collaborators: &one}); err != nil {
 		_ = tx.Rollback()
 		t.Fatal(err)
 	}

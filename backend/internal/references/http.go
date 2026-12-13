@@ -9,15 +9,14 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/remotefiles"
 )
 
-func providerFeatureAllowed(eff accountfeatures.Effective, name string) bool {
+func providerFeatureAllowed(eff iam.EffectiveFeatures, name string) bool {
 	switch name {
 	case Zotero:
 		return eff.Zotero
@@ -32,7 +31,7 @@ func (s *Service) requireProviderUser(ctx context.Context, name, user string) er
 	if name != Zotero && name != Mendeley {
 		return nil
 	}
-	eff, err := accountfeatures.ForUser(ctx, s.db, user, accountfeatures.DefaultCompileTimeout)
+	eff, err := iam.FeaturesForUser(ctx, s.db, user, iam.DefaultCompileTimeout)
 	if err != nil {
 		return err
 	}
@@ -49,7 +48,7 @@ func (s *Service) requireProviderProject(ctx context.Context, name, projectID, u
 	if err := s.requireProviderUser(ctx, name, user); err != nil {
 		return err
 	}
-	eff, err := accountfeatures.ForProject(ctx, s.db, projectID, accountfeatures.DefaultCompileTimeout)
+	eff, err := iam.FeaturesForProject(ctx, s.db, projectID, iam.DefaultCompileTimeout)
 	if err != nil {
 		return err
 	}
@@ -68,8 +67,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
-			actor, _ := auth.CurrentUser(r.Context())
-			_ = postgres.RecordAudit(r.Context(), s.db, "user", user, "unlink-"+name, user, actor.Email, auth.ClientIP(r), nil)
+			actor, _ := iam.CurrentUser(r.Context())
+			_ = postgres.RecordAudit(r.Context(), s.db, "user", user, "unlink-"+name, user, actor.Email, iam.ClientIP(r), nil)
 			w.WriteHeader(http.StatusOK)
 		}))
 		if !s.Enabled(name) {
@@ -94,7 +93,7 @@ func authenticated(fn func(http.ResponseWriter, *http.Request, string)) http.Han
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		user, ok := auth.UserID(r.Context())
+		user, ok := iam.UserID(r.Context())
 		if !ok {
 			http.Error(w, "Login required", http.StatusUnauthorized)
 			return
@@ -116,7 +115,7 @@ func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request, name, user s
 		resolveOAuth(w, r, name, false)
 		return
 	}
-	session := auth.CSRFToken(r.Context())
+	session := iam.CSRFToken(r.Context())
 	if session == "" {
 		resolveOAuth(w, r, name, false)
 		return
@@ -142,7 +141,7 @@ func (s *Service) completeHTTP(w http.ResponseWriter, r *http.Request, name, use
 	if name == Zotero {
 		stateParam, verifierParam = "oauth_token", "oauth_verifier"
 	}
-	session := auth.CSRFToken(r.Context())
+	session := iam.CSRFToken(r.Context())
 	state, verifier := values.Get(stateParam), values.Get(verifierParam)
 	if err != nil || session == "" || len(values[stateParam]) != 1 || len(values[verifierParam]) != 1 ||
 		state == "" || len(state) > 4096 || verifier == "" || len(verifier) > 8192 {
@@ -156,8 +155,8 @@ func (s *Service) completeHTTP(w http.ResponseWriter, r *http.Request, name, use
 		if err == nil {
 			err = s.connect(r.Context(), name, user, credentials)
 			if err == nil {
-				actor, _ := auth.CurrentUser(r.Context())
-				_ = postgres.RecordAudit(r.Context(), s.db, "user", user, "link-"+name, user, actor.Email, auth.ClientIP(r), nil)
+				actor, _ := iam.CurrentUser(r.Context())
+				_ = postgres.RecordAudit(r.Context(), s.db, "user", user, "link-"+name, user, actor.Email, iam.ClientIP(r), nil)
 			}
 		}
 	}
@@ -275,7 +274,7 @@ func (s *Service) refreshHTTP(w http.ResponseWriter, r *http.Request, user strin
 // to ask other connected editors to refresh their own index.
 func (s *Service) indexHTTP(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("projectID")
-	user, ok := auth.ProjectUserID(r.Context(), project)
+	user, ok := iam.ProjectUserID(r.Context(), project)
 	if !ok {
 		http.Error(w, "Login required", http.StatusUnauthorized)
 		return

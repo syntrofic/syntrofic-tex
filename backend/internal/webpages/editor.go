@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -48,7 +48,7 @@ func (s *Service) RegisterEditor(
 	serve := func(detachRole string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			projectID := r.PathValue("projectID")
-			guest, anonymous := auth.ProjectGuestFor(r.Context(), projectID)
+			guest, anonymous := iam.ProjectGuestFor(r.Context(), projectID)
 			var page pageData
 			var principal string
 			templates := editor

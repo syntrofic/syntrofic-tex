@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"time"
@@ -145,5 +146,33 @@ func (s *Service) RegisterStatus(mux *http.ServeMux) {
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, text)
+	})
+}
+
+// RegisterSystemRoutes mounts /error/client telemetry drain and /system/messages.
+func (s *Service) RegisterSystemRoutes(mux *http.ServeMux, userID func(*http.Request) (string, bool)) {
+	const maxTelemetryBytes = 64 << 10
+	mux.HandleFunc("POST /error/client", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, maxTelemetryBytes)); err != nil {
+			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /system/messages", func(w http.ResponseWriter, r *http.Request) {
+		messages := []Message{}
+		if s != nil && s.db != nil {
+			if _, signedIn := userID(r); signedIn {
+				var err error
+				messages, err = s.Messages(r.Context())
+				if err != nil {
+					http.Error(w, "site messages unavailable", http.StatusServiceUnavailable)
+					return
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "private, no-store")
+		_ = json.NewEncoder(w).Encode(messages)
 	})
 }

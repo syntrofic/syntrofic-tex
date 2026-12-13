@@ -6,14 +6,19 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/siteops"
 )
 
 func TestTelemetryAndEditingSessionBoundsAndAuth(t *testing.T) {
 	mux := http.NewServeMux()
-	registerMessages(mux, nil, func(r *http.Request) (string, bool) {
+	userID := func(r *http.Request) (string, bool) {
 		u := r.Header.Get("X-Test-User")
 		return u, u != ""
-	}, map[string]bool{}, func(context.Context, string) (bool, error) { return false, nil })
+	}
+	siteops.New(nil).RegisterSystemRoutes(mux, userID)
+	iam.RegisterFeatureRoutes(mux, nil, userID, map[string]bool{}, func(context.Context, string) (bool, error) { return false, nil })
 
 	res := httptest.NewRecorder()
 	mux.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/error/client", strings.NewReader(`{"msg":"ok"}`)))

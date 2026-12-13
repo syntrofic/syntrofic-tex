@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
@@ -45,8 +45,8 @@ type AuditResult struct {
 	Entries []AuditEntry `json:"entries"`
 }
 
-func auditAction(ctx context.Context, tx *sql.Tx, actor auth.User, targetType, targetID, operation string, info any) error {
-	return postgres.RecordAudit(ctx, tx, targetType, targetID, operation, actor.ID, actor.Email, auth.ClientIPFromContext(ctx), info)
+func auditAction(ctx context.Context, tx *sql.Tx, actor iam.User, targetType, targetID, operation string, info any) error {
+	return postgres.RecordAudit(ctx, tx, targetType, targetID, operation, actor.ID, actor.Email, iam.ClientIPFromContext(ctx), info)
 }
 
 func (s *Service) auditList(ctx context.Context, values url.Values, targetType, targetID string) (AuditResult, error) {

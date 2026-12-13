@@ -13,6 +13,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -192,11 +193,20 @@ func readState(ctx context.Context, tx *sql.Tx, project, document string) ([]byt
 }
 
 func loadUser(ctx context.Context, tx *sql.Tx, id string) (collaborator, error) {
-	var item collaborator
-	err := tx.QueryRowContext(ctx, `
-		SELECT id, email, first_name, last_name FROM syntrofic_tex.users WHERE id = $1`, id).
-		Scan(&item.ID, &item.Email, &item.FirstName, &item.LastName)
-	return item, missing(err)
+	profiles, err := iam.LookupProfiles(ctx, tx, []string{id})
+	if err != nil {
+		return collaborator{}, err
+	}
+	profile, ok := profiles[id]
+	if !ok {
+		return collaborator{}, projects.ErrNotFound
+	}
+	return collaborator{
+		ID:        profile.ID,
+		Email:     profile.Email,
+		FirstName: profile.FirstName,
+		LastName:  profile.LastName,
+	}, nil
 }
 
 func missing(err error) error {

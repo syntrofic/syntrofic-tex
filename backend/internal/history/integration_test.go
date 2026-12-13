@@ -23,10 +23,10 @@ import (
 
 	"github.com/Deln0r/ygo"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/annotations"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/history"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -54,7 +54,7 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 		})
 	}))
 	defer oidc.Close()
-	identity, err := auth.New(ctx, db, auth.Config{
+	identity, err := iam.New(ctx, db, iam.Config{
 		Issuer: oidc.URL, ClientID: "test-history", ClientSecret: "local-fixture",
 		RedirectURL: "http://127.0.0.1:8080/auth/callback",
 	})
@@ -90,7 +90,7 @@ func TestProjectHistoryUsesCommittedRevisions(t *testing.T) {
 
 	var events []string
 	router := http.NewServeMux()
-	projectService.Register(router, func(r *http.Request) (string, bool) { return auth.UserID(r.Context()) })
+	projectService.Register(router, func(r *http.Request) (string, bool) { return iam.UserID(r.Context()) })
 	store := collaboration.NewStore(db)
 	review := annotations.New(db, nil)
 	review.SetTrackedChanges(store, projectService.LockProjectEvents, nil)

@@ -19,8 +19,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -64,9 +64,9 @@ func (s *Service) handle(write, lockEvents bool, handler requestHandler) http.Ha
 		var ok bool
 		projectID := r.PathValue("projectID")
 		if write {
-			userID, ok = auth.UserID(r.Context())
+			userID, ok = iam.UserID(r.Context())
 		} else {
-			userID, ok = auth.ProjectUserID(r.Context(), projectID)
+			userID, ok = iam.ProjectUserID(r.Context(), projectID)
 		}
 		if !ok {
 			http.Error(w, "authentication required", http.StatusUnauthorized)
@@ -314,27 +314,50 @@ func (s *Service) changes(w http.ResponseWriter, r *http.Request, tx *sql.Tx, ac
 
 func (s *Service) authors(w http.ResponseWriter, r *http.Request, tx *sql.Tx, access projectAccess) error {
 	rows, err := tx.QueryContext(r.Context(), `
-		SELECT u.id, u.email, u.first_name, u.last_name FROM syntrofic_tex.users u JOIN (
+		SELECT author_id FROM (
 		    SELECT author_id FROM syntrofic_tex.history_revisions WHERE project_id = $1
 		    UNION
 		    SELECT author_id FROM syntrofic_tex.legacy_history_authors WHERE project_id = $1
 		    UNION
-		    SELECT user_id FROM syntrofic_tex.project_members WHERE project_id = $1
-		) project_user ON project_user.author_id = u.id ORDER BY u.id`, access.id)
+		    SELECT user_id AS author_id FROM syntrofic_tex.project_members WHERE project_id = $1
+		) project_user
+		WHERE author_id IS NOT NULL
+		ORDER BY author_id`, access.id)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	result := make([]user, 0)
+	var authorIDs []string
 	for rows.Next() {
-		var item user
-		if err := rows.Scan(&item.ID, &item.Email, &item.FirstName, &item.LastName); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
 			return err
 		}
-		result = append(result, item)
+		authorIDs = append(authorIDs, id)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	profiles, err := iam.LookupProfiles(r.Context(), tx, authorIDs)
+	if err != nil {
+		return err
+	}
+	result := make([]user, 0, len(authorIDs))
+	for _, id := range authorIDs {
+		profile, ok := profiles[id]
+		if !ok {
+			continue
+		}
+		result = append(result, user{
+			ID:        profile.ID,
+			Email:     profile.Email,
+			FirstName: profile.FirstName,
+			LastName:  profile.LastName,
+		})
 	}
 	sendJSON(w, result)
 	return nil

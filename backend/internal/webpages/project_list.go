@@ -18,7 +18,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 )
@@ -163,7 +163,7 @@ func loadTemplate(artifacts fs.FS, name string, data any) (*lazyTemplate, error)
 }
 
 func (t *lazyTemplate) forLocale(locale string) (*template.Template, error) {
-	if locale == "" || !preferences.SupportedLocale(locale) || t.artifacts == nil {
+	if locale == "" || !iam.SupportedLocale(locale) || t.artifacts == nil {
 		return t.base, nil
 	}
 	t.mu.RLock()
@@ -246,7 +246,7 @@ type pageData struct {
 	SymbolPaletteAvailable bool
 	IsAdmin                bool
 	DropboxFlash           DropboxFlash
-	Preferences            preferences.State
+	Preferences            iam.PreferencesState
 	TemplateCategories     []templates.Category
 	TemplateManager        bool
 	LinkedFiles            LinkedFileFeatures
@@ -258,7 +258,7 @@ type pageData struct {
 
 func (p pageData) UserSettings() any {
 	if p.Preferences.Settings == nil {
-		return preferences.Default().Settings
+		return iam.DefaultPreferences().Settings
 	}
 	return p.Preferences.Settings
 }
@@ -316,7 +316,7 @@ func (s *Service) sessionPage(w http.ResponseWriter, r *http.Request) (pageData,
 		return pageData{}, false
 	}
 
-	state := preferences.Default()
+	state := iam.DefaultPreferences()
 	if s.preferences != nil {
 		var err error
 		state, err = s.preferences(r.Context(), user.ID)

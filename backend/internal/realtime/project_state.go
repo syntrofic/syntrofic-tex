@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -13,7 +13,7 @@ func (s *Service) registerProjectState(mux *http.ServeMux) {
 }
 
 func (s *Service) flush(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.ProjectUserID(r.Context(), r.PathValue("projectID"))
+	user, ok := iam.ProjectUserID(r.Context(), r.PathValue("projectID"))
 	if !ok {
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return

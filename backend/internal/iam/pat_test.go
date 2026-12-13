@@ -1,4 +1,4 @@
-package gitaccess
+package iam
 
 import (
 	"crypto/rand"
@@ -50,7 +50,7 @@ func TestGitAccessTokenCatalog(t *testing.T) {
 		_, _ = db.Exec(`DELETE FROM syntrofic_tex.users WHERE id IN ($1,$2)`, owner, other)
 	}()
 
-	service, disabled := New(db, true), New(db, false)
+	service, disabled := NewPATService(db, true), NewPATService(db, false)
 	if _, err := disabled.create(ctx, owner); !errors.Is(err, errDisabled) {
 		t.Fatalf("disabled token creation: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestGitAccessTokenCatalog(t *testing.T) {
 	if err != nil || string(stored) != string(digest[:]) {
 		t.Fatalf("stored value is not a SHA-256 digest: %v", err)
 	}
-	if deniedID, err := disabled.Authenticate(ctx, secret); deniedID != "" || !errors.Is(err, ErrUnauthorized) {
+	if deniedID, err := disabled.Authenticate(ctx, secret); deniedID != "" || !errors.Is(err, ErrInvalidPAT) {
 		t.Fatalf("disabled authentication: %v", err)
 	}
 	if id, err := service.Authenticate(ctx, secret); id != owner || err != nil {
@@ -155,7 +155,7 @@ func TestGitAccessTokenCatalog(t *testing.T) {
 	if err := service.revoke(ctx, owner, active[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if id, err := service.Authenticate(ctx, revocable); id != "" || !errors.Is(err, ErrUnauthorized) {
+	if id, err := service.Authenticate(ctx, revocable); id != "" || !errors.Is(err, ErrInvalidPAT) {
 		t.Fatalf("revoked credential remains usable: %v", err)
 	}
 }

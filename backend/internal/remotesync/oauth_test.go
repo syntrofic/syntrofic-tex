@@ -39,7 +39,7 @@ func TestOAuthStateIsSingleUseAndBoundToProviderAndSession(t *testing.T) {
 	defer pg.Close()
 	check(t, postgres.Migrate(ctx, pg, slog.New(slog.NewTextHandler(io.Discard, nil))))
 	user := fmt.Sprintf("%024x", time.Now().UnixNano())
-	_, err = pg.ExecContext(ctx, `INSERT INTO syntrofic_tex.users(id,issuer,subject) VALUES ($1,'https://auth.example.test',$1)`, user)
+	_, err = pg.ExecContext(ctx, `INSERT INTO syntrofic_tex.users(id,issuer,subject) VALUES ($1,'https://iam.example.test',$1)`, user)
 	check(t, err)
 	defer pg.Exec(`DELETE FROM syntrofic_tex.users WHERE id=$1`, user)
 

@@ -3,7 +3,7 @@ package admin
 import (
 	"net/http"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 )
 
 func (s *Service) Register(mux *http.ServeMux) {
@@ -38,16 +38,16 @@ func (s *Service) Register(mux *http.ServeMux) {
 	}
 }
 
-func (s *Service) usersHTTP(_ http.ResponseWriter, r *http.Request, _ auth.User) (any, error) {
+func (s *Service) usersHTTP(_ http.ResponseWriter, r *http.Request, _ iam.User) (any, error) {
 	result, _, err := s.UsersPage(r.Context(), r.URL.Query())
 	return result, err
 }
 
-func (s *Service) projectsHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+func (s *Service) projectsHTTP(_ http.ResponseWriter, r *http.Request, actor iam.User) (any, error) {
 	return s.projectList(r.Context(), r.URL.Query(), "", actor.ID)
 }
 
-func (s *Service) userProjectsHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+func (s *Service) userProjectsHTTP(_ http.ResponseWriter, r *http.Request, actor iam.User) (any, error) {
 	target := r.PathValue("userId")
 	if err := s.queryUser(r.Context(), target); err != nil {
 		return nil, err
@@ -55,23 +55,23 @@ func (s *Service) userProjectsHTTP(_ http.ResponseWriter, r *http.Request, actor
 	return s.projectList(r.Context(), r.URL.Query(), target, actor.ID)
 }
 
-func (s *Service) userAuditHTTP(_ http.ResponseWriter, r *http.Request, _ auth.User) (any, error) {
+func (s *Service) userAuditHTTP(_ http.ResponseWriter, r *http.Request, _ iam.User) (any, error) {
 	return s.auditList(r.Context(), r.URL.Query(), "user", r.PathValue("userId"))
 }
 
-func (s *Service) projectAuditHTTP(_ http.ResponseWriter, r *http.Request, _ auth.User) (any, error) {
+func (s *Service) projectAuditHTTP(_ http.ResponseWriter, r *http.Request, _ iam.User) (any, error) {
 	return s.auditList(r.Context(), r.URL.Query(), "project", r.PathValue("projectId"))
 }
 
-func (s *Service) aiUsageHTTP(_ http.ResponseWriter, r *http.Request, _ auth.User) (any, error) {
+func (s *Service) aiUsageHTTP(_ http.ResponseWriter, r *http.Request, _ iam.User) (any, error) {
 	return s.aiUsage(r.Context(), r.PathValue("userId"))
 }
 
-func (s *Service) resetAIUsageHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+func (s *Service) resetAIUsageHTTP(_ http.ResponseWriter, r *http.Request, actor iam.User) (any, error) {
 	return s.resetAIUsage(r.Context(), actor, r.PathValue("userId"))
 }
 
-func (s *Service) clearSessionsHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+func (s *Service) clearSessionsHTTP(_ http.ResponseWriter, r *http.Request, actor iam.User) (any, error) {
 	sessions, err := s.clearSessions(r.Context(), actor, r.PathValue("userId"))
 	return map[string]any{"sessions": sessions}, err
 }

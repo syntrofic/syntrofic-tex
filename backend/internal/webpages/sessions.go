@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 )
 
 type sessionsPageData struct {
@@ -17,7 +17,7 @@ type sessionsPageData struct {
 
 // RegisterAccountSessions connects the original sessions view to the
 // application sessions issued after OIDC sign-in.
-func (s *Service) RegisterAccountSessions(mux *http.ServeMux, identity *auth.Service) error {
+func (s *Service) RegisterAccountSessions(mux *http.ServeMux, identity *iam.Service) error {
 	if identity == nil {
 		return errors.New("account sessions require an identity service")
 	}
@@ -78,7 +78,7 @@ func respondSessionError(w http.ResponseWriter, err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, auth.ErrNoActiveSession) {
+	if errors.Is(err, iam.ErrNoActiveSession) {
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 	} else {
 		http.Error(w, "Account sessions are unavailable", http.StatusServiceUnavailable)

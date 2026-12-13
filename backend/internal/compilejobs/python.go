@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/riverqueue/river"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -97,9 +98,7 @@ func (s *Service) startPython(ctx context.Context, user, project, document strin
 		return "", err
 	}
 	defer tx.Rollback()
-	var account string
-	if err := tx.QueryRowContext(ctx, `
-		SELECT id FROM syntrofic_tex.users WHERE id = $1 FOR UPDATE`, user).Scan(&account); err != nil {
+	if err := iam.LockUserExistsTx(ctx, tx, user); err != nil {
 		return "", err
 	}
 	if err := lockMembership(ctx, tx, user, project); err != nil {

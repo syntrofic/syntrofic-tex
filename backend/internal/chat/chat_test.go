@@ -16,8 +16,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/chat"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -53,7 +53,7 @@ func TestProjectChatLifecycleModerationAndClientAPI(t *testing.T) {
 	}))
 	defer oidc.Close()
 
-	identity, err := auth.New(ctx, db, auth.Config{
+	identity, err := iam.New(ctx, db, iam.Config{
 		Issuer:       oidc.URL,
 		ClientID:     "test-chat",
 		ClientSecret: "secret",

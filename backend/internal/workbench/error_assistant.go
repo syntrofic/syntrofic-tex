@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -57,7 +57,7 @@ func NewErrorAssistant(source func(context.Context, string, string) (projects.Sn
 
 func (s *ErrorAssistant) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /project/{projectID}/ai/fix-error", func(w http.ResponseWriter, r *http.Request) {
-		user, signedIn := auth.UserID(r.Context())
+		user, signedIn := iam.UserID(r.Context())
 		if !signedIn {
 			respondError(w, http.StatusUnauthorized, "authentication_required")
 			return
@@ -144,7 +144,7 @@ func (s *ErrorAssistant) fix(w http.ResponseWriter, r *http.Request, user string
 		w.Header().Set("Token-RateLimit-Remaining", strconv.FormatInt(max(remaining, 0), 10))
 		if remaining <= 0 {
 			if s.gateway.AuditQuotaBreach != nil {
-				actor, _ := auth.CurrentUser(r.Context())
+				actor, _ := iam.CurrentUser(r.Context())
 				s.gateway.AuditQuotaBreach(r.Context(), user, actor.Email)
 			}
 			w.Header().Set("RateLimit-Reset", strconv.Itoa(reset))
@@ -293,7 +293,7 @@ func (s *Service) RegisterErrorAssistant(mux *http.ServeMux, source func(context
 		Configured: s.Configured,
 		Remaining:  s.Remaining,
 		AuditQuotaBreach: func(ctx context.Context, userID, email string) {
-			_ = postgres.RecordAudit(ctx, s.db, "user", userID, "ai-quota-breach", userID, email, auth.ClientIPFromContext(ctx), map[string]string{"tool": "error-assistant"})
+			_ = postgres.RecordAudit(ctx, s.db, "user", userID, "ai-quota-breach", userID, email, iam.ClientIPFromContext(ctx), map[string]string{"tool": "error-assistant"})
 		},
 		CanUse: func(ctx context.Context, user string) (bool, error) {
 			access, err := s.Access(ctx, user)

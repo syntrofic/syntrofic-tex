@@ -1,4 +1,4 @@
-package preferences
+package iam
 
 import (
 	"context"
@@ -12,12 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 func TestValidSettingAndThemes(t *testing.T) {
-	def := Default()
+	def := DefaultPreferences()
 	if def.InitialTheme() != "system" {
 		t.Fatalf("default InitialTheme = %q, want system", def.InitialTheme())
 	}
@@ -44,8 +43,8 @@ func TestValidSettingAndThemes(t *testing.T) {
 		{"spellCheckLanguage", `"en_US"`},
 		{"zotero", `{"enabled":true,"groups":[{"id":"g1"}]}`},
 	} {
-		if !ValidSetting(okCase.name, json.RawMessage(okCase.raw)) {
-			t.Fatalf("ValidSetting(%q, %s) = false, want true", okCase.name, okCase.raw)
+		if !ValidPreferenceSetting(okCase.name, json.RawMessage(okCase.raw)) {
+			t.Fatalf("ValidPreferenceSetting(%q, %s) = false, want true", okCase.name, okCase.raw)
 		}
 	}
 
@@ -63,8 +62,8 @@ func TestValidSettingAndThemes(t *testing.T) {
 		{"zotero", `{"groups":[{"id":""}]}`},
 		{"zotero", `{"extra":true}`},
 	} {
-		if ValidSetting(badCase.name, json.RawMessage(badCase.raw)) {
-			t.Fatalf("ValidSetting(%q, %s) = true, want false", badCase.name, badCase.raw)
+		if ValidPreferenceSetting(badCase.name, json.RawMessage(badCase.raw)) {
+			t.Fatalf("ValidPreferenceSetting(%q, %s) = true, want false", badCase.name, badCase.raw)
 		}
 	}
 
@@ -101,9 +100,9 @@ func TestPreferencesHTTPWithPostgreSQL(t *testing.T) {
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM syntrofic_tex.users WHERE id = $1`, userID)
 	}()
 
-	// Create an auth session via DB + auth.Service.Middleware? No, let's test unauthenticated 401 on mux
+	// Create an auth session via DB + Service.Middleware? No, let's test unauthenticated 401 on mux
 	// and call handler methods directly (plus full Middleware via DB session!).
-	svc := New(db)
+	svc := NewPreferencesService(db)
 	mux := http.NewServeMux()
 	svc.Register(mux)
 
@@ -186,5 +185,5 @@ func TestPreferencesHTTPWithPostgreSQL(t *testing.T) {
 	if infoRec.Code != http.StatusOK || infoRec.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("personalInfo = %d headers=%v", infoRec.Code, infoRec.Header())
 	}
-	_ = auth.User{}
+	_ = User{}
 }

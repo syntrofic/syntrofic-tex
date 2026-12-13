@@ -10,8 +10,8 @@ import (
 	"path"
 	"strings"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -35,7 +35,7 @@ type response struct {
 }
 
 func (s *Service) Register(mux *http.ServeMux) {
-	s.register(mux, func(r *http.Request) (string, bool) { return auth.ProjectUserID(r.Context(), r.PathValue("projectID")) })
+	s.register(mux, func(r *http.Request) (string, bool) { return iam.ProjectUserID(r.Context(), r.PathValue("projectID")) })
 }
 
 func (s *Service) register(mux *http.ServeMux, userID func(*http.Request) (string, bool)) {

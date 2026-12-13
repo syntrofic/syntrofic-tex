@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/Deln0r/ygo"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -53,9 +53,9 @@ func (s *Service) handle(write bool, next handler) http.HandlerFunc {
 		caller := access{project: r.PathValue("projectID")}
 		var ok bool
 		if !write && r.Method == http.MethodGet {
-			caller.user, ok = auth.ProjectUserID(r.Context(), caller.project)
+			caller.user, ok = iam.ProjectUserID(r.Context(), caller.project)
 		} else {
-			caller.user, ok = auth.UserID(r.Context())
+			caller.user, ok = iam.UserID(r.Context())
 		}
 		if !ok {
 			http.Error(w, "authentication required", http.StatusUnauthorized)

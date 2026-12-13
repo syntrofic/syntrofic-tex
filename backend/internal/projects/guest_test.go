@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
@@ -70,19 +70,19 @@ func TestProjectGuestLinkScopeAndRevocation(t *testing.T) {
 			return "", false
 		})
 		mux.HandleFunc("GET /project/{projectID}/guest-test", func(w http.ResponseWriter, r *http.Request) {
-			if _, signedIn := auth.UserID(r.Context()); signedIn {
+			if _, signedIn := iam.UserID(r.Context()); signedIn {
 				t.Error("guest took on signed-in account scope")
 			}
-			guest, ok := auth.ProjectGuestFor(r.Context(), r.PathValue("projectID"))
+			guest, ok := iam.ProjectGuestFor(r.Context(), r.PathValue("projectID"))
 			if !ok {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
 			w.Header().Set("X-Guest-Role", guest.Role)
-			w.Header().Set("X-CSRF-Test", auth.CSRFToken(r.Context()))
+			w.Header().Set("X-CSRF-Test", iam.CSRFToken(r.Context()))
 			w.WriteHeader(http.StatusNoContent)
 		})
-		return s.GuestMiddleware(httpapp.ProtectSessionWrites(func(r *http.Request) string { return auth.CSRFToken(r.Context()) }, mux))
+		return s.GuestMiddleware(httpapp.ProtectSessionWrites(func(r *http.Request) string { return iam.CSRFToken(r.Context()) }, mux))
 	}
 	handler := newHandler()
 	send := func(method, path, body string, cookie *http.Cookie, csrf, fetchSite string, status int) *httptest.ResponseRecorder {

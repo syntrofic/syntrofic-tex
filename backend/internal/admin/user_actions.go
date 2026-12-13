@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
@@ -48,7 +48,7 @@ func (s *Service) changeUser(ctx context.Context, id string, mutate func(tx *sql
 	return tx.Commit()
 }
 
-func (s *Service) resetAIUsage(ctx context.Context, actor auth.User, id string) (AIUsage, error) {
+func (s *Service) resetAIUsage(ctx context.Context, actor iam.User, id string) (AIUsage, error) {
 	if actor.ID == id {
 		return AIUsage{}, errOwnAI
 	}
@@ -67,7 +67,7 @@ type aiSetting struct {
 	Enabled bool `json:"enabled"`
 }
 
-func updateAI(ctx context.Context, tx *sql.Tx, actor auth.User, id string, enabled bool) error {
+func updateAI(ctx context.Context, tx *sql.Tx, actor iam.User, id string, enabled bool) error {
 	var previous bool
 	if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT enabled FROM syntrofic_tex.user_ai_access WHERE user_id=$1),true)`, id).Scan(&previous); err != nil {
 		return err
@@ -82,10 +82,10 @@ func updateAI(ctx context.Context, tx *sql.Tx, actor auth.User, id string, enabl
 	return auditAction(ctx, tx, actor, "user", id, "change-ai-features", map[string]any{"enabled": enabled})
 }
 
-func (s *Service) clearSessions(ctx context.Context, actor auth.User, id string) ([]BrowserSession, error) {
+func (s *Service) clearSessions(ctx context.Context, actor iam.User, id string) ([]BrowserSession, error) {
 	var preserve []byte
 	if actor.ID == id {
-		preserve = auth.BrowserSessionHash(ctx)
+		preserve = iam.BrowserSessionHash(ctx)
 		if len(preserve) == 0 {
 			return nil, ErrUnauthorized
 		}
@@ -132,7 +132,7 @@ func (s *Service) clearSessions(ctx context.Context, actor auth.User, id string)
 	return current, err
 }
 
-func (s *Service) transferProjectsHTTP(w http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+func (s *Service) transferProjectsHTTP(w http.ResponseWriter, r *http.Request, actor iam.User) (any, error) {
 	if s.config.Projects == nil {
 		return nil, ErrNotFound
 	}

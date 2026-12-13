@@ -1,4 +1,4 @@
-package accountfeatures
+package iam
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 func TestOverridesCountAllTwelveFields(t *testing.T) {
 	vInt := 120
 	vBool := false
-	o := Overrides{
+	o := FeatureOverrides{
 		CompileTimeout: &vInt,
 		Collaborators:  &vInt,
 		Versioning:     &vBool,
@@ -33,7 +33,7 @@ func TestOverridesCountAllTwelveFields(t *testing.T) {
 	if got := o.Count(); got != 12 {
 		t.Fatalf("Overrides.Count() = %d, want 12", got)
 	}
-	if got := (Overrides{}).Count(); got != 0 {
+	if got := (FeatureOverrides{}).Count(); got != 0 {
 		t.Fatalf("empty Overrides.Count() = %d, want 0", got)
 	}
 }
@@ -71,7 +71,7 @@ func TestForUserForProjectUpdateAndImportPostgreSQL(t *testing.T) {
 	}()
 
 	// Default when no override row exists and defaultCompileTimeout <= 0.
-	def, err := ForUser(ctx, db, userID, 0)
+	def, err := FeaturesForUser(ctx, db, userID, 0)
 	if err != nil || def.CompileTimeout != DefaultCompileTimeout || def.Collaborators != -1 || !def.Versioning || !def.GitBridge {
 		t.Fatalf("unexpected default effective features: %+v err=%v", def, err)
 	}
@@ -82,17 +82,17 @@ func TestForUserForProjectUpdateAndImportPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	timeout240, collab3, f := 240, 3, false
-	if err := Update(ctx, tx, userID, Overrides{CompileTimeout: &timeout240, Collaborators: &collab3, Dropbox: &f}); err != nil {
+	if err := UpdateFeatureOverrides(ctx, tx, userID, FeatureOverrides{CompileTimeout: &timeout240, Collaborators: &collab3, Dropbox: &f}); err != nil {
 		_ = tx.Rollback()
 		t.Fatal(err)
 	}
 	// Import must not overwrite already-set DB overrides, only fill NULL columns.
 	timeout90, tFlag := 90, false
-	if err := Import(ctx, tx, userID, Overrides{}); err != nil {
+	if err := ImportFeatureOverrides(ctx, tx, userID, FeatureOverrides{}); err != nil {
 		_ = tx.Rollback()
 		t.Fatal(err)
 	}
-	if err := Import(ctx, tx, userID, Overrides{CompileTimeout: &timeout90, Versioning: &tFlag}); err != nil {
+	if err := ImportFeatureOverrides(ctx, tx, userID, FeatureOverrides{CompileTimeout: &timeout90, Versioning: &tFlag}); err != nil {
 		_ = tx.Rollback()
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestForUserForProjectUpdateAndImportPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	eff, err := ForProject(ctx, db, projID, 180)
+	eff, err := FeaturesForProject(ctx, db, projID, 180)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestForUserForProjectUpdateAndImportPostgreSQL(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `UPDATE syntrofic_tex.projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = $1`, projID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ForProject(ctx, db, projID, 180); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := FeaturesForProject(ctx, db, projID, 180); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("soft-deleted ForProject = %v, want sql.ErrNoRows", err)
 	}
 }

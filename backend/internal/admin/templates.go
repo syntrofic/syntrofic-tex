@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/templates"
 )
@@ -34,7 +34,7 @@ type TemplatesResult struct {
 	Templates []TemplateRow `json:"templates"`
 }
 
-func (s *Service) templatesHTTP(_ http.ResponseWriter, r *http.Request, _ auth.User) (any, error) {
+func (s *Service) templatesHTTP(_ http.ResponseWriter, r *http.Request, _ iam.User) (any, error) {
 	return s.templateList(r.Context(), r.URL.Query())
 }
 
@@ -84,7 +84,7 @@ func (s *Service) templateList(ctx context.Context, values url.Values) (Template
 	return result, tx.Commit()
 }
 
-func (s *Service) deleteTemplateHTTP(_ http.ResponseWriter, r *http.Request, actor auth.User) (any, error) {
+func (s *Service) deleteTemplateHTTP(_ http.ResponseWriter, r *http.Request, actor iam.User) (any, error) {
 	id := r.PathValue("templateId")
 	err := s.config.Gallery.DeleteAsAdmin(r.Context(), id, func(tx *sql.Tx, name string) error {
 		return auditAction(r.Context(), tx, actor, "user", actor.ID, "delete-template", map[string]string{"templateId": id, "name": name})

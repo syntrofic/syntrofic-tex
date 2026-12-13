@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -44,7 +44,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 
 func (s *Service) manage(handle func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		userID, loggedIn := auth.UserID(r.Context())
+		userID, loggedIn := iam.UserID(r.Context())
 		if !loggedIn {
 			respond(w, http.StatusUnauthorized, map[string]any{"message": "Authentication required."})
 			return
@@ -91,7 +91,7 @@ func queryInt(value string, fallback int) int {
 }
 
 func (s *Service) detailHTTP(w http.ResponseWriter, r *http.Request) {
-	userID, _ := auth.UserID(r.Context())
+	userID, _ := iam.UserID(r.Context())
 	query := r.URL.Query()
 	t, err := s.Detail(r.Context(), userID, query.Get("key"), query.Get("val"))
 	switch {
@@ -268,7 +268,7 @@ func (s *Service) zipHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) copyHTTP(w http.ResponseWriter, r *http.Request) {
-	userID, ok := auth.UserID(r.Context())
+	userID, ok := iam.UserID(r.Context())
 	if !ok {
 		http.Error(w, "Authentication required.", http.StatusUnauthorized)
 		return

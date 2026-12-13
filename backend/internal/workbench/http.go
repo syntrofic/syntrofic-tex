@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
@@ -20,7 +20,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 
 func (s *Service) accessHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	user, ok := auth.UserID(r.Context())
+	user, ok := iam.UserID(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "login_required")
 		return
@@ -40,7 +40,7 @@ type chatRequest struct {
 }
 
 func (s *Service) chatHTTP(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserID(r.Context())
+	user, ok := iam.UserID(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "login_required")
 		return
@@ -88,8 +88,8 @@ func (s *Service) chatHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auditQuotaBreach := func(ctx context.Context) {
-		actor, _ := auth.CurrentUser(r.Context())
-		_ = postgres.RecordAudit(ctx, s.db, "user", user, "ai-quota-breach", user, actor.Email, auth.ClientIP(r), map[string]string{"tool": "workbench"})
+		actor, _ := iam.CurrentUser(r.Context())
+		_ = postgres.RecordAudit(ctx, s.db, "user", user, "ai-quota-breach", user, actor.Email, iam.ClientIP(r), map[string]string{"tool": "workbench"})
 	}
 	if limited && remaining == 0 {
 		auditQuotaBreach(r.Context())

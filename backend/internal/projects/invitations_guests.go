@@ -19,8 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
@@ -366,7 +365,7 @@ func (s *Service) checkCollaboratorLimit(ctx context.Context, tx *sql.Tx, projec
 	if role == "readOnly" || role == "owner" || role == "" {
 		return nil
 	}
-	features, err := accountfeatures.ForProject(ctx, tx, projectID, s.compile.CompileTimeoutSeconds())
+	features, err := iam.FeaturesForProject(ctx, tx, projectID, s.compile.CompileTimeoutSeconds())
 	if err != nil {
 		return notFound(err)
 	}
@@ -585,7 +584,7 @@ func guestRouteProject(requestPath string) string {
 // external link redemption endpoints keep their ordinary account scope.
 func (s *Service) GuestMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := auth.UserID(r.Context()); ok {
+		if _, ok := iam.UserID(r.Context()); ok {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -593,7 +592,7 @@ func (s *Service) GuestMiddleware(next http.Handler) http.Handler {
 		if cookie := s.guestCookie(r, projectID); cookie != "" {
 			guest, err := s.ResolveProjectGuest(r.Context(), r, projectID)
 			if err == nil {
-				r = r.WithContext(auth.WithProjectGuest(r.Context(), guest, cookie))
+				r = r.WithContext(iam.WithProjectGuest(r.Context(), guest, cookie))
 			} else if !errors.Is(err, ErrNotFound) {
 				http.Error(w, "Project access is unavailable", http.StatusServiceUnavailable)
 				return
@@ -605,8 +604,8 @@ func (s *Service) GuestMiddleware(next http.Handler) http.Handler {
 
 // ResolveProjectGuest revalidates the cookie for a project. Socket upgrades and
 // connected editors use it because their transport URLs omit the project ID.
-func (s *Service) ResolveProjectGuest(ctx context.Context, r *http.Request, projectID string) (auth.ProjectGuest, error) {
-	guest := auth.ProjectGuest{ProjectID: projectID}
+func (s *Service) ResolveProjectGuest(ctx context.Context, r *http.Request, projectID string) (iam.ProjectGuest, error) {
+	guest := iam.ProjectGuest{ProjectID: projectID}
 	cookie := s.guestCookie(r, projectID)
 	if cookie == "" {
 		return guest, ErrNotFound
@@ -791,7 +790,7 @@ func (s *Service) sharingUpdatesPageHTTP(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "private, no-store")
 	projectID := r.PathValue("projectID")
-	principal, ok := auth.ProjectUserID(r.Context(), projectID)
+	principal, ok := iam.ProjectUserID(r.Context(), projectID)
 	if !ok || invalidOwner(principal) != nil {
 		http.Redirect(w, r, "/login", http.StatusFound)
 		return
@@ -807,7 +806,7 @@ func (s *Service) sharingUpdatesActionHTTP(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "private, no-store")
 	projectID := r.PathValue("projectID")
-	principal, ok := auth.ProjectUserID(r.Context(), projectID)
+	principal, ok := iam.ProjectUserID(r.Context(), projectID)
 	if !ok || invalidOwner(principal) != nil {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return

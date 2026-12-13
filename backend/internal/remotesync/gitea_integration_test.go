@@ -36,7 +36,7 @@ func TestRemoteSyncWithLocalGitea(t *testing.T) {
 	defer pg.Close()
 	check(t, postgres.Migrate(ctx, pg, slog.New(slog.NewTextHandler(io.Discard, nil))))
 	user := fmt.Sprintf("%024x", time.Now().UnixNano())
-	_, err = pg.ExecContext(ctx, `INSERT INTO syntrofic_tex.users(id,issuer,subject,email,first_name) VALUES ($1,'https://auth.example.test',$1,'gitea@example.test','Gitea tester')`, user)
+	_, err = pg.ExecContext(ctx, `INSERT INTO syntrofic_tex.users(id,issuer,subject,email,first_name) VALUES ($1,'https://iam.example.test',$1,'gitea@example.test','Gitea tester')`, user)
 	check(t, err)
 	t.Cleanup(func() {
 		cleanup, err := postgres.Open(dsn)

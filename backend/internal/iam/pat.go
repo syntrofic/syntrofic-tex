@@ -1,5 +1,5 @@
 // Package gitaccess stores the personal access tokens used by Git Bridge.
-package gitaccess
+package iam
 
 import (
 	"context"
@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 )
 
@@ -22,23 +21,23 @@ const (
 )
 
 var (
-	ErrUnauthorized = errors.New("invalid Git access token")
-	errDisabled     = errors.New("Git Bridge is disabled")
-	errTokenLimit   = errors.New("Personal access token count limit reached")
-	errNotFound     = errors.New("Token not found")
-	tokenFormat     = regexp.MustCompile(`^olp_[a-zA-Z0-9]{36}$`)
+	ErrInvalidPAT = errors.New("invalid Git access token")
+	errDisabled   = errors.New("Git Bridge is disabled")
+	errTokenLimit = errors.New("Personal access token count limit reached")
+	errNotFound   = errors.New("Token not found")
+	tokenFormat   = regexp.MustCompile(`^olp_[a-zA-Z0-9]{36}$`)
 )
 
-type Service struct {
+type PATService struct {
 	db      *sql.DB
 	enabled bool
 }
 
-func New(db *sql.DB, enabled bool) *Service {
-	return &Service{db: db, enabled: enabled}
+func NewPATService(db *sql.DB, enabled bool) *PATService {
+	return &PATService{db: db, enabled: enabled}
 }
 
-type Token struct {
+type PAT struct {
 	ID         string     `json:"_id"`
 	Partial    string     `json:"accessTokenPartial"`
 	CreatedAt  time.Time  `json:"createdAt"`
@@ -46,7 +45,7 @@ type Token struct {
 	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
 }
 
-func (s *Service) list(ctx context.Context, userID string) ([]Token, error) {
+func (s *PATService) list(ctx context.Context, userID string) ([]PAT, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, token_partial, created_at, expires_at, last_used_at
 		  FROM syntrofic_tex.git_access_tokens
@@ -55,9 +54,9 @@ func (s *Service) list(ctx context.Context, userID string) ([]Token, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	tokens := []Token{}
+	tokens := []PAT{}
 	for rows.Next() {
-		var token Token
+		var token PAT
 		if err := rows.Scan(&token.ID, &token.Partial, &token.CreatedAt, &token.ExpiresAt, &token.LastUsedAt); err != nil {
 			return nil, err
 		}
@@ -80,7 +79,7 @@ func generate() (string, error) {
 	return string(secret[:]), nil
 }
 
-func (s *Service) create(ctx context.Context, userID string) (string, error) {
+func (s *PATService) create(ctx context.Context, userID string) (string, error) {
 	if !s.enabled {
 		return "", errDisabled
 	}
@@ -96,12 +95,12 @@ func (s *Service) create(ctx context.Context, userID string) (string, error) {
 	var suspended bool
 	err = tx.QueryRowContext(ctx, `SELECT id, suspended FROM syntrofic_tex.users WHERE id=$1 FOR UPDATE`, userID).Scan(&owner, &suspended)
 	if errors.Is(err, sql.ErrNoRows) || suspended {
-		return "", ErrUnauthorized
+		return "", ErrInvalidPAT
 	}
 	if err != nil {
 		return "", err
 	}
-	features, err := accountfeatures.ForUser(ctx, tx, userID, accountfeatures.DefaultCompileTimeout)
+	features, err := FeaturesForUser(ctx, tx, userID, DefaultCompileTimeout)
 	if err != nil {
 		return "", err
 	}
@@ -134,7 +133,7 @@ func (s *Service) create(ctx context.Context, userID string) (string, error) {
 	return secret, nil
 }
 
-func (s *Service) revoke(ctx context.Context, userID, id string) error {
+func (s *PATService) revoke(ctx context.Context, userID, id string) error {
 	if !kernel.ValidObjectID(id) {
 		return errNotFound
 	}
@@ -151,14 +150,14 @@ func (s *Service) revoke(ctx context.Context, userID, id string) error {
 
 // Authenticate validates a Git-only bearer credential and returns its account.
 // The transport must separately authorize the requested project and operation.
-func (s *Service) Authenticate(ctx context.Context, token string) (string, error) {
+func (s *PATService) Authenticate(ctx context.Context, token string) (string, error) {
 	userID, _, err := s.check(ctx, token)
 	return userID, err
 }
 
-func (s *Service) check(ctx context.Context, token string) (string, time.Time, error) {
+func (s *PATService) check(ctx context.Context, token string) (string, time.Time, error) {
 	if !s.enabled || !tokenFormat.MatchString(token) {
-		return "", time.Time{}, ErrUnauthorized
+		return "", time.Time{}, ErrInvalidPAT
 	}
 	digest := sha256.Sum256([]byte(token))
 	var userID string
@@ -173,17 +172,17 @@ func (s *Service) check(ctx context.Context, token string) (string, time.Time, e
 		   AND t.expires_at>CURRENT_TIMESTAMP
 		 RETURNING t.user_id,t.expires_at`, digest[:]).Scan(&userID, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", time.Time{}, ErrUnauthorized
+		return "", time.Time{}, ErrInvalidPAT
 	}
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	features, err := accountfeatures.ForUser(ctx, s.db, userID, accountfeatures.DefaultCompileTimeout)
+	features, err := FeaturesForUser(ctx, s.db, userID, DefaultCompileTimeout)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if !features.GitBridge {
-		return "", time.Time{}, ErrUnauthorized
+		return "", time.Time{}, ErrInvalidPAT
 	}
 	return userID, expires, nil
 }

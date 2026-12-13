@@ -1,4 +1,4 @@
-package auth
+package iam
 
 import (
 	"database/sql"

@@ -16,9 +16,9 @@ import (
 	"unicode/utf16"
 
 	"github.com/Deln0r/ygo"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -44,7 +44,7 @@ func TestReviewCommentRemainsAnchoredAfterConcurrentTextEdits(t *testing.T) {
 		})
 	}))
 	defer discovery.Close()
-	identity, err := auth.New(ctx, db, auth.Config{
+	identity, err := iam.New(ctx, db, iam.Config{
 		Issuer: discovery.URL, ClientID: "test-review", ClientSecret: "fixture",
 		RedirectURL: "http://127.0.0.1:8080/auth/callback",
 	})

@@ -1,4 +1,4 @@
-package preferences
+package iam
 
 import (
 	"context"
@@ -9,17 +9,17 @@ import (
 	"slices"
 )
 
-type Service struct {
+type PreferencesService struct {
 	db *sql.DB
 }
 
-func New(db *sql.DB) *Service {
-	return &Service{db: db}
+func NewPreferencesService(db *sql.DB) *PreferencesService {
+	return &PreferencesService{db: db}
 }
 
 type settings map[string]json.RawMessage
 
-type State struct {
+type PreferencesState struct {
 	Settings          settings
 	Locale            string
 	LearnedWords      []string
@@ -34,16 +34,16 @@ const defaultEditorSettings = `{
   "darkModePdf":false,"floatingMenu":true
 }`
 
-func Default() State {
+func DefaultPreferences() PreferencesState {
 	var defaults settings
 	// Static, valid JSON using the upstream editor metadata names.
 	_ = json.Unmarshal([]byte(defaultEditorSettings), &defaults)
-	return State{Settings: defaults, LearnedWords: []string{}, InactiveTutorials: []string{}}
+	return PreferencesState{Settings: defaults, LearnedWords: []string{}, InactiveTutorials: []string{}}
 }
 
 // InitialTheme is the value used by the original HTML theme bootstrap,
 // before the browser loads the editor and project list.
-func (s State) InitialTheme() string {
+func (s PreferencesState) InitialTheme() string {
 	switch string(s.Settings["overallTheme"]) {
 	case `""`:
 		return "dark"
@@ -54,8 +54,8 @@ func (s State) InitialTheme() string {
 	}
 }
 
-func (s *Service) Load(ctx context.Context, user string) (State, error) {
-	state := Default()
+func (s *PreferencesService) Load(ctx context.Context, user string) (PreferencesState, error) {
+	state := DefaultPreferences()
 	var persistedJSON, learnedWordsJSON, tutorialsJSON []byte
 	err := s.db.QueryRowContext(ctx, `
 		SELECT coalesce(p.settings,'{}'), coalesce(p.locale,''), coalesce(p.learned_words,'[]'),
@@ -65,23 +65,23 @@ func (s *Service) Load(ctx context.Context, user string) (State, error) {
 		  LEFT JOIN syntrofic_tex.user_preferences p USING (user_id)`, user).
 		Scan(&persistedJSON, &state.Locale, &learnedWordsJSON, &tutorialsJSON)
 	if err != nil {
-		return State{}, err
+		return PreferencesState{}, err
 	}
 	var persisted settings
 	if err := json.Unmarshal(persistedJSON, &persisted); err != nil {
-		return State{}, err
+		return PreferencesState{}, err
 	}
 	maps.Copy(state.Settings, persisted)
 	if err := json.Unmarshal(learnedWordsJSON, &state.LearnedWords); err != nil {
-		return State{}, err
+		return PreferencesState{}, err
 	}
 	if err := json.Unmarshal(tutorialsJSON, &state.InactiveTutorials); err != nil {
-		return State{}, err
+		return PreferencesState{}, err
 	}
 	return state, nil
 }
 
-func (s *Service) write(ctx context.Context, user string, fn func(*sql.Tx) error) error {
+func (s *PreferencesService) write(ctx context.Context, user string, fn func(*sql.Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -98,7 +98,7 @@ func (s *Service) write(ctx context.Context, user string, fn func(*sql.Tx) error
 	return tx.Commit()
 }
 
-func (s *Service) store(ctx context.Context, user string, patch settings, locale *string) error {
+func (s *PreferencesService) store(ctx context.Context, user string, patch settings, locale *string) error {
 	return s.write(ctx, user, func(tx *sql.Tx) error {
 		var previousJSON []byte
 		if err := tx.QueryRowContext(ctx, `
@@ -153,7 +153,7 @@ const maxDictionarySize = 1 << 20
 
 var errDictionaryLimit = errors.New("maximum dictionary size reached")
 
-func (s *Service) storeWord(ctx context.Context, user, word string, learn bool) error {
+func (s *PreferencesService) storeWord(ctx context.Context, user, word string, learn bool) error {
 	return s.write(ctx, user, func(tx *sql.Tx) error {
 		var persisted []byte
 		if err := tx.QueryRowContext(ctx, `

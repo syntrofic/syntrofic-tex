@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/iam"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/kernel"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
@@ -242,7 +242,7 @@ func (s *Service) OpenProject(ctx context.Context, userID, projectID string) (Pr
 	if err != nil {
 		return ProjectView{}, err
 	}
-	features, err := accountfeatures.ForUser(ctx, tx, p.owner.ID, s.compile.CompileTimeoutSeconds())
+	features, err := iam.FeaturesForUser(ctx, tx, p.owner.ID, s.compile.CompileTimeoutSeconds())
 	if err != nil {
 		return ProjectView{}, err
 	}
