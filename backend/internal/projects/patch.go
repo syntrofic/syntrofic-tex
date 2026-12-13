@@ -4,10 +4,168 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"net/http"
 	"time"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 )
+
+type treeEntryRow struct {
+	id       string
+	parentID string
+	kind     string
+	name     string
+	hasBody  bool
+	body     string
+	hasAsset bool
+	asset    string
+}
+
+type treeAttachmentRow struct {
+	entryID     string
+	gitHash     string
+	contentType string
+	hasContent  bool
+	content     []byte
+	hasObjectID bool
+	objectID    string
+	byteSize    int64
+	sha256      string
+}
+
+type treeBlobRow struct {
+	digest string
+	size   int64
+}
+
+type treePatch struct {
+	deleteIDs   []string
+	entries     []treeEntryRow
+	attachments []treeAttachmentRow
+	blobs       []treeBlobRow
+}
+
+// applyTreePatchTx applies deletions, topologically ordered entry inserts, blob
+// touches, and attachment metadata in set-based SQL statements. Callers must
+// place parent folders before their children inside patch.entries.
+func applyTreePatchTx(ctx context.Context, tx *sql.Tx, projectID string, patch treePatch) (map[string]time.Time, error) {
+	if len(patch.deleteIDs) > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM syntrofic_tex.project_entries
+			 WHERE project_id = $1 AND id = ANY($2::text[])`,
+			projectID, patch.deleteIDs); err != nil {
+			return nil, err
+		}
+	}
+
+	createdAt := make(map[string]time.Time, len(patch.entries))
+	if len(patch.entries) > 0 {
+		n := len(patch.entries)
+		ids := make([]string, n)
+		parents := make([]string, n)
+		kinds := make([]string, n)
+		names := make([]string, n)
+		hasBodies := make([]bool, n)
+		bodies := make([]string, n)
+		hasAssets := make([]bool, n)
+		assets := make([]string, n)
+		for i, row := range patch.entries {
+			ids[i] = row.id
+			parents[i] = row.parentID
+			kinds[i] = row.kind
+			names[i] = row.name
+			hasBodies[i] = row.hasBody
+			bodies[i] = row.body
+			hasAssets[i] = row.hasAsset
+			assets[i] = row.asset
+		}
+		rows, err := tx.QueryContext(ctx, `
+			INSERT INTO syntrofic_tex.project_entries
+			    (project_id, id, parent_id, kind, name, body, asset)
+			SELECT $1, t.id, t.parent_id, t.kind, t.name,
+			       CASE WHEN t.has_body THEN t.body ELSE NULL END,
+			       CASE WHEN t.has_asset THEN t.asset ELSE NULL END
+			  FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::boolean[], $7::text[], $8::boolean[], $9::text[])
+			       AS t(id, parent_id, kind, name, has_body, body, has_asset, asset)
+			RETURNING id, created_at`,
+			projectID, ids, parents, kinds, names, hasBodies, bodies, hasAssets, assets)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var entryID string
+			var ts time.Time
+			if err := rows.Scan(&entryID, &ts); err != nil {
+				return nil, err
+			}
+			createdAt[entryID] = ts
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	if len(patch.blobs) > 0 {
+		digests := make([]string, len(patch.blobs))
+		sizes := make([]int64, len(patch.blobs))
+		for i, b := range patch.blobs {
+			digests[i] = b.digest
+			sizes[i] = b.size
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO syntrofic_tex.blobs (sha256, byte_size, touched_at)
+			SELECT DISTINCT ON (b.digest) b.digest, b.sz, CURRENT_TIMESTAMP
+			  FROM unnest($1::text[], $2::bigint[]) AS b(digest, sz)
+			 ORDER BY b.digest
+			ON CONFLICT (sha256) DO UPDATE SET touched_at = CURRENT_TIMESTAMP`,
+			digests, sizes); err != nil {
+			return nil, err
+		}
+	}
+
+	if len(patch.attachments) > 0 {
+		n := len(patch.attachments)
+		entryIDs := make([]string, n)
+		hashes := make([]string, n)
+		contentTypes := make([]string, n)
+		hasContents := make([]bool, n)
+		contents := make([][]byte, n)
+		hasObjectIDs := make([]bool, n)
+		objectIDs := make([]string, n)
+		sizes := make([]int64, n)
+		digests := make([]string, n)
+		for i, a := range patch.attachments {
+			entryIDs[i] = a.entryID
+			hashes[i] = a.gitHash
+			contentTypes[i] = a.contentType
+			hasContents[i] = a.hasContent
+			if a.content != nil {
+				contents[i] = a.content
+			} else {
+				contents[i] = []byte{}
+			}
+			hasObjectIDs[i] = a.hasObjectID
+			objectIDs[i] = a.objectID
+			sizes[i] = a.byteSize
+			digests[i] = a.sha256
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO syntrofic_tex.project_attachments
+			    (project_id, entry_id, git_hash, content_type, content, image_object_id, byte_size, content_sha256)
+			SELECT $1, a.entry_id, a.git_hash, a.content_type,
+			       CASE WHEN a.has_content THEN a.content ELSE NULL END,
+			       CASE WHEN a.has_obj THEN a.object_id ELSE NULL END,
+			       a.byte_size, a.content_sha256
+			  FROM unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::bytea[], $7::boolean[], $8::text[], $9::bigint[], $10::text[])
+			       AS a(entry_id, git_hash, content_type, has_content, content, has_obj, object_id, byte_size, content_sha256)`,
+			projectID, entryIDs, hashes, contentTypes, hasContents, contents, hasObjectIDs, objectIDs, sizes, digests); err != nil {
+			return nil, err
+		}
+	}
+
+	return createdAt, nil
+}
 
 type cloneProjectRequest struct {
 	ProjectName string `json:"projectName"`

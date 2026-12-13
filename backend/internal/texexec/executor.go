@@ -19,9 +19,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/pathutil"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
@@ -757,9 +757,7 @@ func stage(snapshot projects.Snapshot) (string, error) {
 }
 
 func validPath(value string) bool {
-	return value != "" && value != "." && value != ".." && !strings.HasPrefix(value, "../") &&
-		!path.IsAbs(value) && path.Clean(value) == value && !strings.ContainsRune(value, '\\') &&
-		strings.IndexFunc(value, unicode.IsControl) < 0
+	return pathutil.ValidRelativePath(value)
 }
 
 type boundedOutput struct {

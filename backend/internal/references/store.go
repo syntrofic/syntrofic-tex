@@ -2,16 +2,14 @@ package references
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
 )
 
 func (s *Service) pending(ctx context.Context, name, user, session, state, secret string) error {
-	browser := sha256.Sum256([]byte(session))
-	digest := sha256.Sum256([]byte(state))
 	payload := s.cipher.Seal([]byte(secret), []byte("request:"+name+":"+user+":"+session))
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM syntrofic_tex.reference_oauth_requests WHERE expires_at <= CURRENT_TIMESTAMP`); err != nil {
 		return err
@@ -22,18 +20,16 @@ func (s *Service) pending(ctx context.Context, name, user, session, state, secre
 		VALUES ($1,$2,$3,$4,$5,CURRENT_TIMESTAMP + interval '10 minutes')
 		ON CONFLICT (user_id,provider,browser) DO UPDATE
 		SET state_hash=excluded.state_hash, payload=excluded.payload, expires_at=excluded.expires_at`,
-		user, name, browser[:], digest[:], payload)
+		user, name, integrations.SHA256Bytes(session), integrations.SHA256Bytes(state), payload)
 	return err
 }
 
 func (s *Service) consume(ctx context.Context, name, user, session, state string) (string, error) {
-	browser := sha256.Sum256([]byte(session))
-	digest := sha256.Sum256([]byte(state))
 	var encoded []byte
 	err := s.db.QueryRowContext(ctx, `
 		DELETE FROM syntrofic_tex.reference_oauth_requests
 		WHERE user_id=$1 AND provider=$2 AND browser=$3 AND state_hash=$4 AND expires_at>CURRENT_TIMESTAMP
-		RETURNING payload`, user, name, browser[:], digest[:]).Scan(&encoded)
+		RETURNING payload`, user, name, integrations.SHA256Bytes(session), integrations.SHA256Bytes(state)).Scan(&encoded)
 	if err != nil {
 		return "", err
 	}
@@ -42,26 +38,15 @@ func (s *Service) consume(ctx context.Context, name, user, session, state string
 }
 
 func (s *Service) decode(name, user string, encoded []byte) (account, error) {
-	if len(encoded) == 0 || s.cipher == nil {
-		return account{}, errReconnect
-	}
-	data, err := s.cipher.Open(encoded, []byte("account:"+name+":"+user))
-	if err != nil {
-		return account{}, errReconnect
-	}
-	var credentials account
-	if err := json.Unmarshal(data, &credentials); err != nil || credentials.Key == "" {
+	credentials, err := integrations.OpenJSON[account](s.cipher, "account:"+name+":"+user, encoded)
+	if err != nil || credentials.Key == "" {
 		return account{}, errReconnect
 	}
 	return credentials, nil
 }
 
 func (s *Service) encode(name, user string, credentials account) ([]byte, error) {
-	data, err := json.Marshal(credentials)
-	if err != nil {
-		return nil, err
-	}
-	return s.cipher.Seal(data, []byte("account:"+name+":"+user)), nil
+	return integrations.SealJSON(s.cipher, "account:"+name+":"+user, credentials)
 }
 
 const credentialQuery = `SELECT credentials FROM syntrofic_tex.reference_accounts WHERE user_id=$1 AND provider=$2`

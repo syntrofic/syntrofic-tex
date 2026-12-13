@@ -1,14 +1,26 @@
 package projects
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"embed"
+	_ "embed"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
 
@@ -333,4 +345,478 @@ func notFound(err error) error {
 		return ErrNotFound
 	}
 	return err
+}
+
+type dashboardFilter struct {
+	OwnedByUser    bool    `json:"ownedByUser"`
+	SharedWithUser bool    `json:"sharedWithUser"`
+	Archived       bool    `json:"archived"`
+	Trashed        bool    `json:"trashed"`
+	Tag            *string `json:"tag"`
+	Search         string  `json:"search"`
+}
+
+type dashboardQuery struct {
+	Filters dashboardFilter `json:"filters"`
+	Sort    struct {
+		By    string `json:"by"`
+		Order string `json:"order"`
+	} `json:"sort"`
+	Page struct {
+		Size   *int   `json:"size"`
+		LastID string `json:"lastId"`
+	} `json:"page"`
+}
+
+func (s *Service) dashboard(ctx context.Context, userID string, q dashboardQuery) ([]DashboardProject, error) {
+	if err := invalidOwner(userID); err != nil {
+		return nil, err
+	}
+	switch q.Sort.By {
+	case "", "lastUpdated", "title", "owner":
+	default:
+		return nil, ErrInvalid
+	}
+	if q.Sort.Order != "" && q.Sort.Order != "asc" && q.Sort.Order != "desc" {
+		return nil, ErrInvalid
+	}
+	if q.Page.Size != nil && *q.Page.Size < 1 || q.Page.LastID != "" && !objectid.Valid(q.Page.LastID) {
+		return nil, ErrInvalid
+	}
+
+	filterTag := ""
+	if q.Filters.Tag != nil {
+		filterTag = *q.Filters.Tag
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT p.id, p.name, p.last_updated, m.role, m.archived, m.trashed,
+		       o.id, o.email, o.first_name, o.last_name,
+		       u.id, coalesce(u.email, ''), coalesce(u.first_name, ''), coalesce(u.last_name, ''),
+		       l.user_id IS NOT NULL
+		  FROM syntrofic_tex.project_members m
+		  JOIN syntrofic_tex.projects p ON p.id = m.project_id
+		  JOIN syntrofic_tex.users o ON o.id = p.owner_id
+		  LEFT JOIN syntrofic_tex.users u ON u.id = p.last_updated_by
+		  LEFT JOIN syntrofic_tex.project_legacy_members l ON l.project_id=p.id AND l.user_id=m.user_id
+		 WHERE m.user_id = $1 AND p.deleted_at IS NULL
+		   AND ($2='' OR EXISTS (
+		       SELECT 1 FROM syntrofic_tex.project_tag_members tm
+		       JOIN syntrofic_tex.project_tags t ON t.id=tm.tag_id AND t.user_id=tm.user_id
+		       WHERE tm.user_id=$1 AND tm.project_id=p.id AND t.name=$2
+		   ))
+		 ORDER BY p.id`, userID, filterTag)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	projects := []DashboardProject{}
+	search := strings.ToLower(q.Filters.Search)
+	for rows.Next() {
+		var p DashboardProject
+		var updatedBy UserRef
+		var updateID sql.NullString
+		var updated time.Time
+		var legacyMember bool
+		if err := rows.Scan(
+			&p.ID, &p.Name, &updated, &p.AccessLevel, &p.Archived, &p.Trashed,
+			&p.Owner.ID, &p.Owner.Email, &p.Owner.FirstName, &p.Owner.LastName,
+			&updateID, &updatedBy.Email, &updatedBy.FirstName, &updatedBy.LastName,
+			&legacyMember,
+		); err != nil {
+			return nil, err
+		}
+		if updateID.Valid {
+			updatedBy.ID = updateID.String
+			p.LastUpdatedBy = &updatedBy
+		}
+		p.LastUpdated = upstreamTimestamp(updated)
+		p.Trashed = p.Trashed && !p.Archived
+		p.Source = "invite"
+		switch p.AccessLevel {
+		case "owner":
+			p.Source = "owner"
+		case "readAndWrite":
+			p.AccessLevel = "readWrite"
+		}
+		if legacyMember {
+			p.Source = "token"
+			p.Owner = UserRef{}
+			p.LastUpdatedBy = nil
+		}
+		if q.Filters.OwnedByUser && p.AccessLevel != "owner" || q.Filters.SharedWithUser && p.AccessLevel == "owner" ||
+			q.Filters.Archived && !p.Archived || q.Filters.Trashed && !p.Trashed ||
+			search != "" && !strings.Contains(strings.ToLower(p.Name), search) {
+			continue
+		}
+		projects = append(projects, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(projects, func(a, b DashboardProject) int {
+		var order int
+		switch q.Sort.By {
+		case "title":
+			order = strings.Compare(a.Name, b.Name)
+		case "owner":
+			order = strings.Compare(a.Owner.FirstName+" "+a.Owner.LastName, b.Owner.FirstName+" "+b.Owner.LastName)
+		default:
+			order = strings.Compare(a.LastUpdated, b.LastUpdated)
+		}
+		if q.Sort.Order != "asc" {
+			return -order
+		}
+		return order
+	})
+	// Ayakaleaf returns the entire sorted result, including when a page is supplied.
+	return projects, nil
+}
+
+//go:embed templates/package-metadata.json.gz
+var compressedPackageMetadata []byte
+
+var metadataCatalog = sync.OnceValues(func() (map[string]json.RawMessage, error) {
+	reader, err := gzip.NewReader(bytes.NewReader(compressedPackageMetadata))
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	var catalog map[string]json.RawMessage
+	err = json.NewDecoder(reader).Decode(&catalog)
+	return catalog, err
+})
+
+var (
+	labelPattern         = regexp.MustCompile(`\\label\{(.{0,80}?)\}`)
+	labelOptionPattern   = regexp.MustCompile(`\blabel=\{?(.{0,80}?)[\s},\]]`)
+	packagePattern       = regexp.MustCompile(`^\\(?:usepackage|RequirePackage)(?:\[.{0,80}?\])?\{(.{0,80}?)\}`)
+	documentClassPattern = regexp.MustCompile(`^\\documentclass(?:\[.{0,80}?\])?\{(.{0,80}?)\}`)
+)
+
+type documentMetadata struct {
+	Labels        []string                   `json:"labels"`
+	Packages      map[string]json.RawMessage `json:"packages"`
+	PackageNames  []string                   `json:"packageNames"`
+	DocumentClass *string                    `json:"documentClass"`
+}
+
+func extractMetadata(content string, catalog map[string]json.RawMessage) documentMetadata {
+	metadata := documentMetadata{Labels: []string{}, Packages: map[string]json.RawMessage{}, PackageNames: []string{}}
+	for line := range strings.SplitSeq(content, "\n") {
+		for i := range len(line) {
+			if line[i] == '%' && (i == 0 || line[i-1] != '\\') {
+				line = line[:i]
+				break
+			}
+		}
+		for _, pattern := range []*regexp.Regexp{labelPattern, labelOptionPattern} {
+			for _, match := range pattern.FindAllStringSubmatch(line, -1) {
+				if label := strings.TrimSpace(match[1]); label != "" {
+					metadata.Labels = append(metadata.Labels, label)
+				}
+			}
+		}
+		if match := packagePattern.FindStringSubmatch(line); match != nil {
+			for value := range strings.SplitSeq(match[1], ",") {
+				if name := strings.TrimSpace(value); name != "" {
+					metadata.PackageNames = append(metadata.PackageNames, name)
+					if commands, ok := catalog[name]; ok {
+						metadata.Packages[name] = commands
+					}
+				}
+			}
+		}
+		if metadata.DocumentClass == nil {
+			if match := documentClassPattern.FindStringSubmatch(line); match != nil {
+				metadata.DocumentClass = &match[1]
+			}
+		}
+	}
+	return metadata
+}
+
+func (s *Service) metadata(ctx context.Context, userID, projectID string) (map[string]documentMetadata, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := readRecord(ctx, tx, userID, projectID); err != nil {
+		return nil, err
+	}
+	catalog, err := metadataCatalog()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, body FROM syntrofic_tex.project_entries WHERE project_id = $1 AND kind = 'doc'`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := map[string]documentMetadata{}
+	for rows.Next() {
+		var id, body string
+		if err := rows.Scan(&id, &body); err != nil {
+			return nil, err
+		}
+		result[id] = extractMetadata(body, catalog)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, tx.Commit()
+}
+
+type docMetadataResponse struct {
+	DocID string           `json:"docId"`
+	Meta  documentMetadata `json:"meta"`
+}
+
+func (s *Service) refreshDocumentMetadata(w http.ResponseWriter, r *http.Request, userID string) error {
+	var input struct {
+		Broadcast *bool `json:"broadcast"`
+	}
+	if err := readOptionalJSON(w, r, &input); err != nil {
+		return err
+	}
+	projectID, docID := r.PathValue("projectID"), r.PathValue("entityID")
+	broadcast := input.Broadcast == nil || *input.Broadcast
+	if broadcast {
+		role, _, err := s.ProjectRole(r.Context(), userID, projectID)
+		if err != nil {
+			return err
+		}
+		if role != "owner" && role != "readAndWrite" && role != "review" {
+			return ErrForbidden
+		}
+		defer s.lockTree(projectID)()
+	}
+	meta, err := s.documentMetadata(r.Context(), userID, projectID, docID)
+	if err != nil {
+		return err
+	}
+	result := docMetadataResponse{DocID: docID, Meta: meta}
+	if !broadcast {
+		return writeJSON(w, result)
+	}
+	s.publishTree(r.Context(), projectID, "broadcastDocMeta", result)
+	w.WriteHeader(http.StatusOK)
+	return nil
+}
+
+func (s *Service) documentMetadata(ctx context.Context, userID, projectID, docID string) (documentMetadata, error) {
+	var body string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT e.body FROM syntrofic_tex.project_entries e
+		  JOIN syntrofic_tex.project_members m ON m.project_id = e.project_id
+		 WHERE e.project_id = $1 AND e.id = $2 AND e.kind = 'doc' AND m.user_id = $3
+		   AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)`,
+		projectID, docID, userID).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return documentMetadata{}, ErrNotFound
+	}
+	if err != nil {
+		return documentMetadata{}, err
+	}
+	catalog, err := metadataCatalog()
+	if err != nil {
+		return documentMetadata{}, err
+	}
+	return extractMetadata(body, catalog), nil
+}
+
+var tagColor = regexp.MustCompile(`^(#[a-fA-F0-9]{6}|hsl\([0-9]{1,3}, 70%, 45%\))$`)
+
+type Tag struct {
+	ID         string   `json:"_id"`
+	UserID     string   `json:"user_id"`
+	Name       string   `json:"name"`
+	Color      *string  `json:"color,omitempty"`
+	ProjectIDs []string `json:"project_ids"`
+}
+
+type tagRequest struct {
+	Name  string  `json:"name"`
+	Color *string `json:"color"`
+}
+
+func validTag(in tagRequest) bool {
+	return strings.TrimSpace(in.Name) != "" && utf16Length(in.Name) <= 50 &&
+		strings.IndexFunc(in.Name, unicode.IsControl) < 0 &&
+		(in.Color == nil || tagColor.MatchString(*in.Color))
+}
+
+func (s *Service) ListTags(ctx context.Context, userID string) ([]Tag, error) {
+	return s.listTags(ctx, userID, "")
+}
+
+func (s *Service) listTags(ctx context.Context, userID, tagID string) ([]Tag, error) {
+	if err := invalidOwner(userID); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT t.id,t.user_id,t.name,t.color,
+		       coalesce(json_agg(m.project_id ORDER BY m.project_id) FILTER (WHERE m.project_id IS NOT NULL),'[]'::json)
+		FROM syntrofic_tex.project_tags t
+		LEFT JOIN syntrofic_tex.project_tag_members m ON m.tag_id=t.id AND m.user_id=t.user_id
+		AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
+		WHERE t.user_id=$1 AND ($2='' OR t.id=$2)
+		GROUP BY t.id ORDER BY t.id`, userID, tagID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	tags := []Tag{}
+	for rows.Next() {
+		var tag Tag
+		var ids []byte
+		if err := rows.Scan(&tag.ID, &tag.UserID, &tag.Name, &tag.Color, &ids); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(ids, &tag.ProjectIDs); err != nil {
+			return nil, err
+		}
+		tags = append(tags, tag)
+	}
+	return tags, rows.Err()
+}
+
+func (s *Service) listTagsHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
+	tags, err := s.ListTags(r.Context(), userID)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, tags)
+}
+
+func (s *Service) createTagHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
+	var input tagRequest
+	if err := readJSON(w, r, &input); err != nil || !validTag(input) {
+		return ErrInvalid
+	}
+	var tagID string
+	err := s.db.QueryRowContext(r.Context(), `
+		INSERT INTO syntrofic_tex.project_tags(id,user_id,name,color) VALUES ($1,$2,$3,$4)
+		ON CONFLICT(user_id,name) DO UPDATE SET name=excluded.name RETURNING id`, id(), userID, input.Name, input.Color).Scan(&tagID)
+	if err != nil {
+		return err
+	}
+	found, err := s.listTags(r.Context(), userID, tagID)
+	if err != nil {
+		return err
+	}
+	if len(found) == 0 {
+		return ErrNotFound
+	}
+	return writeJSON(w, found[0])
+}
+
+func (s *Service) editTagHTTP(rename bool) endpoint {
+	return func(w http.ResponseWriter, r *http.Request, userID string) error {
+		tagID := r.PathValue("tagID")
+		if !objectid.Valid(tagID) {
+			return ErrNotFound
+		}
+		var input tagRequest
+		if err := readJSON(w, r, &input); err != nil || !validTag(input) || rename && input.Color != nil {
+			return ErrInvalid
+		}
+		res, err := s.db.ExecContext(r.Context(), `
+			UPDATE syntrofic_tex.project_tags SET name=$3,color=CASE WHEN $5 THEN color ELSE $4 END WHERE user_id=$1 AND id=$2`,
+			userID, tagID, input.Name, input.Color, rename)
+		var constraint *pgconn.PgError
+		if errors.As(err, &constraint) && constraint.Code == "23505" {
+			return ErrConflict
+		}
+		return writeTagMutation(w, res, err)
+	}
+}
+
+func (s *Service) deleteTagHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
+	tagID := r.PathValue("tagID")
+	if !objectid.Valid(tagID) {
+		return ErrNotFound
+	}
+	res, err := s.db.ExecContext(r.Context(), `DELETE FROM syntrofic_tex.project_tags WHERE user_id=$1 AND id=$2`, userID, tagID)
+	return writeTagMutation(w, res, err)
+}
+
+func writeTagMutation(w http.ResponseWriter, res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Service) updateTagProjectsHTTP(add, multiple bool) endpoint {
+	return func(w http.ResponseWriter, r *http.Request, userID string) error {
+		tagID := r.PathValue("tagID")
+		if !objectid.Valid(tagID) {
+			return ErrNotFound
+		}
+		var input struct {
+			IDs []string `json:"projectIds"`
+		}
+		if multiple {
+			if err := readJSON(w, r, &input); err != nil {
+				return err
+			}
+		} else {
+			input.IDs = []string{r.PathValue("projectID")}
+		}
+		for _, projectID := range input.IDs {
+			if !objectid.Valid(projectID) {
+				return ErrInvalid
+			}
+		}
+		slices.Sort(input.IDs)
+		input.IDs = slices.Compact(input.IDs)
+		if err := s.updateTagProjects(r.Context(), userID, tagID, input.IDs, add); err != nil {
+			return err
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+}
+
+func (s *Service) updateTagProjects(ctx context.Context, userID, tagID string, projectIDs []string, add bool) error {
+	return postgres.ExecTx(ctx, s.db, func(tx *sql.Tx) error {
+		var ownedTagID string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.project_tags WHERE user_id=$1 AND id=$2 FOR UPDATE`, userID, tagID).Scan(&ownedTagID)
+		if err != nil {
+			return notFound(err)
+		}
+		if len(projectIDs) == 0 {
+			return nil
+		}
+		if add {
+			var count int
+			err = tx.QueryRowContext(ctx, `
+				SELECT count(*) FROM syntrofic_tex.project_members WHERE user_id=$1 AND project_id=ANY($2::text[])
+				AND syntrofic_tex.project_membership_active(project_id,user_id)`, userID, projectIDs).Scan(&count)
+			if err != nil {
+				return err
+			}
+			if count != len(projectIDs) {
+				return ErrNotFound
+			}
+			_, err = tx.ExecContext(ctx, `
+				INSERT INTO syntrofic_tex.project_tag_members(user_id,tag_id,project_id)
+				SELECT $1,$2,unnest($3::text[]) ON CONFLICT(tag_id,project_id) DO NOTHING`, userID, tagID, projectIDs)
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			DELETE FROM syntrofic_tex.project_tag_members WHERE user_id=$1 AND tag_id=$2 AND project_id=ANY($3::text[])`, userID, tagID, projectIDs)
+		return err
+	})
 }

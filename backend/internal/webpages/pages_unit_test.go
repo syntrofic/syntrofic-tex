@@ -12,7 +12,6 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/learn"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/preferences"
 )
 
@@ -52,7 +51,7 @@ func TestPreferencesGitBridgeAccessLearnAndMaintenancePages(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wiki, err := learn.New(learn.Config{
+	wiki, err := NewLearnWiki(LearnConfig{
 		BaseURL:  "https://wiki.example.org",
 		CacheDir: t.TempDir(),
 		Fetch: func(_ context.Context, endpoint string, _ int64) ([]byte, error) {

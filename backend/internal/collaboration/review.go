@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -14,7 +15,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/reviewhistory"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
 )
 
 func (store *Store) TrackedChanges(ctx context.Context, name string) ([]tracked.Ref, error) {
@@ -30,16 +31,17 @@ func (store *Store) TrackedChanges(ctx context.Context, name string) ([]tracked.
 // and one transaction even when accepting or rejecting multiple marks.
 func (store *Store) ResolveChanges(ctx context.Context, name, actor string, ids []string, reject bool) (result CommitResult, err error) {
 	err = store.writeWithCache(ctx, name, func(tx *sql.Tx, key documentKey) (*cachedDoc, error) {
-		if err := lockEditor(ctx, tx, key, actor); err != nil {
+		if _, err := projects.AuthorizeProjectTx(ctx, tx, key.project, actor, projects.AccessOptions{
+			LockMember:         true,
+			ForbidLegacyMember: true,
+			NonMemberErr:       errCannotEdit,
+			LegacyMemberErr:    projects.ErrForbidden,
+			Allowed:            func(r string) bool { return r == "owner" || r == "readAndWrite" },
+		}); err != nil {
+			if errors.Is(err, projects.ErrNotFound) {
+				return nil, errCannotEdit
+			}
 			return nil, err
-		}
-		var restricted bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members
-			WHERE project_id=$1 AND user_id=$2)`, key.project, actor).Scan(&restricted); err != nil {
-			return nil, err
-		}
-		if restricted {
-			return nil, projects.ErrForbidden
 		}
 		meta, err := store.loadLockedDoc(ctx, tx, key)
 		if err != nil {

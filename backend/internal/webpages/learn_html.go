@@ -1,4 +1,4 @@
-package learn
+package webpages
 
 import (
 	"html/template"
@@ -28,7 +28,7 @@ func htmlPolicy() *bluemonday.Policy {
 	return p
 }
 
-func (s *Service) sanitize(page string) template.HTML {
+func (s *LearnWiki) sanitize(page string) template.HTML {
 	input := html.NewTokenizer(strings.NewReader(page))
 	var adjusted strings.Builder
 	for {

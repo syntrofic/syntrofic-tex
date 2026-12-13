@@ -1,5 +1,5 @@
 // Package learn serves cached MediaWiki articles for the original Learn pages.
-package learn
+package webpages
 
 import (
 	"context"
@@ -27,19 +27,19 @@ import (
 const maxArticleBytes = 8 << 20
 
 var (
-	ErrNotFound    = errors.New("documentation page not found")
-	ErrUnavailable = errors.New("documentation is temporarily unavailable")
-	wikiHost       = regexp.MustCompile(`^[a-zA-Z0-9.:\[\]-]+$`)
+	ErrLearnNotFound    = errors.New("documentation page not found")
+	ErrLearnUnavailable = errors.New("documentation is temporarily unavailable")
+	wikiHost            = regexp.MustCompile(`^[a-zA-Z0-9.:\[\]-]+$`)
 )
 
-type Config struct {
+type LearnConfig struct {
 	BaseURL  string
 	CacheDir string
 	CacheAge time.Duration
 	Fetch    func(context.Context, string, int64) ([]byte, error)
 }
 
-type Service struct {
+type LearnWiki struct {
 	base     *url.URL
 	cache    string
 	age      time.Duration
@@ -48,7 +48,7 @@ type Service struct {
 	requests singleflight.Group
 }
 
-type Article struct {
+type LearnArticle struct {
 	Title   string
 	Body    template.HTML
 	Sidebar template.HTML
@@ -61,7 +61,7 @@ type wikiPage struct {
 	} `json:"text"`
 }
 
-func New(config Config) (*Service, error) {
+func NewLearnWiki(config LearnConfig) (*LearnWiki, error) {
 	if config.BaseURL == "" {
 		config.BaseURL = "https://learnwiki.overleaf.com"
 	}
@@ -86,7 +86,7 @@ func New(config Config) (*Service, error) {
 			config.Fetch = pinnedOriginFetch(base)
 		}
 	}
-	return &Service{base: base, cache: config.CacheDir, age: config.CacheAge, fetch: config.Fetch, policy: htmlPolicy()}, nil
+	return &LearnWiki{base: base, cache: config.CacheDir, age: config.CacheAge, fetch: config.Fetch, policy: htmlPolicy()}, nil
 }
 
 func pinnedOriginFetch(base *url.URL) func(context.Context, string, int64) ([]byte, error) {
@@ -149,7 +149,7 @@ func pinnedOriginFetch(base *url.URL) func(context.Context, string, int64) ([]by
 	}
 }
 
-func (s *Service) MediaOrigin() string { return s.base.Scheme + "://" + s.base.Host }
+func (s *LearnWiki) MediaOrigin() string { return s.base.Scheme + "://" + s.base.Host }
 
 func TitleForPath(pathname string) (string, error) {
 	pathname = strings.Trim(strings.TrimPrefix(pathname, "/learn"), "/")
@@ -170,29 +170,29 @@ func TitleForPath(pathname string) (string, error) {
 		}
 	}
 	if len(name) > 1024 || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
-		return "", ErrNotFound
+		return "", ErrLearnNotFound
 	}
 	return prefix + name, nil
 }
 
-func (s *Service) Load(ctx context.Context, pathname string) (Article, error) {
+func (s *LearnWiki) Load(ctx context.Context, pathname string) (LearnArticle, error) {
 	title, err := TitleForPath(pathname)
 	if err != nil {
-		return Article{}, err
+		return LearnArticle{}, err
 	}
 	page, err := s.page(ctx, title)
 	if err != nil {
-		return Article{}, err
+		return LearnArticle{}, err
 	}
 	contents, err := s.page(ctx, "Contents")
 	if err != nil {
-		return Article{}, err
+		return LearnArticle{}, err
 	}
 	name := page.Title[strings.LastIndexByte(page.Title, '/')+1:]
-	return Article{Title: name, Body: s.sanitize(page.Text.HTML), Sidebar: s.sanitize(contents.Text.HTML)}, nil
+	return LearnArticle{Title: name, Body: s.sanitize(page.Text.HTML), Sidebar: s.sanitize(contents.Text.HTML)}, nil
 }
 
-func (s *Service) page(ctx context.Context, title string) (wikiPage, error) {
+func (s *LearnWiki) page(ctx context.Context, title string) (wikiPage, error) {
 	// Concurrent visitors share the request for an expired article. Cancelling
 	// one response does not cancel the refresh needed by the other visitors.
 	result := s.requests.DoChan(title, func() (any, error) {
@@ -211,7 +211,7 @@ func (s *Service) page(ctx context.Context, title string) (wikiPage, error) {
 	}
 }
 
-func (s *Service) cachedPage(ctx context.Context, title string) (wikiPage, error) {
+func (s *LearnWiki) cachedPage(ctx context.Context, title string) (wikiPage, error) {
 	hash := sha256.Sum256([]byte(s.base.String() + "\x00" + title))
 	filename := filepath.Join(s.cache, hex.EncodeToString(hash[:])+".json")
 	var previous wikiPage
@@ -225,9 +225,9 @@ func (s *Service) cachedPage(ctx context.Context, title string) (wikiPage, error
 		}
 	}
 	page, err := s.fetchPage(ctx, title)
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, ErrLearnNotFound) {
 		_ = os.Remove(filename)
-		return wikiPage{}, ErrNotFound
+		return wikiPage{}, ErrLearnNotFound
 	}
 	if err != nil && previous.Title != "" {
 		now := time.Now()
@@ -241,14 +241,14 @@ func (s *Service) cachedPage(ctx context.Context, title string) (wikiPage, error
 	return page, err
 }
 
-func (s *Service) fetchPage(ctx context.Context, title string) (wikiPage, error) {
+func (s *LearnWiki) fetchPage(ctx context.Context, title string) (wikiPage, error) {
 	endpoint := s.base.JoinPath("learn-scripts", "api.php")
 	endpoint.RawQuery = (url.Values{
 		"action": {"parse"}, "page": {title}, "format": {"json"}, "redirects": {"true"},
 	}).Encode()
 	body, err := s.fetch(ctx, endpoint.String(), maxArticleBytes)
 	if err != nil || len(body) > maxArticleBytes {
-		return wikiPage{}, ErrUnavailable
+		return wikiPage{}, ErrLearnUnavailable
 	}
 	var result struct {
 		Page  *wikiPage `json:"parse"`
@@ -257,13 +257,13 @@ func (s *Service) fetchPage(ctx context.Context, title string) (wikiPage, error)
 		} `json:"error"`
 	}
 	if json.Unmarshal(body, &result) != nil {
-		return wikiPage{}, ErrUnavailable
+		return wikiPage{}, ErrLearnUnavailable
 	}
 	if result.Error != nil && (result.Error.Code == "missingtitle" || result.Error.Code == "invalidtitle") {
-		return wikiPage{}, ErrNotFound
+		return wikiPage{}, ErrLearnNotFound
 	}
 	if result.Page == nil || result.Page.Title == "" {
-		return wikiPage{}, ErrUnavailable
+		return wikiPage{}, ErrLearnUnavailable
 	}
 	return *result.Page, nil
 }

@@ -4,48 +4,23 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"strings"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 func (s *Service) modify(ctx context.Context, userID, projectID string, permitted func(string) bool, update func(*sql.Tx) error) error {
-	if !objectid.Valid(projectID) {
-		return ErrNotFound
-	}
-	if err := invalidOwner(userID); err != nil {
-		return err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var lockedID string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, projectID).Scan(&lockedID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	var role string
-	err = tx.QueryRowContext(ctx, `
-		SELECT role FROM syntrofic_tex.project_members WHERE project_id = $1 AND user_id = $2
-		AND syntrofic_tex.project_membership_active(project_id,user_id) FOR SHARE`, projectID, userID).
-		Scan(&role)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrForbidden
-	}
-	if err != nil {
-		return err
-	}
-	if !permitted(role) {
-		return ErrForbidden
-	}
-	if err := update(tx); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return postgres.ExecTx(ctx, s.db, func(tx *sql.Tx) error {
+		if _, err := AuthorizeProjectTx(ctx, tx, projectID, userID, AccessOptions{
+			LockProject: ProjectWriteLock,
+			LockMember:  true,
+			Allowed:     permitted,
+		}); err != nil {
+			return err
+		}
+		return update(tx)
+	})
 }
 
 func touchProject(ctx context.Context, tx *sql.Tx, projectID, userID string) error {

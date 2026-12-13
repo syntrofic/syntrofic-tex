@@ -13,6 +13,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -100,12 +101,9 @@ func noRanges() Ranges {
 // a document. The caller has checked both document access and restricted-link
 // status. The supplied update is the state that will be sent with joinDoc.
 func (s *Service) DocumentRanges(ctx context.Context, project, document string, state []byte) (Ranges, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return Ranges{}, err
-	}
-	defer tx.Rollback()
-	return resolveRanges(ctx, tx, project, document, state)
+	return postgres.WithReadTx(ctx, s.db, func(tx *sql.Tx) (Ranges, error) {
+		return resolveRanges(ctx, tx, project, document, state)
+	})
 }
 
 func resolveRanges(ctx context.Context, tx *sql.Tx, project, document string, state []byte) (Ranges, error) {

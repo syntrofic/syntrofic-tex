@@ -4,10 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"log/slog"
 	"strings"
 	"time"
+
+	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 )
 
 type RequestView struct {
@@ -313,4 +314,81 @@ func (s *Service) transferOwnership(ctx context.Context, owner, projectID, membe
 		s.publishMembership(projectID, MembershipChange{Members: true, Invites: true, AccessRequests: true, ReconnectUsers: []string{owner, member}})
 	}
 	return err
+}
+
+// ProjectLock specifies how AuthorizeProjectTx locks the parent project row.
+type ProjectLock int
+
+const (
+	ProjectNoLock ProjectLock = iota
+	ProjectShareLock
+	ProjectWriteLock
+)
+
+// AccessOptions configures AuthorizeProjectTx row locking and membership rules.
+type AccessOptions struct {
+	LockProject        ProjectLock
+	LockMember         bool
+	ForbidLegacyMember bool
+	NonMemberErr       error
+	LegacyMemberErr    error
+	Allowed            func(role string) bool
+}
+
+// AuthorizeProjectTx locks (if requested) and verifies an active non-suspended
+// project membership inside an existing PostgreSQL transaction.
+func AuthorizeProjectTx(ctx context.Context, tx *sql.Tx, projectID, userID string, opts AccessOptions) (string, error) {
+	if !objectid.Valid(projectID) {
+		return "", ErrNotFound
+	}
+	if invalidOwner(userID) != nil {
+		return "", ErrForbidden
+	}
+	if opts.LockProject != ProjectNoLock {
+		lockClause := " FOR SHARE"
+		if opts.LockProject == ProjectWriteLock {
+			lockClause = " FOR UPDATE"
+		}
+		var lockedID string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id = $1 AND deleted_at IS NULL`+lockClause, projectID).Scan(&lockedID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	query := `
+		SELECT m.role, EXISTS (
+			SELECT 1 FROM syntrofic_tex.project_legacy_members l
+			 WHERE l.project_id = m.project_id AND l.user_id = m.user_id
+		)
+		  FROM syntrofic_tex.project_members m
+		 WHERE m.project_id = $1 AND m.user_id = $2
+		   AND syntrofic_tex.project_membership_active(m.project_id, m.user_id)`
+	if opts.LockMember {
+		query += ` FOR SHARE`
+	}
+	var role string
+	var restricted bool
+	err := tx.QueryRowContext(ctx, query, projectID, userID).Scan(&role, &restricted)
+	if errors.Is(err, sql.ErrNoRows) {
+		if opts.NonMemberErr != nil {
+			return "", opts.NonMemberErr
+		}
+		return "", ErrForbidden
+	}
+	if err != nil {
+		return "", err
+	}
+	if opts.ForbidLegacyMember && restricted {
+		if opts.LegacyMemberErr != nil {
+			return "", opts.LegacyMemberErr
+		}
+		return "", ErrForbidden
+	}
+	if opts.Allowed != nil && !opts.Allowed(role) {
+		return "", ErrForbidden
+	}
+	return role, nil
 }

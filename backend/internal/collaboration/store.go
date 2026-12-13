@@ -15,6 +15,7 @@ import (
 	"github.com/Deln0r/ygo/persist"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/textops"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 var errDocumentName = errors.New("invalid collaboration document name")
@@ -287,18 +288,16 @@ func lockEditor(ctx context.Context, tx *sql.Tx, key documentKey, userID string)
 }
 
 func readEditorRole(ctx context.Context, tx *sql.Tx, key documentKey, userID string, allowReview bool) (string, error) {
-	var role string
-	err := tx.QueryRowContext(ctx, `
-		SELECT role FROM syntrofic_tex.project_members
-		WHERE project_id = $1 AND user_id = $2
-		AND syntrofic_tex.project_membership_active(project_id,user_id) FOR SHARE`, key.project, userID).Scan(&role)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && role != "owner" && role != "readAndWrite" && (!allowReview || role != "review")) {
+	role, err := projects.AuthorizeProjectTx(ctx, tx, key.project, userID, projects.AccessOptions{
+		LockMember: true,
+		Allowed: func(r string) bool {
+			return r == "owner" || r == "readAndWrite" || (allowReview && r == "review")
+		},
+	})
+	if errors.Is(err, projects.ErrForbidden) || errors.Is(err, projects.ErrNotFound) {
 		return "", errCannotEdit
 	}
-	if err != nil {
-		return "", err
-	}
-	return role, nil
+	return role, err
 }
 
 func loadDocumentState(updates [][]byte) (*ygo.Doc, *ygo.Text, error) {

@@ -4,10 +4,7 @@ package dropboxsync
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"strings"
@@ -15,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/secretbox"
 )
@@ -72,28 +70,20 @@ func New(db *sql.DB, projectService *projects.Service, backend *projects.GitProj
 		}
 		return nil, errors.New("Dropbox requires the site's public origin for OAuth callbacks")
 	}
-	client := http.Client{Timeout: 20 * time.Second}
-	if config.HTTPClient != nil {
-		client = *config.HTTPClient
-		if client.Timeout == 0 {
-			client.Timeout = 20 * time.Second
-		}
-	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client := integrations.NoRedirectClient(config.HTTPClient, 20*time.Second)
 	name := strings.TrimSpace(config.AppName)
 	if name == "" {
 		name = "Syntrofic TeX"
 	}
-	p := newProvider(&client, config.AppKey, config.AppSecret, public+callbackPath)
+	p := newProvider(client, config.AppKey, config.AppSecret, public+callbackPath)
 	return &Service{db: db, projects: projectService, backend: backend, cipher: aead, provider: p, appName: name}, nil
 }
 
 func (s *Service) AppName() string { return s.appName }
 
 func nonce() string {
-	var raw [32]byte
-	rand.Read(raw[:])
-	return base64.RawURLEncoding.EncodeToString(raw[:])
+	value, _ := integrations.Nonce(32)
+	return value
 }
 
 func (s *Service) Linked(ctx context.Context, userID string) (bool, error) {
@@ -104,11 +94,11 @@ func (s *Service) Linked(ctx context.Context, userID string) (bool, error) {
 
 func (s *Service) authorize(ctx context.Context, userID, session string) (string, error) {
 	state, verifier := nonce(), nonce()
-	digest, browser := sha256.Sum256([]byte(state)), sha256.Sum256([]byte(session))
 	_, err := s.db.ExecContext(ctx, `
 		WITH expired AS (DELETE FROM syntrofic_tex.dropbox_flows WHERE expires_at<=now())
 		INSERT INTO syntrofic_tex.dropbox_flows (state_hash,user_id,session_hash,verifier,expires_at)
-		VALUES ($1,$2,$3,$4,now()+interval '10 minutes')`, digest[:], userID, browser[:], verifier)
+		VALUES ($1,$2,$3,$4,now()+interval '10 minutes')`,
+		integrations.SHA256Bytes(state), userID, integrations.SHA256Bytes(session), verifier)
 	if err != nil {
 		return "", err
 	}
@@ -119,12 +109,11 @@ func (s *Service) consumeFlow(ctx context.Context, userID, session, state string
 	if len(state) != 43 {
 		return "", errState
 	}
-	digest, browser := sha256.Sum256([]byte(state)), sha256.Sum256([]byte(session))
 	var verifier string
 	err := s.db.QueryRowContext(ctx, `
 		DELETE FROM syntrofic_tex.dropbox_flows
 		 WHERE state_hash=$1 AND user_id=$2 AND session_hash=$3 AND expires_at>now()
-		 RETURNING verifier`, digest[:], userID, browser[:]).Scan(&verifier)
+		 RETURNING verifier`, integrations.SHA256Bytes(state), userID, integrations.SHA256Bytes(session)).Scan(&verifier)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", errState
 	}

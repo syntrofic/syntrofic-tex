@@ -7,18 +7,16 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverdatabasesql"
 	"github.com/riverqueue/river/rivermigrate"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/blobstore"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/pathutil"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
@@ -293,14 +291,5 @@ func (s *Service) RunWorker(ctx context.Context, executor Executor, concurrency 
 }
 
 func validRelativePath(name string) bool {
-	if !utf8.ValidString(name) || len(name) > 4096 || strings.Contains(name, "\\") ||
-		strings.IndexFunc(name, unicode.IsControl) != -1 {
-		return false
-	}
-	for _, part := range strings.Split(name, "/") {
-		if part == "" || part == "." || part == ".." || len(part) > 255 {
-			return false
-		}
-	}
-	return true
+	return pathutil.ValidRelativePath(name)
 }

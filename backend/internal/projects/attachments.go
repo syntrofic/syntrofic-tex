@@ -87,9 +87,9 @@ func looksLikeSVG(data []byte) bool {
 	}
 }
 
-func (s *Service) insertImportedAttachment(ctx context.Context, tx *sql.Tx, projectID, entryID, parentID, filename, kind, contentType string, data []byte) (string, error) {
+func (s *Service) prepareAttachment(ctx context.Context, entryID, parentID, filename, kind, contentType string, data []byte) (treeEntryRow, treeAttachmentRow, string, error) {
 	if len(data) > maxImageBytes {
-		return "", errImageRejected
+		return treeEntryRow{}, treeAttachmentRow{}, "", errImageRejected
 	}
 	var objectID string
 	raw := data
@@ -98,21 +98,47 @@ func (s *Service) insertImportedAttachment(ctx context.Context, tx *sql.Tx, proj
 		var err error
 		objectID, err = s.images.SaveCAS(ctx, data)
 		if err != nil {
-			return objectID, err
-		}
-		if err := UpsertBlobTx(ctx, tx, objectID, int64(len(data))); err != nil {
-			return objectID, err
+			return treeEntryRow{}, treeAttachmentRow{}, objectID, err
 		}
 		raw = nil
 	} else if kind == "image" {
-		return "", ErrImageStoreUnavailable
+		return treeEntryRow{}, treeAttachmentRow{}, "", ErrImageStoreUnavailable
 	}
-	if err := insertEntry(ctx, tx, projectID, entryID, parentID, "file", filename, nil, uploadedAsset); err != nil {
+	entry := treeEntryRow{
+		id:       entryID,
+		parentID: parentID,
+		kind:     "file",
+		name:     filename,
+		hasAsset: true,
+		asset:    uploadedAsset,
+	}
+	attachment := treeAttachmentRow{
+		entryID:     entryID,
+		gitHash:     GitBlobHash(data),
+		contentType: contentType,
+		hasContent:  raw != nil,
+		content:     raw,
+		hasObjectID: objectID != "",
+		objectID:    objectID,
+		byteSize:    int64(len(data)),
+		sha256:      digest,
+	}
+	return entry, attachment, objectID, nil
+}
+
+func (s *Service) insertImportedAttachment(ctx context.Context, tx *sql.Tx, projectID, entryID, parentID, filename, kind, contentType string, data []byte) (string, error) {
+	entry, attachment, objectID, err := s.prepareAttachment(ctx, entryID, parentID, filename, kind, contentType, data)
+	if err != nil {
 		return objectID, err
 	}
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO syntrofic_tex.project_attachments (project_id,entry_id,git_hash,content_type,content,image_object_id,byte_size,content_sha256)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, projectID, entryID, GitBlobHash(data), contentType, raw, stringPointer(objectID), len(data), digest)
+	patch := treePatch{
+		entries:     []treeEntryRow{entry},
+		attachments: []treeAttachmentRow{attachment},
+	}
+	if objectID != "" {
+		patch.blobs = []treeBlobRow{{digest: objectID, size: attachment.byteSize}}
+	}
+	_, err = applyTreePatchTx(ctx, tx, projectID, patch)
 	return objectID, err
 }
 
@@ -191,4 +217,64 @@ func (s *Service) ResolveImage(ctx context.Context, file SnapshotFile) ([]byte, 
 		return nil, ErrImageStoreUnavailable
 	}
 	return data, nil
+}
+
+const maxImageBytes = blobstore.MaxImageBytes
+
+// Type and constructor aliases preserving the public projects API backed by
+// the unified internal/blobstore package.
+type (
+	ImageStore   = blobstore.Store
+	S3Config     = blobstore.S3Config
+	MemoryImages = blobstore.Memory
+)
+
+var (
+	ErrImageStoreUnavailable = blobstore.ErrUnavailable
+	errImageRejected         = blobstore.ErrRejected
+
+	ImageStoreFromEnv      = blobstore.FromEnv
+	NewS3ImageStore        = blobstore.NewS3
+	NewMemoryImageStore    = blobstore.NewMemory
+	NewDirectoryImageStore = blobstore.NewDirectory
+)
+
+// ResolveHistoricalAttachment resolves an immutable attachment read by the
+// history package after project authorization.
+func (s *Service) ResolveHistoricalAttachment(ctx context.Context, asset, gitHash, objectID string, content []byte) ([]byte, error) {
+	return s.attachmentBytes(ctx, entry{asset: asset, hash: gitHash, imageObjectID: objectID, data: content})
+}
+
+// LegacyAttachment describes a file that was noneditable in the upstream tree.
+// The source's entity type takes precedence over extension-based classification.
+type LegacyAttachment struct {
+	Content       []byte
+	ContentType   string
+	ImageObject   string
+	ByteSize      int
+	ContentSHA256 string
+}
+
+func (s *Service) PrepareLegacyAttachment(ctx context.Context, key, filename string, data []byte, dryRun bool) (LegacyAttachment, error) {
+	_ = key
+	kind, contentType := classifyImport(filename, data)
+	digest := sha256Hex(data)
+	if len(data) > maxImageBytes {
+		return LegacyAttachment{}, errImageRejected
+	}
+	if s.images == nil {
+		if kind == "image" {
+			return LegacyAttachment{}, ErrImageStoreUnavailable
+		}
+		return LegacyAttachment{Content: data, ContentType: contentType, ByteSize: len(data), ContentSHA256: digest}, nil
+	}
+	if dryRun {
+		return LegacyAttachment{ContentType: contentType, ByteSize: len(data), ContentSHA256: digest}, nil
+	}
+	object, err := s.images.SaveCAS(ctx, data)
+	return LegacyAttachment{ContentType: contentType, ImageObject: object, ByteSize: len(data), ContentSHA256: digest}, err
+}
+
+func (s *Service) DiscardLegacyAttachments(objects []string) {
+	s.discardStagedImages(objects)
 }

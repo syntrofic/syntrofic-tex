@@ -1,4 +1,4 @@
-package remotesync
+package integrations
 
 import (
 	"bytes"
@@ -26,11 +26,11 @@ func fileMap(files []gitbridge.File) map[string]blob {
 
 func sameBlob(a, b blob) bool { return a.present == b.present && bytes.Equal(a.data, b.data) }
 
-func sameTree(a, b []gitbridge.File) bool {
+func SameTree(a, b []gitbridge.File) bool {
 	return maps.EqualFunc(fileMap(a), fileMap(b), sameBlob)
 }
 
-func mergeTree(base, project, remote []gitbridge.File) ([]gitbridge.File, bool) {
+func MergeTree(base, project, remote []gitbridge.File) ([]gitbridge.File, bool) {
 	bases, projects, remotes := fileMap(base), fileMap(project), fileMap(remote)
 	paths := map[string]bool{}
 	for _, entries := range []map[string]blob{bases, projects, remotes} {
@@ -51,7 +51,7 @@ func mergeTree(base, project, remote []gitbridge.File) ([]gitbridge.File, bool) 
 			if !original.present || !local.present || !upstream.present {
 				return nil, false
 			}
-			merged, ok := mergeText(original.data, local.data, upstream.data)
+			merged, ok := MergeText(original.data, local.data, upstream.data)
 			if !ok {
 				return nil, false
 			}
@@ -74,7 +74,7 @@ func mergeTree(base, project, remote []gitbridge.File) ([]gitbridge.File, bool) 
 	return result, true
 }
 
-func mergeText(base, project, remote []byte) ([]byte, bool) {
+func MergeText(base, project, remote []byte) ([]byte, bool) {
 	for _, content := range [][]byte{base, project, remote} {
 		if len(content) > 2<<20 || !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
 			return nil, false
@@ -151,10 +151,10 @@ func textEdits(original, modified string) []textEdit {
 	return result
 }
 
-// replayProjectEdits keeps remote-only changes when producing a manual branch
+// ReplayProjectEdits keeps remote-only changes when producing a manual branch
 // after a remote history rewrite. It carries the browser choices for paths
 // edited on both sides without reconnecting the abandoned Git history.
-func replayProjectEdits(base, project, remote []gitbridge.File) []gitbridge.File {
+func ReplayProjectEdits(base, project, remote []gitbridge.File) []gitbridge.File {
 	bases, projects, remotes := fileMap(base), fileMap(project), fileMap(remote)
 	for path, before := range bases {
 		if !projects[path].present && before.present {

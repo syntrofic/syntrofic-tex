@@ -57,32 +57,17 @@ type access struct {
 // mutations. A concurrent removal or token-access change therefore cannot
 // race the authorization check and a chat write.
 func lockAccess(ctx context.Context, tx *sql.Tx, a access, send bool) (string, error) {
-	lock := " FOR SHARE"
+	lock := projects.ProjectShareLock
 	if send {
-		lock = " FOR UPDATE"
+		lock = projects.ProjectWriteLock
 	}
-	var id string
-	err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id = $1 AND deleted_at IS NULL`+lock, a.project).Scan(&id)
-	if err != nil {
-		return "", notFound(err)
-	}
-	var role string
-	var restricted bool
-	err = tx.QueryRowContext(ctx, `
-		SELECT m.role, EXISTS (
-		    SELECT 1 FROM syntrofic_tex.project_legacy_members l
-		    WHERE l.project_id = m.project_id AND l.user_id = m.user_id
-		)
-		FROM syntrofic_tex.project_members m
-		WHERE m.project_id = $1 AND m.user_id = $2
-		AND syntrofic_tex.project_membership_active(m.project_id,m.user_id) FOR SHARE`, a.project, a.user).Scan(&role, &restricted)
-	if err != nil {
-		return "", notFound(err)
-	}
-	if restricted {
-		return "", projects.ErrForbidden
-	}
-	return role, nil
+	return projects.AuthorizeProjectTx(ctx, tx, a.project, a.user, projects.AccessOptions{
+		LockProject:        lock,
+		LockMember:         true,
+		ForbidLegacyMember: true,
+		NonMemberErr:       projects.ErrNotFound,
+		LegacyMemberErr:    projects.ErrForbidden,
+	})
 }
 
 func readMessages(ctx context.Context, tx *sql.Tx, project string, limit int, before *int64) ([]message, error) {

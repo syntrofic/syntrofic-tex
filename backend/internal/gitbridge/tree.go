@@ -6,14 +6,12 @@ import (
 	"io"
 	"sort"
 	"strings"
-	"unicode"
-	"unicode/utf16"
-	"unicode/utf8"
 
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/plumbing/storer"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/pathutil"
 )
 
 const (
@@ -115,9 +113,7 @@ func validPath(parts []string) bool {
 }
 
 func validPathComponent(name string) bool {
-	return name != "" && name != "." && name != ".." && strings.TrimSpace(name) != "" &&
-		len(name) <= 255 && utf8.ValidString(name) && len(utf16.Encode([]rune(name))) < 150 &&
-		!strings.EqualFold(strings.TrimRight(name, ". "), ".git") && !strings.ContainsAny(name, "/\\") && strings.IndexFunc(name, unicode.IsControl) < 0
+	return pathutil.ValidEntryName(name) && !strings.EqualFold(strings.TrimRight(name, ". "), ".git")
 }
 
 func walkTree(store storer.EncodedObjectStorer, hash plumbing.Hash, visit func(string, object.TreeEntry) error) error {

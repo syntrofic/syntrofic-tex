@@ -13,10 +13,10 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/pathutil"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -133,13 +133,11 @@ func validFolder(folder remoteEntry) bool {
 }
 
 func safePath(filename string) bool {
-	if filename == "" || len(filename) > 4096 || strings.HasPrefix(filename, "/") ||
-		path.Clean(filename) != filename || strings.Contains(filename, "\\") {
+	if !pathutil.ValidRelativePath(filename) {
 		return false
 	}
 	for _, component := range strings.Split(filename, "/") {
-		if component == "." || component == ".." || strings.TrimSpace(component) == "" || len(component) > 255 ||
-			strings.IndexFunc(component, unicode.IsControl) >= 0 {
+		if strings.TrimSpace(component) == "" {
 			return false
 		}
 	}

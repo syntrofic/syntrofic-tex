@@ -21,7 +21,7 @@ import (
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/reviewhistory"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
 )
 
 var hashPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)

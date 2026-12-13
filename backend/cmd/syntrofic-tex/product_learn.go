@@ -7,7 +7,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/syntrofic/syntrofic-tex/backend/internal/learn"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/webpages"
 )
 
@@ -23,7 +22,7 @@ func registerLearnPages(router *http.ServeMux, pages *webpages.Service, fetch fu
 			return fmt.Errorf("SYNTROFIC_TEX_LEARN_CACHE_AGE must be a positive duration")
 		}
 	}
-	wiki, err := learn.New(learn.Config{
+	wiki, err := webpages.NewLearnWiki(webpages.LearnConfig{
 		BaseURL: os.Getenv("SYNTROFIC_TEX_LEARN_URL"), CacheDir: os.Getenv("SYNTROFIC_TEX_LEARN_CACHE_DIR"),
 		CacheAge: age, Fetch: fetch,
 	})

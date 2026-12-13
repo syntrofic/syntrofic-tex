@@ -18,7 +18,7 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/reviewhistory"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
 )
 
 const maxMessageBytes = 32 << 10
@@ -100,21 +100,22 @@ func (s *Service) handle(write bool, next handler) http.HandlerFunc {
 }
 
 func authorize(ctx context.Context, tx *sql.Tx, project, user string, write bool) (string, error) {
+	lock := projects.ProjectNoLock
 	if write {
-		var locked string
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM syntrofic_tex.projects WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, project).Scan(&locked); err != nil {
-			return "", missing(err)
+		lock = projects.ProjectWriteLock
+	}
+	role, err := projects.AuthorizeProjectTx(ctx, tx, project, user, projects.AccessOptions{
+		LockProject:        lock,
+		LockMember:         write,
+		ForbidLegacyMember: true,
+		NonMemberErr:       projects.ErrNotFound,
+		LegacyMemberErr:    projects.ErrNotFound,
+	})
+	if err != nil {
+		if errors.Is(err, projects.ErrForbidden) {
+			return "", projects.ErrNotFound
 		}
-	}
-	query := `SELECT m.role FROM syntrofic_tex.project_members m WHERE m.project_id = $1 AND m.user_id = $2
-		AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
-		AND NOT EXISTS (SELECT 1 FROM syntrofic_tex.project_legacy_members l WHERE (l.project_id, l.user_id) = (m.project_id, m.user_id))`
-	if write {
-		query += " FOR SHARE"
-	}
-	var role string
-	if err := tx.QueryRowContext(ctx, query, project, user).Scan(&role); err != nil {
-		return "", missing(err)
+		return "", err
 	}
 	if write && role == "readOnly" {
 		return "", projects.ErrForbidden

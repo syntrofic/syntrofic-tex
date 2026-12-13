@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/secretbox"
 )
 
@@ -79,15 +80,7 @@ func New(db *sql.DB, projects ProjectBackend, cfg Config) (*Service, error) {
 	if err := os.MkdirAll(cache, 0700); err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	if cfg.HTTPClient != nil {
-		copied := *cfg.HTTPClient
-		if copied.Timeout == 0 {
-			copied.Timeout = 45 * time.Second
-		}
-		copied.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client = &copied
-	}
+	client := integrations.NoRedirectClient(cfg.HTTPClient, 45*time.Second)
 	s := &Service{db: db, cache: cache, projects: projects, cipher: seal, providers: map[string]*provider{}, http: client}
 	for _, config := range cfg.Providers {
 		if s.providers[config.Name] != nil {

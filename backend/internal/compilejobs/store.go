@@ -322,12 +322,10 @@ func (s *Service) clearPreview(ctx context.Context, userID, projectID string) er
 }
 
 func lockMembership(ctx context.Context, tx *sql.Tx, userID, projectID string) error {
-	var role string
-	err := tx.QueryRowContext(ctx, `
-		SELECT role FROM syntrofic_tex.project_members
-		WHERE project_id = $1 AND user_id = $2
-		AND syntrofic_tex.project_membership_active(project_id,user_id) FOR SHARE`, projectID, userID).Scan(&role)
-	if errors.Is(err, sql.ErrNoRows) {
+	_, err := projects.AuthorizeProjectTx(ctx, tx, projectID, userID, projects.AccessOptions{
+		LockMember: true,
+	})
+	if errors.Is(err, projects.ErrNotFound) {
 		return projects.ErrForbidden
 	}
 	return err

@@ -117,11 +117,11 @@ func TestEditorDetachRoutesAndTagDashboardCoexist(t *testing.T) {
 	}
 	const editorShell = `<html><head><meta name="ol-detachRole" data-type="string" {{ if .DetachRole }}content="{{ .DetachRole }}"{{ end }}></head><body>{{ .Project.ID }}</body></html>`
 	for name, data := range map[string]string{
-		"project-list.gohtml":            testShell,
-		"editor.gohtml":                  editorShell,
-		"editor-guest.gohtml":            editorShell,
-		"public/manifest.json":           "{}",
-		"public/socket.io/socket.io.js":  "// socket",
+		"project-list.gohtml":           testShell,
+		"editor.gohtml":                 editorShell,
+		"editor-guest.gohtml":           editorShell,
+		"public/manifest.json":          "{}",
+		"public/socket.io/socket.io.js": "// socket",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
 			t.Fatal(err)

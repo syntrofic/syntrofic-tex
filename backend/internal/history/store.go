@@ -7,10 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"path"
-	"strings"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/pathutil"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -90,30 +89,29 @@ func projectTransaction(ctx context.Context, db *sql.DB, project, userID string,
 	if err != nil {
 		return nil, access, err
 	}
-
-	query := `SELECT revision, name FROM syntrofic_tex.projects WHERE id = $1 AND deleted_at IS NULL`
+	lock := projects.ProjectNoLock
 	if write {
-		query += ` FOR UPDATE`
+		lock = projects.ProjectWriteLock
 	}
-	if err := tx.QueryRowContext(ctx, query, project).Scan(&access.version, &access.name); err != nil {
+	role, err := projects.AuthorizeProjectTx(ctx, tx, project, userID, projects.AccessOptions{
+		LockProject:        lock,
+		LockMember:         write,
+		ForbidLegacyMember: true,
+		NonMemberErr:       projects.ErrNotFound,
+		LegacyMemberErr:    projects.ErrNotFound,
+	})
+	if err != nil {
 		tx.Rollback()
 		return nil, access, normalizeMissing(err)
 	}
-	query = `SELECT m.role FROM syntrofic_tex.project_members m WHERE m.project_id = $1 AND m.user_id = $2
-		AND syntrofic_tex.project_membership_active(m.project_id,m.user_id)
-		AND NOT EXISTS (
-		    SELECT 1 FROM syntrofic_tex.project_legacy_members l
-		     WHERE (l.project_id, l.user_id) = (m.project_id, m.user_id)
-		)`
-	if write {
-		query += ` FOR SHARE`
-	}
-	if err := tx.QueryRowContext(ctx, query, project, userID).Scan(&access.role); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT revision, name FROM syntrofic_tex.projects WHERE id = $1 AND deleted_at IS NULL`, project).
+		Scan(&access.version, &access.name); err != nil {
 		tx.Rollback()
 		return nil, access, normalizeMissing(err)
 	}
 	access.id = project
 	access.userID = userID
+	access.role = role
 	return tx, access, nil
 }
 
@@ -246,8 +244,7 @@ func newID() string {
 }
 
 func validPath(value string) bool {
-	return value != "." && !strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "../") &&
-		!strings.ContainsAny(value, "\\\x00") && path.Clean(value) == value
+	return pathutil.ValidRelativePath(value)
 }
 
 func canReview(role string) bool {

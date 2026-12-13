@@ -1,4 +1,4 @@
-package errorassistant
+package workbench
 
 import (
 	"context"
@@ -24,7 +24,7 @@ func TestFixErrorStreamsOnlyMatchingSuggestions(t *testing.T) {
 		}
 		return snapshot, nil
 	}
-	gateway := Gateway{
+	gateway := ErrorAssistantGateway{
 		Configured: func() bool { return true },
 		CanUse:     func(context.Context, string) (bool, error) { return true, nil },
 		Remaining:  func(context.Context, string) (int64, int, bool, error) { return 30, 60, true, nil },
@@ -39,7 +39,7 @@ func TestFixErrorStreamsOnlyMatchingSuggestions(t *testing.T) {
 			return emit("", json.RawMessage(`{"path":"./论文/main.tex","startLine":2,"oldText":"\\begni{document}","newText":"\\begin{document}"}`))
 		},
 	}
-	service := New(source, gateway)
+	service := NewErrorAssistant(source, gateway)
 	request := httptest.NewRequest("POST", "/project/current/ai/fix-error",
 		strings.NewReader(`{"entry":{"file":"compile/论文/main.tex","line":2,"level":"error","raw":"Undefined control sequence"}}`))
 	request.SetPathValue("projectID", "current")
@@ -64,12 +64,12 @@ func TestFixErrorStreamsOnlyMatchingSuggestions(t *testing.T) {
 }
 
 func TestFixErrorStopsBeforeGatewayForInvalidAccessAndQuota(t *testing.T) {
-	service := New(func(_ context.Context, user, project string) (projects.Snapshot, error) {
+	service := NewErrorAssistant(func(_ context.Context, user, project string) (projects.Snapshot, error) {
 		if user == "owner" {
 			return projects.Snapshot{Files: []projects.SnapshotFile{{Path: "main.tex", Kind: "doc"}}}, nil
 		}
 		return projects.Snapshot{}, projects.ErrForbidden
-	}, Gateway{
+	}, ErrorAssistantGateway{
 		Configured: func() bool { return true },
 		CanUse:     func(context.Context, string) (bool, error) { return true, nil },
 		Remaining:  func(context.Context, string) (int64, int, bool, error) { return 0, 20, true, nil },
@@ -121,12 +121,14 @@ func TestDescribeLargeFileWithoutLineAndRelocateFix(t *testing.T) {
 }
 
 func TestFixErrorFailsOpenWhenQuotaCheckErrors(t *testing.T) {
-	service := New(func(context.Context, string, string) (projects.Snapshot, error) {
+	service := NewErrorAssistant(func(context.Context, string, string) (projects.Snapshot, error) {
 		return projects.Snapshot{Files: []projects.SnapshotFile{{Path: "main.tex", Kind: "doc", Content: []byte("ok\n")}}}, nil
-	}, Gateway{
+	}, ErrorAssistantGateway{
 		Configured: func() bool { return true },
 		CanUse:     func(context.Context, string) (bool, error) { return true, nil },
-		Remaining:  func(context.Context, string) (int64, int, bool, error) { return 0, 0, false, errors.New("db hiccup") },
+		Remaining: func(context.Context, string) (int64, int, bool, error) {
+			return 0, 0, false, errors.New("db hiccup")
+		},
 		Stream: func(_ context.Context, _, _, _ string, _ Tool, emit func(string, json.RawMessage) error) error {
 			return emit("Looks fine.", nil)
 		},

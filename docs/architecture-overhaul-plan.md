@@ -315,25 +315,25 @@ sequenceDiagram
 
 #### 改造任务清单
 
-- [ ] **6.1 统一基础校验、事务模板与 `AuthorizeProjectTx` 守卫**
+- [x] **6.1 统一基础校验、事务模板与 `AuthorizeProjectTx` 守卫**
   - **唯一相对路径真源 (`internal/pathutil` 或 `objectid` 同级零依赖叶包)**：合并 `compilejobs.validRelativePath`、`dropboxsync.safePath`、`texexec.validPath`、`history.validPath`、`projects.validEntryName/archivePath` 等 6 套重复逻辑。
   - **统一事务模板 (`WithTx[T]` / `WithReadTx[T]`)**：用 Go 泛型替代全仓 `70` 处手写 `BeginTx + defer tx.Rollback() + if err != nil { return } + tx.Commit()` 样板。
   - **统一项目鉴权守卫 (`projects.AuthorizeProjectTx` / `ModifyProject`)**：收口分布于 `compilejobs`、`collaboration`、`annotations`、`history`、`chat`、`notifications`、`dropboxsync` 等 10+ 包的 `40` 处手写 `project_membership_active` / `project_legacy_members` / `FOR SHARE` 查询，保证角色校验与封禁拦截全局一致。
 
-- [ ] **6.2 统一树快照模型与声明式批量引擎 `ApplyTreePatchTx` (`projects/patch.go`)**
+- [x] **6.2 统一树快照模型与声明式批量引擎 `ApplyTreePatchTx` (`projects/patch.go`)**
   - 为 `ImportZIP`、[clone.go](file:///Users/fengyuchen/Desktop/tex/backend/internal/projects/clone.go)、`Template Instantiate`、[git_apply.go](file:///Users/fengyuchen/Desktop/tex/backend/internal/projects/git_apply.go)、`SyncTree`（RemoteGit/Dropbox）和 [restore.go](file:///Users/fengyuchen/Desktop/tex/backend/internal/history/restore.go) 抽取唯一的批量树操作原语 `ApplyTreePatchTx`：
     - 先在内存完成完整树合法性、容量上限、路径冲突和差异规划；
     - 在单一事务内利用 PostgreSQL **`unnest($1::text[], ...)`** 批量执行 `DELETE`、`INSERT project_entries`、`INSERT project_attachments`、`UPDATE`，替代当前逐文件循环单条 SQL（含百个文件的大项目 ZIP 导入或克隆从数百次网络 RTT 缩减至 **3–4 条批量 SQL**！）；
     - 自动收集并统一发布规范化的 `reciveNewFolder`/`reciveNewDoc`/`reciveNewFile`/`removeEntity` Socket.IO 事件。
   - 整理 `internal/projects` 内部的 `36` 个碎片文件，按职责合并高内聚文件（核心模型与鉴权、批量树操作与快照、分享/邀请/访客门禁子层、Git & 远端同步契约），文件数压减至 **`~14` 个**。
 
-- [ ] **6.3 合并外部同步与 OAuth 基础设施 (`internal/integrations`)**
+- [x] **6.3 合并外部同步与 OAuth 基础设施 (`internal/integrations`)**
   - 提取 `remotesync` (`2,001` LOC)、`dropboxsync` (`1,484` LOC) 与 `references` (`1,279` LOC) 之间的高度重合层至 `backend/internal/integrations`：
     - `oauthlink`：统一 OAuth `pending` 状态表操作、`secretbox` Token 加密存取、并发刷新锁（`lockAccount`）、解绑审计与重定向错误页映射；
     - `treesync`：统一 GitHub / GitLab / Gitea 与 Dropbox 共用的标准化相对路径映射、基线哈希对比、三路差异规划与冲突保留逻辑，各接入方仅保留几十到两百行纯 HTTP/Git 协议适配器。
   - 预计该领域净减 **`~1,800+` 行**。
 
-- [ ] **6.4 微型包按 DAG 边界内聚并同步更新 `docs/architecture.md`**
+- [x] **6.4 微型包按 DAG 边界内聚并同步更新 `docs/architecture.md`**
   - 在严守严格有向无环图（零循环依赖）的前提下收敛过度拆碎的微包：
     - `internal/errorassistant` (`292` LOC) 并入 `internal/workbench`；
     - `internal/reviewhistory` (`231` LOC) 并入 `internal/collaboration/reviewhistory`；

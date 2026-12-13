@@ -3,16 +3,14 @@ package webpages
 import (
 	"errors"
 	"net/http"
-
-	"github.com/syntrofic/syntrofic-tex/backend/internal/learn"
 )
 
 type learnPage struct {
 	pageData
-	Article learn.Article
+	Article LearnArticle
 }
 
-func (s *Service) RegisterLearn(mux *http.ServeMux, wiki *learn.Service) error {
+func (s *Service) RegisterLearn(mux *http.ServeMux, wiki *LearnWiki) error {
 	member, err := loadTemplate(s.artifacts, "learn.gohtml", learnPage{})
 	if err != nil {
 		return err
@@ -25,11 +23,11 @@ func (s *Service) RegisterLearn(mux *http.ServeMux, wiki *learn.Service) error {
 	show := func(w http.ResponseWriter, r *http.Request) {
 		article, err := wiki.Load(r.Context(), r.URL.Path)
 		switch {
-		case errors.Is(err, learn.ErrNotFound):
+		case errors.Is(err, ErrLearnNotFound):
 			http.NotFound(w, r)
 			return
 		case err != nil:
-			http.Error(w, learn.ErrUnavailable.Error(), http.StatusServiceUnavailable)
+			http.Error(w, ErrLearnUnavailable.Error(), http.StatusServiceUnavailable)
 			return
 		}
 		page, tmpl := s.publicPage(r), guest

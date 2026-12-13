@@ -152,7 +152,7 @@ func TestBuiltInvitationsInBrowser(t *testing.T) {
 		"project": project.ID, "legacyProject": legacyProject.ID, "projectName": projectName,
 		"recipient": recipient, "viewer": viewer,
 		"share": base + "/share#" + link.Token, "privateShare": legacyBase + "/share#" + link.Token,
-		"invite": base + "/invite/token/" + invite,
+		"invite":  base + "/invite/token/" + invite,
 		"invalid": base + "/invite/token/invalid", "legacyUser": legacyUser,
 		"legacyReader": "/read/" + original.ReadOnly, "legacyEditor": "/" + original.ReadAndWrite,
 	})

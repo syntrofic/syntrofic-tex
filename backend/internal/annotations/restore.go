@@ -9,7 +9,7 @@ import (
 	"github.com/Deln0r/ygo"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/anchors"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/tracked"
-	"github.com/syntrofic/syntrofic-tex/backend/internal/reviewhistory"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/collaboration/reviewhistory"
 )
 
 // RestoreDocument attaches the historical ranges to a new document in the

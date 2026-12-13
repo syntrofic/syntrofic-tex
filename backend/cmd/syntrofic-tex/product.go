@@ -287,7 +287,7 @@ func (a *productApp) initIntegrations() error {
 		return fmt.Errorf("configure AI workbench: %w", err)
 	}
 	a.ai.Register(a.router)
-	registerErrorAssistant(a.router, a.db, a.projectService, a.ai)
+	a.ai.RegisterErrorAssistant(a.router, a.projectService.SnapshotForWordCount)
 	a.canUseWorkbench = func(ctx context.Context, user string) (bool, error) {
 		if !a.ai.Configured() {
 			return false, nil

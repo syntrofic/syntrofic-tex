@@ -1,4 +1,4 @@
-package errorassistant
+package workbench
 
 import (
 	"context"
@@ -15,17 +15,13 @@ import (
 	"unicode"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
 const instructions = `Diagnose one LaTeX compiler error using the numbered source. Give one short sentence and, if there is a precise remedy, call propose_fix on the smallest block of consecutive lines. Copy oldText exactly from the source without its line numbers. Preserve unrelated content and formatting. If the context does not establish a fix, explain that in one sentence.`
 
 const maxPromptSource = 192 << 10
-
-type Tool struct {
-	Name, Description string
-	Parameters        json.RawMessage
-}
 
 var fixTool = Tool{
 	Name: "propose_fix", Description: "Propose a replacement for consecutive lines of the source file.",
@@ -42,7 +38,7 @@ var fixTool = Tool{
 	}`),
 }
 
-type Gateway struct {
+type ErrorAssistantGateway struct {
 	Configured       func() bool
 	CanUse           func(context.Context, string) (bool, error)
 	Remaining        func(context.Context, string) (remaining int64, reset int, metered bool, err error)
@@ -50,16 +46,16 @@ type Gateway struct {
 	Stream           func(context.Context, string, string, string, Tool, func(text string, proposal json.RawMessage) error) error
 }
 
-type Service struct {
+type ErrorAssistant struct {
 	project func(context.Context, string, string) (projects.Snapshot, error)
-	gateway Gateway
+	gateway ErrorAssistantGateway
 }
 
-func New(source func(context.Context, string, string) (projects.Snapshot, error), gateway Gateway) *Service {
-	return &Service{project: source, gateway: gateway}
+func NewErrorAssistant(source func(context.Context, string, string) (projects.Snapshot, error), gateway ErrorAssistantGateway) *ErrorAssistant {
+	return &ErrorAssistant{project: source, gateway: gateway}
 }
 
-func (s *Service) Register(mux *http.ServeMux) {
+func (s *ErrorAssistant) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /project/{projectID}/ai/fix-error", func(w http.ResponseWriter, r *http.Request) {
 		user, signedIn := auth.UserID(r.Context())
 		if !signedIn {
@@ -86,7 +82,7 @@ type suggestion struct {
 	NewText   string `json:"newText"`
 }
 
-func (s *Service) fix(w http.ResponseWriter, r *http.Request, user string) {
+func (s *ErrorAssistant) fix(w http.ResponseWriter, r *http.Request, user string) {
 	if !s.gateway.Configured() {
 		respondError(w, http.StatusForbidden, "ai_not_configured")
 		return
@@ -289,4 +285,32 @@ func describe(entry compileEntry, filename string, lines []string) string {
 	}
 	appendRows(start, min(len(lines), row+61))
 	return prompt.String()
+}
+
+// RegisterErrorAssistant exposes the single-click LaTeX error fixer endpoint on
+// mux using the workbench gateway, quota checks, and audit trail.
+func (s *Service) RegisterErrorAssistant(mux *http.ServeMux, source func(context.Context, string, string) (projects.Snapshot, error)) {
+	NewErrorAssistant(source, ErrorAssistantGateway{
+		Configured: s.Configured,
+		Remaining:  s.Remaining,
+		AuditQuotaBreach: func(ctx context.Context, userID, email string) {
+			_ = postgres.RecordAudit(ctx, s.db, "user", userID, "ai-quota-breach", userID, email, auth.ClientIPFromContext(ctx), map[string]string{"tool": "error-assistant"})
+		},
+		CanUse: func(ctx context.Context, user string) (bool, error) {
+			access, err := s.Access(ctx, user)
+			return access.ErrorAssistant, err
+		},
+		Stream: func(ctx context.Context, user, system, prompt string, tool Tool, emit func(string, json.RawMessage) error) error {
+			return s.StreamPrompt(ctx, user, system, prompt, []Tool{tool}, func(event Event) error {
+				switch {
+				case event.Type == "text-delta":
+					return emit(event.Text, nil)
+				case event.Type == "tool-call" && event.ToolName == tool.Name:
+					return emit("", event.Input)
+				default:
+					return nil
+				}
+			})
+		},
+	}).Register(mux)
 }

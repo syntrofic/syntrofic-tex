@@ -1,4 +1,4 @@
-package learn
+package webpages
 
 import (
 	"context"
@@ -36,8 +36,8 @@ func TestArticleCacheAndSafeMarkup(t *testing.T) {
 		}
 		return json.Marshal(map[string]any{"parse": map[string]any{"title": title, "text": map[string]string{"*": markup}}})
 	}
-	cfg := Config{BaseURL: "https://wiki.example", CacheDir: cache, Fetch: fetch}
-	wiki, err := New(cfg)
+	cfg := LearnConfig{BaseURL: "https://wiki.example", CacheDir: cache, Fetch: fetch}
+	wiki, err := NewLearnWiki(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestArticleCacheAndSafeMarkup(t *testing.T) {
 	if len(requested) != 2 || requested[0] != "Kb/Working with figures" || requested[1] != "Contents" {
 		t.Fatalf("incorrect wiki page mapping: %v", requested)
 	}
-	if _, err := wiki.Load(t.Context(), "/learn/latex/Unknown"); !errors.Is(err, ErrNotFound) {
+	if _, err := wiki.Load(t.Context(), "/learn/latex/Unknown"); !errors.Is(err, ErrLearnNotFound) {
 		t.Fatalf("missing article result: %v", err)
 	}
 	files, err := filepath.Glob(filepath.Join(cache, "*.json"))
@@ -72,7 +72,7 @@ func TestArticleCacheAndSafeMarkup(t *testing.T) {
 		}
 	}
 	cfg.Fetch = func(context.Context, string, int64) ([]byte, error) { return nil, errors.New("offline") }
-	restarted, err := New(cfg)
+	restarted, err := NewLearnWiki(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,11 +94,11 @@ func TestArticleCacheAndSafeMarkup(t *testing.T) {
 		}
 		return json.Marshal(map[string]any{"parse": map[string]any{"title": "Contents", "text": map[string]string{"*": "<p>Contents</p>"}}})
 	}
-	deleted, err := New(cfg)
+	deleted, err := NewLearnWiki(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := deleted.Load(t.Context(), "/learn/how-to/Working_with_figures"); !errors.Is(err, ErrNotFound) {
+	if _, err := deleted.Load(t.Context(), "/learn/how-to/Working_with_figures"); !errors.Is(err, ErrLearnNotFound) {
 		t.Fatalf("deleted upstream article still served from stale cache: %v", err)
 	}
 }
@@ -129,7 +129,7 @@ func TestLoopbackPinnedOriginFetchAndRichMediaRewrite(t *testing.T) {
 	defer wikiServer.Close()
 	selfURL = wikiServer.URL
 
-	wiki, err := New(Config{BaseURL: wikiServer.URL, CacheDir: t.TempDir()})
+	wiki, err := NewLearnWiki(LearnConfig{BaseURL: wikiServer.URL, CacheDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestLoopbackPinnedOriginFetchAndRichMediaRewrite(t *testing.T) {
 			t.Fatalf("missing rewritten media URL %q in %s", want, article.Body)
 		}
 	}
-	if _, err := wiki.Load(t.Context(), "/learn/latex/CrossOrigin"); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("cross-origin redirect from pinned wiki returned %v, want ErrUnavailable", err)
+	if _, err := wiki.Load(t.Context(), "/learn/latex/CrossOrigin"); !errors.Is(err, ErrLearnUnavailable) {
+		t.Fatalf("cross-origin redirect from pinned wiki returned %v, want ErrLearnUnavailable", err)
 	}
 }

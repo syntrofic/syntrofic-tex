@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
 	"golang.org/x/oauth2"
 )
 
@@ -72,11 +73,10 @@ func newProvider(public *url.URL, cfg ProviderConfig) (*provider, error) {
 		}
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.Proxy = http.ProxyURL(proxy)
-		p.httpClient = &http.Client{
-			Timeout:       45 * time.Second,
-			Transport:     transport,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
+		p.httpClient = integrations.NoRedirectClient(&http.Client{
+			Timeout:   45 * time.Second,
+			Transport: transport,
+		}, 45*time.Second)
 	}
 	p.oauth.ClientID, p.oauth.ClientSecret = cfg.ClientID, cfg.ClientSecret
 	p.oauth.RedirectURL = public.JoinPath("user", p.name+"-sync", "oauth2", "callback").String()

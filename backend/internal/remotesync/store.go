@@ -2,16 +2,11 @@ package remotesync
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"database/sql/driver"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
 	"golang.org/x/oauth2"
 )
 
@@ -20,30 +15,22 @@ type credential struct {
 	Login string       `json:"login"`
 }
 
-func secureValue() (string, error) {
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
-}
-
 func (s *Service) startOAuth(ctx context.Context, p *provider, user, session string) (string, error) {
 	if session == "" {
 		return "", gitbridge.ErrForbidden
 	}
-	state, err := secureValue()
+	state, err := integrations.Nonce(32)
 	if err != nil {
 		return "", err
 	}
-	verifier, err := secureValue()
+	verifier, err := integrations.Nonce(32)
 	if err != nil {
 		return "", err
 	}
-	stateHash, sessionHash := sha256.Sum256([]byte(state)), sha256.Sum256([]byte(session))
+	stateHash, sessionHash := integrations.SHA256Bytes(state), integrations.SHA256Bytes(session)
 	_, err = s.db.ExecContext(ctx, `WITH expired AS (DELETE FROM syntrofic_tex.remote_git_authorizations WHERE expires_at <= CURRENT_TIMESTAMP)
 	INSERT INTO syntrofic_tex.remote_git_authorizations (state_hash,provider,user_id,session_hash,verifier,expires_at)
-	VALUES ($1,$2,$3,$4,$5,CURRENT_TIMESTAMP+interval '10 minutes')`, stateHash[:], p.name, user, sessionHash[:], verifier)
+	VALUES ($1,$2,$3,$4,$5,CURRENT_TIMESTAMP+interval '10 minutes')`, stateHash, p.name, user, sessionHash, verifier)
 	if err != nil {
 		return "", err
 	}
@@ -54,10 +41,10 @@ func (s *Service) completeOAuth(ctx context.Context, p *provider, user, session,
 	if session == "" || state == "" || code == "" || len(code) > 2048 {
 		return gitbridge.ErrForbidden
 	}
-	stateHash, sessionHash := sha256.Sum256([]byte(state)), sha256.Sum256([]byte(session))
+	stateHash, sessionHash := integrations.SHA256Bytes(state), integrations.SHA256Bytes(session)
 	var verifier string
 	err := s.db.QueryRowContext(ctx, `DELETE FROM syntrofic_tex.remote_git_authorizations WHERE state_hash=$1 AND provider=$2
-	AND user_id=$3 AND session_hash=$4 AND expires_at>CURRENT_TIMESTAMP RETURNING verifier`, stateHash[:], p.name, user, sessionHash[:]).Scan(&verifier)
+	AND user_id=$3 AND session_hash=$4 AND expires_at>CURRENT_TIMESTAMP RETURNING verifier`, stateHash, p.name, user, sessionHash).Scan(&verifier)
 	if errors.Is(err, sql.ErrNoRows) {
 		return gitbridge.ErrForbidden
 	}
@@ -83,11 +70,10 @@ type querySQL interface {
 }
 
 func (s *Service) storeToken(ctx context.Context, db execSQL, p, user string, creds credential) error {
-	raw, err := json.Marshal(creds)
+	sealed, err := integrations.SealJSON(s.cipher, p+"\x00"+user, creds)
 	if err != nil {
 		return err
 	}
-	sealed := s.cipher.Seal(raw, []byte(p+"\x00"+user))
 	_, err = db.ExecContext(ctx, `INSERT INTO syntrofic_tex.remote_git_credentials (provider,user_id,sealed) VALUES ($1,$2,$3)
 	ON CONFLICT (provider,user_id) DO UPDATE SET sealed=EXCLUDED.sealed`, p, user, sealed)
 	return err
@@ -107,12 +93,9 @@ func (s *Service) readToken(ctx context.Context, db querySQL, p, user string, lo
 	if err != nil {
 		return result, err
 	}
-	plaintext, err := s.cipher.Open(sealed, []byte(p+"\x00"+user))
-	if err != nil {
-		return result, errUnauthenticated
-	}
-	if json.Unmarshal(plaintext, &result) != nil || result.Login == "" {
-		return result, errUnauthenticated
+	result, err = integrations.OpenJSON[credential](s.cipher, p+"\x00"+user, sealed)
+	if err != nil || result.Login == "" {
+		return credential{}, errUnauthenticated
 	}
 	return result, nil
 }
@@ -201,22 +184,5 @@ func (s *Service) lock(ctx context.Context, provider, id string) (func(), error)
 }
 
 func lockProject(ctx context.Context, db *sql.DB, provider, id string) (func(), error) {
-	lease, err := db.Conn(ctx)
-	if err != nil {
-		return nil, err
-	}
-	key := provider + ":" + id
-	if _, err := lease.ExecContext(ctx, `SELECT pg_advisory_lock(hashtextextended($1,350709))`, key); err != nil {
-		_ = lease.Raw(func(any) error { return driver.ErrBadConn })
-		_ = lease.Close()
-		return nil, err
-	}
-	return func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, err := lease.ExecContext(cleanup, `SELECT pg_advisory_unlock(hashtextextended($1,350709))`, key); err != nil {
-			_ = lease.Raw(func(any) error { return driver.ErrBadConn })
-		}
-		_ = lease.Close()
-	}, nil
+	return integrations.AcquireAdvisoryLock(ctx, db, provider+":"+id, 350709)
 }

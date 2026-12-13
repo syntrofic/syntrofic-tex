@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
 )
 
 type importRequest struct {
@@ -343,7 +344,7 @@ func (s *Service) merge(ctx context.Context, p *provider, project, user, message
 			if err != nil {
 				return state, err
 			}
-			accepted = sameTree(conflictFiles, upstream)
+			accepted = integrations.SameTree(conflictFiles, upstream)
 		}
 		if !accepted {
 			accepted, err = s.mergedPull(ctx, p, creds.Token.AccessToken, state)
@@ -378,12 +379,12 @@ func (s *Service) merge(ctx context.Context, p *provider, project, user, message
 			return state, err
 		}
 	}
-	files, clean := mergeTree(baseFiles, snapshot.Files, upstream)
+	files, clean := integrations.MergeTree(baseFiles, snapshot.Files, upstream)
 	if !clean {
 		conflictBranch := "overleaf-" + time.Now().UTC().Format("2006-01-02-150405")
 		branchFiles, branchParent := snapshot.Files, base
 		if base.IsZero() || !linear {
-			branchFiles, branchParent = replayProjectEdits(baseFiles, snapshot.Files, upstream), head
+			branchFiles, branchParent = integrations.ReplayProjectEdits(baseFiles, snapshot.Files, upstream), head
 		}
 		conflict, err := remote.create(branchFiles, branchParent, snapshot, message)
 		if err != nil {
@@ -395,9 +396,9 @@ func (s *Service) merge(ctx context.Context, p *provider, project, user, message
 		state.Status, state.ConflictBranch, state.ConflictCommit, state.ConflictRevision = "conflict", &conflictBranch, conflict.String(), snapshot.Revision
 		return state, s.finish(ctx, p, project, user, snapshot.Revision, nil, state)
 	}
-	if head.IsZero() || !sameTree(upstream, files) {
+	if head.IsZero() || !integrations.SameTree(upstream, files) {
 		var candidate plumbing.Hash
-		if linear && !base.IsZero() && base != head && !sameTree(baseFiles, snapshot.Files) {
+		if linear && !base.IsZero() && base != head && !integrations.SameTree(baseFiles, snapshot.Files) {
 			local, err := remote.create(snapshot.Files, base, snapshot, message)
 			if err != nil {
 				return state, err
@@ -417,7 +418,7 @@ func (s *Service) merge(ctx context.Context, p *provider, project, user, message
 		}
 		head = candidate
 	}
-	if sameTree(snapshot.Files, files) {
+	if integrations.SameTree(snapshot.Files, files) {
 		files = nil
 	}
 	state.Status, state.Commit, state.ConflictBranch, state.ConflictCommit, state.ConflictRevision = "clean", head.String(), nil, "", 0

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/integrations"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/secretbox"
 )
@@ -110,14 +111,7 @@ func New(db *sql.DB, projectService *projects.Service, config Config) (*Service,
 		}
 		return nil, errors.New("reference integrations need a public origin for OAuth callbacks")
 	}
-	client := &http.Client{}
-	if config.HTTPClient != nil {
-		*client = *config.HTTPClient
-	}
-	if client.Timeout == 0 {
-		client.Timeout = 15 * time.Second
-	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client := integrations.NoRedirectClient(config.HTTPClient, 15*time.Second)
 	if zotero {
 		s.providers[Zotero] = newZotero(client, config.Zotero, public+"/user/zotero/oauth/callback")
 	}

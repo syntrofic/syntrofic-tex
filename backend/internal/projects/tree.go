@@ -8,12 +8,16 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
-	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/pathutil"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
 
 type projectRecord struct {
@@ -25,14 +29,14 @@ type projectRecord struct {
 }
 
 type entry struct {
-	id, parentID, kind, name, body, asset       string
-	version                                     int64
-	created                                     time.Time
-	hash, contentType, imageObjectID            string
-	byteSize                                    sql.NullInt64
-	contentSHA256                               string
-	data                                        []byte
-	linked                                      *LinkedReference
+	id, parentID, kind, name, body, asset string
+	version                               int64
+	created                               time.Time
+	hash, contentType, imageObjectID      string
+	byteSize                              sql.NullInt64
+	contentSHA256                         string
+	data                                  []byte
+	linked                                *LinkedReference
 }
 
 type Document struct {
@@ -74,13 +78,7 @@ func invalidOwner(userID string) error {
 	return nil
 }
 
-func utf16Length(value string) int {
-	length := 0
-	for _, r := range value {
-		length += utf16.RuneLen(r)
-	}
-	return length
-}
+var utf16Length = pathutil.UTF16Len
 
 func projectName(name string) (string, error) {
 	name = strings.TrimSpace(name)
@@ -91,9 +89,7 @@ func projectName(name string) (string, error) {
 }
 
 func validEntryName(name string) bool {
-	return name != "" && strings.TrimSpace(name) != "" && name != "." && name != ".." &&
-		utf16Length(name) < 150 && len(name) <= 255 &&
-		!strings.ContainsAny(name, "/\\") && strings.IndexFunc(name, unicode.IsControl) < 0
+	return pathutil.ValidEntryName(name)
 }
 
 func editorRole(role string) bool {
@@ -305,4 +301,349 @@ func (s *Service) entities(ctx context.Context, userID, projectID string) ([]Ent
 		result = append(result, EntityPath{"/" + file.path, file.kind})
 	}
 	return result, tx.Commit()
+}
+
+type projectEventLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type treeEvents struct {
+	publish    func(context.Context, string, string, ...any)
+	replaceDoc func(context.Context, *sql.Tx, string, string, string, string) (UploadedDocument, error)
+	mu         sync.Mutex
+	locks      map[string]*projectEventLock
+}
+
+// ConfigureTreeEvents connects committed project mutations to the editor room.
+// Configure it before serving project requests.
+func (s *Service) ConfigureTreeEvents(publish func(context.Context, string, string, ...any)) {
+	s.tree.publish = publish
+}
+
+// ConfigureUploadDocumentWriter makes editor uploads join the same CRDT
+// transaction as live document edits. Configure it before serving requests.
+func (s *Service) ConfigureUploadDocumentWriter(replace func(context.Context, *sql.Tx, string, string, string, string) (UploadedDocument, error)) {
+	s.tree.replaceDoc = replace
+}
+
+// LockProjectEvents shares upload and WebSocket commit ordering.
+func (s *Service) LockProjectEvents(projectID string) func() {
+	return s.lockTree(projectID)
+}
+
+// Lock across commit and publish so one process sends dependent tree mutations
+// (such as creating a parent and moving a file into it) in commit order,
+// isolated per projectID so unrelated projects never contend.
+func (s *Service) lockTree(projectID string) func() {
+	s.tree.mu.Lock()
+	if s.tree.locks == nil {
+		s.tree.locks = make(map[string]*projectEventLock)
+	}
+	entry := s.tree.locks[projectID]
+	if entry == nil {
+		entry = &projectEventLock{}
+		s.tree.locks[projectID] = entry
+	}
+	entry.refs++
+	s.tree.mu.Unlock()
+
+	entry.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			s.tree.mu.Lock()
+			entry.refs--
+			if entry.refs == 0 {
+				delete(s.tree.locks, projectID)
+			}
+			s.tree.mu.Unlock()
+		})
+	}
+}
+
+func (s *Service) publishTree(ctx context.Context, projectID, event string, args ...any) {
+	if s.tree.publish == nil {
+		return
+	}
+	send, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	s.tree.publish(send, projectID, event, args...)
+}
+
+func (s *Service) publishSettings(ctx context.Context, projectID string, settings settingsRequest) {
+	events := []struct {
+		name  string
+		value *string
+	}{
+		{"projectNameUpdated", settings.Name},
+		{"compilerUpdated", settings.Compiler},
+		{"imageNameUpdated", settings.ImageName},
+		{"rootDocUpdated", settings.RootDocID},
+		{"mainBibliographyDocUpdated", settings.MainBibliographyDocID},
+		{"spellCheckLanguageUpdated", settings.SpellCheckLanguage},
+		{"referenceFormatUpdated", settings.ReferenceFormat},
+	}
+	for _, event := range events {
+		if event.value != nil {
+			s.publishTree(ctx, projectID, event.name, *event.value)
+		}
+	}
+	if settings.Png2PDF != nil {
+		s.publishTree(ctx, projectID, "png2pdfUpdated", *settings.Png2PDF)
+	}
+}
+
+var ErrTrackingDisabled = errors.New("Track changes is off for this project")
+
+func relativeTreePath(value string) ([]string, error) {
+	if len(value) > 4096 || !utf8.ValidString(value) {
+		return nil, ErrInvalid
+	}
+	parts := strings.Split(value, "/")
+	if len(parts) > maxImportDepth {
+		return nil, ErrInvalid
+	}
+	for _, part := range parts {
+		if !validEntryName(part) {
+			return nil, ErrInvalid
+		}
+	}
+	return parts, nil
+}
+
+func findPath(ctx context.Context, tx *sql.Tx, projectID, value string) (entry, error) {
+	parts, err := relativeTreePath(value)
+	if err != nil {
+		return entry{}, err
+	}
+	parent, err := folderID(ctx, tx, projectID, "")
+	if err != nil {
+		return entry{}, err
+	}
+	for i, part := range parts {
+		child, err := lookupUploadChild(ctx, tx, projectID, parent, part)
+		if err != nil {
+			return entry{}, err
+		}
+		if child.id == "" {
+			return entry{}, ErrNotFound
+		}
+		if i == len(parts)-1 {
+			return child, nil
+		}
+		if child.kind != "folder" {
+			return entry{}, ErrNotFound
+		}
+		parent = child.id
+	}
+	return entry{}, ErrInvalid
+}
+
+func (s *Service) ReadTextAtPath(ctx context.Context, userID, projectID, value string) (string, error) {
+	return postgres.WithReadTx(ctx, s.db, func(tx *sql.Tx) (string, error) {
+		if _, err := readRecord(ctx, tx, userID, projectID); err != nil {
+			return "", err
+		}
+		item, err := findPath(ctx, tx, projectID, value)
+		if err != nil {
+			return "", err
+		}
+		if item.kind != "doc" {
+			return "", ErrInvalid
+		}
+		var body string
+		err = tx.QueryRowContext(ctx, `SELECT body FROM syntrofic_tex.project_entries WHERE project_id=$1 AND id=$2`, projectID, item.id).Scan(&body)
+		return body, err
+	})
+}
+
+// TextReplacement materializes a live edit in the same transaction as the tree update.
+type TextReplacement func(context.Context, *sql.Tx, string, string, string, string, bool) (UploadedDocument, error)
+
+func (s *Service) WriteTextAtPath(ctx context.Context, userID, projectID, value string, create, track bool,
+	change func(string) (string, error), replace TextReplacement) error {
+	parts, err := relativeTreePath(value)
+	if err != nil {
+		return err
+	}
+	unlock := s.lockTree(projectID)
+	defer unlock()
+	var folders []uploadFolder
+	var previous, written entry
+	var replacement UploadedDocument
+	err = s.modify(ctx, userID, projectID, editorRole, func(tx *sql.Tx) error {
+		var err error
+		if _, err := tx.ExecContext(ctx, `SELECT set_config('syntrofic_tex.history_origin', '{"kind":"git-bridge"}', true)`); err != nil {
+			return err
+		}
+		if !create {
+			previous, err = findPath(ctx, tx, projectID, value)
+			if err != nil {
+				return err
+			}
+		} else {
+			parent, count, err := preparePathFolders(ctx, tx, projectID, parts[:len(parts)-1], &folders)
+			if err != nil {
+				return err
+			}
+			previous, err = lookupUploadChild(ctx, tx, projectID, parent, parts[len(parts)-1])
+			if err != nil {
+				return err
+			}
+			if previous.id == "" && count+len(folders) >= maxProjectEntries+1 {
+				return ErrLimit
+			}
+		}
+		if previous.id != "" && previous.kind != "doc" {
+			return ErrInvalid
+		}
+		if track && previous.id != "" {
+			features, err := accountfeatures.ForProject(ctx, tx, projectID, s.compile.CompileTimeoutSeconds())
+			if err != nil {
+				return notFound(err)
+			}
+			if !features.TrackChanges {
+				return ErrTrackingDisabled
+			}
+		}
+		var before string
+		if previous.id != "" {
+			if err := tx.QueryRowContext(ctx, `SELECT body FROM syntrofic_tex.project_entries WHERE project_id=$1 AND id=$2`, projectID, previous.id).Scan(&before); err != nil {
+				return err
+			}
+		}
+		after, err := change(before)
+		if err != nil {
+			return err
+		}
+		if !utf8.ValidString(after) || strings.IndexByte(after, 0) >= 0 || utf16Length(after) >= maxEditableChars {
+			return ErrInvalid
+		}
+		if previous.id != "" {
+			written = previous
+			replacement, err = replace(ctx, tx, projectID, previous.id, userID, after, track)
+			return err
+		}
+		written = entry{id: id(), parentID: previous.parentID, kind: "doc", name: previous.name}
+		if err := insertEntry(ctx, tx, projectID, written.id, written.parentID, "doc", written.name, after, nil); err != nil {
+			return err
+		}
+		return touchProject(ctx, tx, projectID, userID)
+	})
+	if err == nil {
+		replacement.Source = "git-bridge"
+		s.publishUpload(ctx, projectID, userID, folders, previous, written, replacement)
+	}
+	return err
+}
+
+func preparePathFolders(ctx context.Context, tx *sql.Tx, projectID string, parts []string, folders *[]uploadFolder) (string, int, error) {
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM syntrofic_tex.project_entries WHERE project_id=$1`, projectID).Scan(&count); err != nil {
+		return "", 0, err
+	}
+	root, err := folderID(ctx, tx, projectID, "")
+	if err != nil {
+		return "", 0, err
+	}
+	parent, created, err := ensureUploadFolders(ctx, tx, projectID, root, parts, count)
+	*folders = created
+	return parent, count, err
+}
+
+func (s *Service) MakeFolderAtPath(ctx context.Context, userID, projectID, value string) error {
+	parts, err := relativeTreePath(value)
+	if err != nil {
+		return err
+	}
+	unlock := s.lockTree(projectID)
+	defer unlock()
+	var folders []uploadFolder
+	err = s.modify(ctx, userID, projectID, editorRole, func(tx *sql.Tx) error {
+		if _, _, err := preparePathFolders(ctx, tx, projectID, parts, &folders); err != nil {
+			return err
+		}
+		if len(folders) == 0 {
+			return ErrConflict
+		}
+		return touchProject(ctx, tx, projectID, userID)
+	})
+	if err == nil {
+		s.publishPathFolders(ctx, projectID, userID, folders)
+	}
+	return err
+}
+
+func (s *Service) MoveEntryAtPath(ctx context.Context, userID, projectID, from, to string) error {
+	parts, err := relativeTreePath(to)
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(to, from+"/") {
+		return ErrInvalid
+	}
+	unlock := s.lockTree(projectID)
+	defer unlock()
+	var item entry
+	var folders []uploadFolder
+	var parent string
+	name := path.Base(to)
+	err = s.modify(ctx, userID, projectID, editorRole, func(tx *sql.Tx) error {
+		var err error
+		item, err = findPath(ctx, tx, projectID, from)
+		if err != nil {
+			return err
+		}
+		parent, _, err = preparePathFolders(ctx, tx, projectID, parts[:len(parts)-1], &folders)
+		if err != nil {
+			return err
+		}
+		if parent == item.parentID && name == item.name {
+			return ErrConflict
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE syntrofic_tex.project_entries SET parent_id=$3,name=$4 WHERE project_id=$1 AND id=$2`, projectID, item.id, parent, name)
+		if err != nil {
+			return constraintError(err)
+		}
+		return touchProject(ctx, tx, projectID, userID)
+	})
+	if err == nil {
+		s.publishPathFolders(ctx, projectID, userID, folders)
+		if parent != item.parentID {
+			s.publishTree(ctx, projectID, "reciveEntityMove", item.id, parent)
+		}
+		if name != item.name {
+			s.publishTree(ctx, projectID, "reciveEntityRename", item.id, name)
+		}
+	}
+	return err
+}
+
+func (s *Service) DeleteEntryAtPath(ctx context.Context, userID, projectID, value string) error {
+	unlock := s.lockTree(projectID)
+	defer unlock()
+	var item entry
+	err := s.modify(ctx, userID, projectID, editorRole, func(tx *sql.Tx) error {
+		var err error
+		item, err = findPath(ctx, tx, projectID, value)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM syntrofic_tex.project_entries WHERE project_id=$1 AND id=$2`, projectID, item.id); err != nil {
+			return err
+		}
+		return touchProject(ctx, tx, projectID, userID)
+	})
+	if err == nil {
+		s.publishTree(ctx, projectID, "removeEntity", item.id, "git-bridge")
+	}
+	return err
+}
+
+func (s *Service) publishPathFolders(ctx context.Context, projectID, userID string, folders []uploadFolder) {
+	for _, folder := range folders {
+		s.publishTree(ctx, projectID, "reciveNewFolder", folder.parent, folder.folder, userID)
+	}
 }
