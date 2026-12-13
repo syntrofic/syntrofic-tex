@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/go-git/go-git/v6/plumbing"
@@ -114,7 +115,8 @@ func validPath(parts []string) bool {
 }
 
 func validPathComponent(name string) bool {
-	return name != "" && name != "." && name != ".." && len(name) <= 255 && utf8.ValidString(name) &&
+	return name != "" && name != "." && name != ".." && strings.TrimSpace(name) != "" &&
+		len(name) <= 255 && utf8.ValidString(name) && len(utf16.Encode([]rune(name))) < 150 &&
 		!strings.EqualFold(strings.TrimRight(name, ". "), ".git") && !strings.ContainsAny(name, "/\\") && strings.IndexFunc(name, unicode.IsControl) < 0
 }
 

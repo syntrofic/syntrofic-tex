@@ -115,6 +115,11 @@ func (s *Service) exportDocumentHTTP(w http.ResponseWriter, r *http.Request, use
 		http.NotFound(w, r)
 		return
 	}
+	if !s.allowConversion(w, r, userID, "export", 20, func(status int, message string) {
+		conversionJSON(w, status, map[string]string{"error": message})
+	}) {
+		return
+	}
 	if !s.allowConversion(w, r, userID, "export:"+projectID, 5, func(status int, message string) {
 		conversionJSON(w, status, map[string]string{"error": message})
 	}) {

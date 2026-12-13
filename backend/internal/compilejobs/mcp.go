@@ -19,6 +19,15 @@ type ProjectBuild struct {
 
 // CompileProject submits the saved revision through the same worker as the editor.
 func (s *Service) CompileProject(ctx context.Context, userID, projectID string) (ProjectBuild, error) {
+	return s.compileProject(ctx, userID, projectID, false)
+}
+
+// CompileProjectCached reuses an already-completed build for the current saved revision when available.
+func (s *Service) CompileProjectCached(ctx context.Context, userID, projectID string) (ProjectBuild, error) {
+	return s.compileProject(ctx, userID, projectID, true)
+}
+
+func (s *Service) compileProject(ctx context.Context, userID, projectID string, allowCached bool) (ProjectBuild, error) {
 	result := ProjectBuild{OutputFiles: []string{}}
 	snapshot, err := s.projects.SnapshotForCompile(ctx, userID, projectID)
 	if err != nil {
@@ -36,7 +45,7 @@ func (s *Service) CompileProject(ctx context.Context, userID, projectID string) 
 	if result.Status != "" {
 		return result, nil
 	}
-	id, err := s.submit(ctx, userID, input, false)
+	id, err := s.submit(ctx, userID, input, allowCached)
 	switch {
 	case errors.Is(err, errUnsupportedImage):
 		result.Status = StatusError

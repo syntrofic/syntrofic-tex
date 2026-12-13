@@ -8,18 +8,24 @@ import (
 	"strings"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 )
 
 var gitHash = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 type GitProjectBackend struct {
-	service         *Service
-	replaceDocument func(context.Context, *sql.Tx, string, string, string, string) (UploadedDocument, error)
+	service                 *Service
+	replaceDocument         func(context.Context, *sql.Tx, string, string, string, string) (UploadedDocument, error)
+	enforceGitBridgeFeature bool
 }
 
 func (s *Service) GitProjectBackend(replaceDocument func(context.Context, *sql.Tx, string, string, string, string) (UploadedDocument, error)) *GitProjectBackend {
 	return &GitProjectBackend{service: s, replaceDocument: replaceDocument}
+}
+
+func (s *Service) GitBridgeBackend(replaceDocument func(context.Context, *sql.Tx, string, string, string, string) (UploadedDocument, error)) *GitProjectBackend {
+	return &GitProjectBackend{service: s, replaceDocument: replaceDocument, enforceGitBridgeFeature: true}
 }
 
 var _ gitbridge.Backend = (*GitProjectBackend)(nil)
@@ -34,7 +40,14 @@ func (b *GitProjectBackend) Snapshot(ctx context.Context, projectID, userID stri
 	if err != nil {
 		return gitbridge.Snapshot{}, gitProjectError(err)
 	}
-	if write && !editorRole(record.role) {
+	if record.legacyMember || (write && !editorRole(record.role)) {
+		return gitbridge.Snapshot{}, gitbridge.ErrForbidden
+	}
+	features, err := accountfeatures.ForProject(ctx, tx, projectID, accountfeatures.DefaultCompileTimeout)
+	if err != nil {
+		return gitbridge.Snapshot{}, gitProjectError(err)
+	}
+	if b.enforceGitBridgeFeature && !features.GitBridge {
 		return gitbridge.Snapshot{}, gitbridge.ErrForbidden
 	}
 	out := gitbridge.Snapshot{Revision: record.revision}
@@ -58,7 +71,7 @@ func (b *GitProjectBackend) Snapshot(ctx context.Context, projectID, userID stri
 	}
 	var historySnapshots []rawHistorySnapshot
 	if out.State.Head == "" && out.Revision > 1 {
-		historySnapshots, err = readGitHistorySnapshots(ctx, tx, projectID, out.Revision)
+		historySnapshots, err = readGitHistorySnapshots(ctx, tx, projectID, out.Revision, features.Versioning)
 		if err != nil {
 			return gitbridge.Snapshot{}, err
 		}
@@ -139,7 +152,7 @@ type rawHistorySnapshot struct {
 	entries     []rawHistoryEntry
 }
 
-func readGitHistorySnapshots(ctx context.Context, tx *sql.Tx, projectID string, beforeRevision int64) ([]rawHistorySnapshot, error) {
+func readGitHistorySnapshots(ctx context.Context, tx *sql.Tx, projectID string, beforeRevision int64, fullVersioning bool) ([]rawHistorySnapshot, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT DISTINCT ON (l.version)
 		       l.version, l.comment, r.changed_at,
@@ -148,8 +161,9 @@ func readGitHistorySnapshots(ctx context.Context, tx *sql.Tx, projectID string, 
 		  JOIN syntrofic_tex.history_revisions r ON (r.project_id, r.version) = (l.project_id, l.version)
 		  LEFT JOIN syntrofic_tex.users u ON u.id = l.user_id
 		 WHERE l.project_id = $1 AND l.version > 0 AND l.version < $2
+		   AND ($3::boolean OR r.changed_at >= CURRENT_TIMESTAMP - interval '24 hours')
 		 ORDER BY l.version ASC, l.created_at ASC, l.id ASC
-		 LIMIT 50`, projectID, beforeRevision)
+		 LIMIT 50`, projectID, beforeRevision, fullVersioning)
 	if err != nil {
 		return nil, err
 	}
@@ -207,12 +221,36 @@ func readGitHistorySnapshots(ctx context.Context, tx *sql.Tx, projectID string, 
 	return snaps, nil
 }
 
+func isLegacyMemberTx(ctx context.Context, tx *sql.Tx, projectID, userID string) (bool, error) {
+	var legacy bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM syntrofic_tex.project_legacy_members
+			 WHERE project_id = $1 AND user_id = $2
+		)`, projectID, userID).Scan(&legacy)
+	return legacy, err
+}
+
 func (b *GitProjectBackend) RecordHead(ctx context.Context, projectID, userID string, expected, next gitbridge.State) error {
 	expected.Branch, next.Branch = gitBranch(expected.Branch), gitBranch(next.Branch)
 	if !validGitHead(next.Head) || next.Revision <= 0 || next.Branch != expected.Branch {
 		return gitbridge.ErrInvalid
 	}
 	err := b.service.modify(ctx, userID, projectID, func(string) bool { return true }, func(tx *sql.Tx) error {
+		if legacy, err := isLegacyMemberTx(ctx, tx, projectID, userID); err != nil {
+			return err
+		} else if legacy {
+			return ErrForbidden
+		}
+		if b.enforceGitBridgeFeature {
+			features, err := accountfeatures.ForProject(ctx, tx, projectID, accountfeatures.DefaultCompileTimeout)
+			if err != nil {
+				return err
+			}
+			if !features.GitBridge {
+				return ErrForbidden
+			}
+		}
 		current, err := readGitHead(ctx, tx, projectID)
 		if err != nil {
 			return err

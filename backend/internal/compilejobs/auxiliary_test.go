@@ -16,6 +16,9 @@ import (
 func TestCompileAuxiliariesAcrossRevisions(t *testing.T) {
 	dsn := os.Getenv("SYNTROFIC_TEX_COMPILE_TEST_DATABASE_URL")
 	if dsn == "" {
+		dsn = os.Getenv("SYNTROFIC_TEX_TEST_DATABASE_URL")
+	}
+	if dsn == "" {
 		t.Skip("set SYNTROFIC_TEX_COMPILE_TEST_DATABASE_URL to a disposable PostgreSQL database")
 	}
 	ctx := t.Context()

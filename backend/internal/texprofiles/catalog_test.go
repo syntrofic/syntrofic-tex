@@ -30,6 +30,9 @@ func TestCatalogUsesConfiguredImagesAndPNGIdentity(t *testing.T) {
 	for _, raw := range []string{
 		`[{"name":"texlive-full:2025.1","image":"docker.io/library/alpine:latest"}]`,
 		`[{"name":"texlive-full:2025.1","image":"` + image + `","user":"root"}]`,
+		`[{"name":"texlive-full:2025.1","image":"` + image + `","user":"tex:0"}]`,
+		`[{"name":"texlive-full:2025.1","image":"` + image + `","user":"tex:root"}]`,
+		`[{"name":"texlive-full:2025.1","image":"` + image + `","user":"1000:0"}]`,
 		`[{"name":"texlive-full:2025.1","image":"` + image + `","user":"00:0"}]`,
 		`[{"name":"texlive-full:2025.1","image":"` + image + `"},{"name":"texlive-full:2025.1","image":"` + image + `"}]`,
 	} {

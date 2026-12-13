@@ -7,12 +7,51 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/objectid"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 )
+
+func providerFeatureEnabled(eff accountfeatures.Effective, name string) bool {
+	switch name {
+	case GitHub:
+		return eff.GitHub
+	case GitLab:
+		return eff.GitLab
+	case Gitea:
+		return eff.Gitea
+	default:
+		return false
+	}
+}
+
+func (s *Service) requireProviderUser(ctx context.Context, providerName, user string) error {
+	eff, err := accountfeatures.ForUser(ctx, s.db, user, accountfeatures.DefaultCompileTimeout)
+	if err != nil {
+		return err
+	}
+	if !providerFeatureEnabled(eff, providerName) {
+		return gitbridge.ErrForbidden
+	}
+	return nil
+}
+
+func (s *Service) requireProviderProject(ctx context.Context, providerName, projectID, user string) error {
+	if err := s.requireProviderUser(ctx, providerName, user); err != nil {
+		return err
+	}
+	eff, err := accountfeatures.ForProject(ctx, s.db, projectID, accountfeatures.DefaultCompileTimeout)
+	if err != nil {
+		return err
+	}
+	if !providerFeatureEnabled(eff, providerName) {
+		return gitbridge.ErrForbidden
+	}
+	return nil
+}
 
 type route func(http.ResponseWriter, *http.Request, string)
 
@@ -95,7 +134,25 @@ func registerUnlinkRoutes(mux *http.ServeMux, db *sql.DB, projects ProjectBacken
 }
 
 func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, project string) {
-	mux.HandleFunc("GET "+account+"oauth2", authRoute(func(w http.ResponseWriter, r *http.Request, user string) {
+	userAllowed := func(fn route) http.HandlerFunc {
+		return authRoute(func(w http.ResponseWriter, r *http.Request, user string) {
+			if err := s.requireProviderUser(r.Context(), p.name, user); err != nil {
+				respondError(w, err, "")
+				return
+			}
+			fn(w, r, user)
+		})
+	}
+	projectAllowed := func(fn func(http.ResponseWriter, *http.Request, string, string)) http.HandlerFunc {
+		return authRoute(projectRoute(func(w http.ResponseWriter, r *http.Request, id, user string) {
+			if err := s.requireProviderProject(r.Context(), p.name, id, user); err != nil {
+				respondError(w, err, "")
+				return
+			}
+			fn(w, r, id, user)
+		}))
+	}
+	mux.HandleFunc("GET "+account+"oauth2", userAllowed(func(w http.ResponseWriter, r *http.Request, user string) {
 		location, err := s.startOAuth(r.Context(), p, user, auth.CSRFToken(r.Context()))
 		if err != nil {
 			respondError(w, err, "")
@@ -103,7 +160,7 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 		}
 		http.Redirect(w, r, location, http.StatusFound)
 	}))
-	mux.HandleFunc("GET "+account+"oauth2/callback", authRoute(func(w http.ResponseWriter, r *http.Request, user string) {
+	mux.HandleFunc("GET "+account+"oauth2/callback", userAllowed(func(w http.ResponseWriter, r *http.Request, user string) {
 		q := r.URL.Query()
 		err := s.completeOAuth(r.Context(), p, user, auth.CSRFToken(r.Context()), q.Get("state"), q.Get("code"))
 		if err != nil {
@@ -115,6 +172,14 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 		http.Redirect(w, r, "/user/settings?oauth-complete="+p.name+"#project-sync", http.StatusFound)
 	}))
 	mux.HandleFunc("GET "+account+"status", authRoute(func(w http.ResponseWriter, r *http.Request, user string) {
+		if err := s.requireProviderUser(r.Context(), p.name, user); err != nil {
+			if errors.Is(err, gitbridge.ErrForbidden) {
+				respond(w, http.StatusOK, false)
+				return
+			}
+			respondError(w, err, "")
+			return
+		}
 		creds, err := s.credentials(r.Context(), p, user)
 		if err == nil {
 			_, err = s.getIdentity(r.Context(), p, creds.Token.AccessToken)
@@ -125,7 +190,7 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 		}
 		respond(w, http.StatusOK, err == nil)
 	}))
-	mux.HandleFunc("GET "+account+"orgs", authRoute(func(w http.ResponseWriter, r *http.Request, user string) {
+	mux.HandleFunc("GET "+account+"orgs", userAllowed(func(w http.ResponseWriter, r *http.Request, user string) {
 		creds, err := s.credentials(r.Context(), p, user)
 		if err != nil {
 			respondError(w, err, "")
@@ -134,7 +199,7 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 		orgs, err := s.orgs(r.Context(), p, creds.Token.AccessToken)
 		respondResult(w, orgs, err)
 	}))
-	mux.HandleFunc("GET "+account+"repos", authRoute(func(w http.ResponseWriter, r *http.Request, user string) {
+	mux.HandleFunc("GET "+account+"repos", userAllowed(func(w http.ResponseWriter, r *http.Request, user string) {
 		creds, err := s.credentials(r.Context(), p, user)
 		if errors.Is(err, errUnauthenticated) {
 			respond(w, http.StatusOK, nil)
@@ -151,7 +216,7 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 		}
 		respondResult(w, map[string][]repository{"repos": repos}, err)
 	}))
-	mux.HandleFunc("POST /project/new/"+p.name+"-sync", authRoute(func(w http.ResponseWriter, r *http.Request, user string) {
+	mux.HandleFunc("POST /project/new/"+p.name+"-sync", userAllowed(func(w http.ResponseWriter, r *http.Request, user string) {
 		var input importRequest
 		if !decodeBody(w, r, &input) {
 			return
@@ -159,15 +224,15 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 		id, err := s.importProject(r.Context(), p, user, input)
 		respondResult(w, map[string]string{"projectId": id}, err)
 	}))
-	mux.HandleFunc("GET "+project+"/state", authRoute(projectRoute(func(w http.ResponseWriter, r *http.Request, id, user string) {
+	mux.HandleFunc("GET "+project+"/state", projectAllowed(func(w http.ResponseWriter, r *http.Request, id, user string) {
 		state, err := s.projectState(r.Context(), p, id, user)
 		respondResult(w, state, err)
-	})))
-	mux.HandleFunc("GET "+project+"/merge/overview", authRoute(projectRoute(func(w http.ResponseWriter, r *http.Request, id, user string) {
+	}))
+	mux.HandleFunc("GET "+project+"/merge/overview", projectAllowed(func(w http.ResponseWriter, r *http.Request, id, user string) {
 		view, err := s.overview(r.Context(), p, id, user)
 		respondResult(w, view, err)
-	})))
-	mux.HandleFunc("POST "+project+"/merge", authRoute(projectRoute(func(w http.ResponseWriter, r *http.Request, id, user string) {
+	}))
+	mux.HandleFunc("POST "+project+"/merge", projectAllowed(func(w http.ResponseWriter, r *http.Request, id, user string) {
 		var input struct {
 			Message  string `json:"message"`
 			Resolved bool   `json:"claimConflictIsResolved"`
@@ -177,8 +242,8 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 		}
 		state, err := s.merge(r.Context(), p, id, user, input.Message, input.Resolved)
 		respondResult(w, state, err)
-	})))
-	mux.HandleFunc("POST "+project+"/export", authRoute(projectRoute(func(w http.ResponseWriter, r *http.Request, id, user string) {
+	}))
+	mux.HandleFunc("POST "+project+"/export", projectAllowed(func(w http.ResponseWriter, r *http.Request, id, user string) {
 		var input exportRequest
 		if !decodeBody(w, r, &input) {
 			return
@@ -190,7 +255,7 @@ func (s *Service) registerActive(mux *http.ServeMux, p *provider, account, proje
 		actor, _ := auth.CurrentUser(r.Context())
 		_ = postgres.RecordAudit(r.Context(), s.db, "project", id, "integration-repo-linked", user, actor.Email, auth.ClientIP(r), map[string]string{"provider": p.name})
 		w.WriteHeader(http.StatusOK)
-	})))
+	}))
 }
 
 func projectRoute(fn func(http.ResponseWriter, *http.Request, string, string)) route {

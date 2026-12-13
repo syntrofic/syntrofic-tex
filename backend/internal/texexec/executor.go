@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -41,6 +42,7 @@ type Executor struct {
 	pythonImage string
 	profiles    texprofiles.Catalog
 	pngCache    pngCache
+	cleanupWG   sync.WaitGroup
 }
 
 var _ compilejobs.Executor = (*Executor)(nil)
@@ -63,6 +65,21 @@ func New(socket string) (*Executor, error) {
 
 // SetCompileProfiles applies the same configured catalog used by the web process.
 func (e *Executor) SetCompileProfiles(catalog texprofiles.Catalog) { e.profiles = catalog }
+
+// Close waits for asynchronous sandbox container removals launched by completed builds.
+func (e *Executor) Close(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.cleanupWG.Wait()
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 func (e *Executor) Check(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -89,12 +106,12 @@ func (e *Executor) Check(ctx context.Context) error {
 		return errors.New("Docker Engine must honor memory, swap, CPU and PID limits")
 	}
 	for _, profile := range e.profiles.Profiles() {
-		if _, err := e.docker(ctx, "image", "inspect", "--format", "{{.ID}}", profile.Image); err != nil {
+		if _, err := e.docker(ctx, "image", "inspect", "--format", "{{.ID}}", "--", profile.Image); err != nil {
 			return fmt.Errorf("pinned image for TeX Live profile %q must be present locally: %w", profile.Name, err)
 		}
 	}
 	if image := e.profiles.PNG().Image; image != "" {
-		if _, err := e.docker(ctx, "image", "inspect", "--format", "{{.ID}}", image); err != nil {
+		if _, err := e.docker(ctx, "image", "inspect", "--format", "{{.ID}}", "--", image); err != nil {
 			return fmt.Errorf("pinned PNG converter image must be present locally: %w", err)
 		}
 	}
@@ -173,14 +190,21 @@ func (e *Executor) runSandboxCustom(ctx context.Context, directory string, timeo
 	maxOutput int, image, user string, logs io.Writer, options []string, entrypoint string, args ...string) (output []byte, err error) {
 	name := filepath.Base(directory)
 
-	// A deadline during create can leave a container behind. Naming it first
-	// permits cleanup even if Docker's client never reports its ID. Removal
-	// runs asynchronously: container names are unique per staged build, so
-	// the caller does not need to wait for teardown before publishing the
-	// result (gVisor container removal otherwise adds visible latency to
-	// every compile).
+	// A deadline during create or start can leave a container still running on
+	// the bind-mounted directory. On errors/timeouts/cancellations, remove the
+	// container synchronously before returning so os.RemoveAll never races a
+	// live container; on clean exit, remove asynchronously tracked by cleanupWG.
+	syncCleanup := true
 	defer func() {
+		if syncCleanup {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			_, _ = e.docker(cleanup, "rm", "--force", name)
+			return
+		}
+		e.cleanupWG.Add(1)
 		go func() {
+			defer e.cleanupWG.Done()
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
 			_, _ = e.docker(cleanup, "rm", "--force", name)
@@ -225,6 +249,7 @@ func (e *Executor) runSandboxCustom(ctx context.Context, directory string, timeo
 	if stdout.exceeded {
 		return nil, errOutputLimit
 	}
+	syncCleanup = false
 	return stdout.data.Bytes(), nil
 }
 

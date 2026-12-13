@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
@@ -41,12 +42,19 @@ type Config struct {
 	HTTPClient    *http.Client
 }
 
+type userRateWindow struct {
+	started time.Time
+	used    int
+}
+
 type Service struct {
-	db          *sql.DB
-	projects    *projects.Service
-	cipher      *secretbox.Box
-	providers   map[string]provider
-	fileSources fileSources
+	db           *sql.DB
+	projects     *projects.Service
+	cipher       *secretbox.Box
+	providers    map[string]provider
+	fileSources  fileSources
+	userLimitsMu sync.Mutex
+	userLimits   map[string]userRateWindow
 }
 
 type provider interface {

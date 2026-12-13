@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
@@ -28,6 +29,13 @@ type projectLink struct {
 }
 
 func (s *Service) syncAccount(ctx context.Context, userID string) error {
+	eff, err := accountfeatures.ForUser(ctx, s.db, userID, accountfeatures.DefaultCompileTimeout)
+	if err != nil {
+		return err
+	}
+	if !eff.Dropbox {
+		return projects.ErrForbidden
+	}
 	conn, err := s.access(ctx, userID)
 	if err != nil {
 		return err
@@ -352,6 +360,16 @@ func (s *Service) importFolder(ctx context.Context, conn connection, folder remo
 	if err != nil || len(remote) == 0 {
 		return err
 	}
+	if len(remote) > 2000 {
+		return errLimit
+	}
+	var totalDeclared int64
+	for _, item := range remote {
+		if item.Size < 0 || item.Size > maxFile || item.Size > maxFile-totalDeclared {
+			return errLimit
+		}
+		totalDeclared += item.Size
+	}
 	var archive bytes.Buffer
 	writer := zip.NewWriter(&archive)
 	files := make(map[string]string, len(remote))
@@ -367,6 +385,9 @@ func (s *Service) importFolder(ctx context.Context, conn connection, folder remo
 		}
 		if _, err := entry.Write(content); err != nil {
 			return err
+		}
+		if archive.Len() > maxFile {
+			return errLimit
 		}
 		files[key] = item.Hash
 	}

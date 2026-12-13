@@ -20,6 +20,9 @@ import (
 func TestGitAccessTokenCatalog(t *testing.T) {
 	dsn := os.Getenv("SYNTROFIC_TEX_TEST_GIT_ACCESS_DATABASE_URL")
 	if dsn == "" {
+		dsn = os.Getenv("SYNTROFIC_TEX_TEST_DATABASE_URL")
+	}
+	if dsn == "" {
 		t.Skip("set SYNTROFIC_TEX_TEST_GIT_ACCESS_DATABASE_URL for the disposable PostgreSQL test")
 	}
 	ctx := t.Context()

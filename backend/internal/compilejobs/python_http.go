@@ -104,13 +104,16 @@ func (s *Service) pythonEventsHTTP(w http.ResponseWriter, r *http.Request, user 
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	controller := http.NewResponseController(w)
-	_ = controller.SetWriteDeadline(time.Time{})
+	_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
 	_ = controller.Flush()
 	encoder := json.NewEncoder(w)
 	ticker := time.NewTicker(125 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
+		if len(batch.lines) != 0 {
+			_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		}
 		for _, entry := range batch.lines {
 			if err := encoder.Encode(entry); err != nil {
 				return
@@ -118,6 +121,7 @@ func (s *Service) pythonEventsHTTP(w http.ResponseWriter, r *http.Request, user 
 			after = entry.Sequence
 		}
 		if len(batch.lines) == 0 && batch.summary.Type == "result" {
+			_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
 			_ = encoder.Encode(batch.summary)
 			return
 		}

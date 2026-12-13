@@ -106,11 +106,13 @@ func (s *Service) apply(ctx context.Context, project, user string, repo *reposit
 	}
 	durable := &durableObjects{EncodedObjectStorer: repo.objects, root: repo.diskPath, hashes: map[plumbing.Hash]bool{}}
 	if err := saveObjects(ctx, durable, info.Storer, reachable); err != nil {
+		durable.removeCreated()
 		logFailedRepository(project, err)
 		return errors.New("Git repository unavailable")
 	}
 	push := Push{Before: repo.state, Head: command.New.String(), Files: files}
 	if err := s.backend.Apply(ctx, project, user, push); err != nil {
+		durable.removeCreated()
 		switch {
 		case errors.Is(err, ErrConflict):
 			return ErrConflict

@@ -23,6 +23,9 @@ import (
 
 func TestRemoteSyncWithLocalGitea(t *testing.T) {
 	dsn, base, token := os.Getenv("SYNTROFIC_TEX_REMOTE_SYNC_TEST_DATABASE_URL"), os.Getenv("SYNTROFIC_TEX_REMOTE_SYNC_TEST_GITEA_URL"), os.Getenv("SYNTROFIC_TEX_REMOTE_SYNC_TEST_GITEA_TOKEN")
+	if dsn == "" {
+		dsn = os.Getenv("SYNTROFIC_TEX_TEST_DATABASE_URL")
+	}
 	if dsn == "" || base == "" || token == "" {
 		t.Skip("set local disposable PostgreSQL and Gitea test configuration")
 	}

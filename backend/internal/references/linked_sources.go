@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/syntrofic/syntrofic-tex/backend/internal/compilejobs"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
@@ -52,7 +53,42 @@ func (s *Service) ConfigureLinkedFiles(value string, compile *compilejobs.Servic
 
 func (s *Service) LinkedFileEnabled(name string) bool { return s.fileSources.enabled[name] }
 
-func (s *Service) allowLinkedOperation(ctx context.Context, project, action string) error {
+func (s *Service) allowUserLinkedOperation(user, action string) error {
+	if user == "" {
+		return nil
+	}
+	const maxPerMinute = 120
+	now := time.Now()
+	key := user + ":" + action
+	s.userLimitsMu.Lock()
+	defer s.userLimitsMu.Unlock()
+	if s.userLimits == nil {
+		s.userLimits = make(map[string]userRateWindow)
+	}
+	if len(s.userLimits) > 2048 {
+		for k, win := range s.userLimits {
+			if now.Sub(win.started) >= time.Minute {
+				delete(s.userLimits, k)
+			}
+		}
+	}
+	win, ok := s.userLimits[key]
+	if !ok || now.Sub(win.started) >= time.Minute {
+		s.userLimits[key] = userRateWindow{started: now, used: 1}
+		return nil
+	}
+	if win.used >= maxPerMinute {
+		return errLinkRate
+	}
+	win.used++
+	s.userLimits[key] = win
+	return nil
+}
+
+func (s *Service) allowLinkedOperation(ctx context.Context, user, project, action string) error {
+	if err := s.allowUserLinkedOperation(user, action); err != nil {
+		return err
+	}
 	result, err := s.db.ExecContext(ctx, `INSERT INTO syntrofic_tex.linked_file_limits(project_id,action)
 		VALUES ($1,$2) ON CONFLICT (project_id,action) DO UPDATE SET
 		used=CASE WHEN linked_file_limits.started_at<=CURRENT_TIMESTAMP-interval '1 minute' THEN 1 ELSE linked_file_limits.used+1 END,
@@ -93,7 +129,7 @@ func (s *Service) loadLinkedFile(ctx context.Context, user string, source *proje
 			return nil, err
 		}
 		if refresh {
-			build, err := s.fileSources.compile.CompileProject(ctx, user, source.SourceProject)
+			build, err := s.fileSources.compile.CompileProjectCached(ctx, user, source.SourceProject)
 			if err != nil {
 				return nil, err
 			}

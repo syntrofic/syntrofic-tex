@@ -28,6 +28,9 @@ import (
 func TestDropboxAccountAndProjects(t *testing.T) {
 	dsn := os.Getenv("SYNTROFIC_TEX_TEST_DROPBOX_DATABASE_URL")
 	if dsn == "" {
+		dsn = os.Getenv("SYNTROFIC_TEX_TEST_DATABASE_URL")
+	}
+	if dsn == "" {
 		t.Skip("set the disposable PostgreSQL Dropbox test database")
 	}
 	ctx := t.Context()

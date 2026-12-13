@@ -12,6 +12,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverdatabasesql"
 	"github.com/riverqueue/river/rivermigrate"
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
 )
@@ -142,7 +143,8 @@ func compileTimeout(catalog texprofiles.Catalog, captured int) time.Duration {
 }
 
 func rescueStuckJobsAfter(catalog texprofiles.Catalog) time.Duration {
-	compileLimit := compileTimeout(catalog, 0) + time.Minute
+	maxTimeout := max(compileTimeout(catalog, 0), time.Duration(accountfeatures.MaxCompileTimeout)*time.Second)
+	compileLimit := maxTimeout + time.Minute
 	return max(compileLimit+2*time.Minute, workerTimeout+2*time.Minute, 5*time.Minute)
 }
 
@@ -214,7 +216,11 @@ func (s *Service) RunWorker(ctx context.Context, executor Executor, concurrency 
 	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	return worker.StopAndCancel(shutdownCtx)
+	stopErr := worker.StopAndCancel(shutdownCtx)
+	if closer, ok := executor.(interface{ Close(context.Context) error }); ok {
+		_ = closer.Close(shutdownCtx)
+	}
+	return stopErr
 }
 
 func validRelativePath(name string) bool {

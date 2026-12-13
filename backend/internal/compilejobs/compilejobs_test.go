@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/texprofiles"
@@ -56,9 +57,10 @@ func TestRescueStuckJobsAfterExceedsCompileTimeout(t *testing.T) {
 			t.Fatal(err)
 		}
 		compileWorkerLimit := compileTimeout(catalog, 0) + time.Minute
+		maxOverrideWorkerLimit := time.Duration(accountfeatures.MaxCompileTimeout)*time.Second + time.Minute
 		rescue := rescueStuckJobsAfter(catalog)
-		if rescue <= compileWorkerLimit {
-			t.Fatalf("timeout=%q: rescue %v <= compile worker timeout %v", rawSeconds, rescue, compileWorkerLimit)
+		if rescue <= compileWorkerLimit || rescue <= maxOverrideWorkerLimit {
+			t.Fatalf("timeout=%q: rescue %v <= worker timeout (%v / %v)", rawSeconds, rescue, compileWorkerLimit, maxOverrideWorkerLimit)
 		}
 		if rescue < 5*time.Minute {
 			t.Fatalf("timeout=%q: rescue %v < 5m", rawSeconds, rescue)
@@ -68,6 +70,9 @@ func TestRescueStuckJobsAfterExceedsCompileTimeout(t *testing.T) {
 
 func TestCompileAndCancelWithPostgres(t *testing.T) {
 	dsn := os.Getenv("SYNTROFIC_TEX_COMPILE_TEST_DATABASE_URL")
+	if dsn == "" {
+		dsn = os.Getenv("SYNTROFIC_TEX_TEST_DATABASE_URL")
+	}
 	if dsn == "" {
 		t.Skip("set SYNTROFIC_TEX_COMPILE_TEST_DATABASE_URL to a disposable PostgreSQL database")
 	}

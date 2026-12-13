@@ -30,7 +30,7 @@ const (
 	maxPythonFrameBytes = 128 << 10
 )
 
-var pythonImageReference = regexp.MustCompile(`^(?:[a-zA-Z0-9_./:-]+@)?sha256:[a-f0-9]{64}$`)
+var pythonImageReference = regexp.MustCompile(`^(?:[a-zA-Z0-9][a-zA-Z0-9_./:-]*@)?sha256:[a-f0-9]{64}$`)
 
 // CheckPython selects only a locally installed, immutable Python image.
 // The default is a pinned upstream Scientific Python stack. The worker runs
@@ -44,7 +44,7 @@ func (e *Executor) CheckPython(ctx context.Context, image string) error {
 	}
 	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if _, err := e.docker(probe, "image", "inspect", "--format", "{{.ID}}", image); err != nil {
+	if _, err := e.docker(probe, "image", "inspect", "--format", "{{.ID}}", "--", image); err != nil {
 		return fmt.Errorf("pinned Python image must be present locally: %w", err)
 	}
 	e.pythonImage = image

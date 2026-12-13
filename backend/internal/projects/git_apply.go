@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 )
 
@@ -78,6 +79,20 @@ func (b *GitProjectBackend) Apply(ctx context.Context, projectID, userID string,
 	var events []gitTreeEvent
 	commitStarted := false
 	err = s.modify(ctx, userID, projectID, editorRole, func(tx *sql.Tx) error {
+		if legacy, err := isLegacyMemberTx(ctx, tx, projectID, userID); err != nil {
+			return err
+		} else if legacy {
+			return ErrForbidden
+		}
+		if b.enforceGitBridgeFeature {
+			features, err := accountfeatures.ForProject(ctx, tx, projectID, accountfeatures.DefaultCompileTimeout)
+			if err != nil {
+				return err
+			}
+			if !features.GitBridge {
+				return ErrForbidden
+			}
+		}
 		current, err := readGitHead(ctx, tx, projectID)
 		if err != nil {
 			return err

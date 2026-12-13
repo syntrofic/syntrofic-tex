@@ -21,7 +21,7 @@ func (b *GitProjectBackend) RemoteSyncOwner(ctx context.Context, projectID, user
 	if err != nil {
 		return false, "", gitProjectError(err)
 	}
-	if !editorRole(record.role) {
+	if record.legacyMember || !editorRole(record.role) {
 		return false, "", gitbridge.ErrForbidden
 	}
 	if record.role == "owner" {
@@ -48,6 +48,11 @@ func (b *GitProjectBackend) SyncTree(ctx context.Context, projectID, userID stri
 	var events []gitTreeEvent
 	commitStarted := false
 	err := s.modify(ctx, userID, projectID, editorRole, func(tx *sql.Tx) error {
+		if legacy, err := isLegacyMemberTx(ctx, tx, projectID, userID); err != nil {
+			return err
+		} else if legacy {
+			return ErrForbidden
+		}
 		var revision int64
 		if err := tx.QueryRowContext(ctx, `SELECT revision FROM syntrofic_tex.projects WHERE id=$1`, projectID).Scan(&revision); err != nil {
 			return err

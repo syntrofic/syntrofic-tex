@@ -80,16 +80,26 @@ func (s *publishedObjects) HasEncodedObject(hash plumbing.Hash) error {
 // a reference, so restart or power loss cannot leave it pointing at pending writes.
 type durableObjects struct {
 	storer.EncodedObjectStorer
-	root   string
-	hashes map[plumbing.Hash]bool
+	root    string
+	hashes  map[plumbing.Hash]bool
+	created []plumbing.Hash
 }
 
 func (s *durableObjects) SetEncodedObject(obj plumbing.EncodedObject) (plumbing.Hash, error) {
 	hash, err := s.EncodedObjectStorer.SetEncodedObject(obj)
 	if err == nil {
 		s.hashes[hash] = true
+		s.created = append(s.created, hash)
 	}
 	return hash, err
+}
+
+func (s *durableObjects) removeCreated() {
+	objects := filepath.Join(s.root, "objects")
+	for _, hash := range s.created {
+		hex := hash.String()
+		_ = os.Remove(filepath.Join(objects, hex[:2], hex[2:]))
+	}
 }
 
 func (s *durableObjects) sync() error {

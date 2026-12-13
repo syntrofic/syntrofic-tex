@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -142,7 +143,15 @@ func (s *Service) runOne(ctx context.Context) error {
 	}
 	job, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	err = s.syncAccount(job, userID)
+	err = func() (syncErr error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("Dropbox synchronization job panicked", "user", userID, "panic", recovered)
+				syncErr = errRemote
+			}
+		}()
+		return s.syncAccount(job, userID)
+	}()
 	finished, finish := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer finish()
 	retry, permanent, revoked := classifySyncError(err)
@@ -174,9 +183,16 @@ func classifySyncError(err error) (retry, permanent, revoked bool) {
 		return false, false, false
 	case isAuthRevoked(err):
 		return false, false, true
-	case errors.Is(err, errUnlinked):
+	case errors.Is(err, errUnlinked), errors.Is(err, projects.ErrForbidden):
 		return false, false, false
-	case errors.Is(err, errFilesConflict), errors.Is(err, projects.ErrInvalid), errors.Is(err, errLimit):
+	case errors.Is(err, gitbridge.ErrConflict):
+		return true, false, false
+	case errors.Is(err, errFilesConflict),
+		errors.Is(err, projects.ErrInvalid),
+		errors.Is(err, projects.ErrLimit),
+		errors.Is(err, projects.ErrUploadTooLarge),
+		errors.Is(err, gitbridge.ErrInvalid),
+		errors.Is(err, errLimit):
 		return false, true, false
 	default:
 		return true, true, false

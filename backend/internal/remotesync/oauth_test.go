@@ -27,6 +27,9 @@ type unusedProjects struct{ ProjectBackend }
 func TestOAuthStateIsSingleUseAndBoundToProviderAndSession(t *testing.T) {
 	dsn := os.Getenv("SYNTROFIC_TEX_REMOTE_SYNC_TEST_DATABASE_URL")
 	if dsn == "" {
+		dsn = os.Getenv("SYNTROFIC_TEX_TEST_DATABASE_URL")
+	}
+	if dsn == "" {
 		t.Skip("set a disposable PostgreSQL test URL")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

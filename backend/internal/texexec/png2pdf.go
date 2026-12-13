@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"math"
 	"os"
@@ -133,7 +134,11 @@ func writePNGConversion(overlay, target string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(filename), 0755); err != nil {
 		return err
 	}
-	return os.WriteFile(filename, data, 0644)
+	if err := os.WriteFile(filename, data, 0644); err != nil {
+		return err
+	}
+	stamp := stagedFileTime.Add(time.Duration(crc32.ChecksumIEEE(data)%86400) * time.Second)
+	return os.Chtimes(filename, stamp, stamp)
 }
 
 // Identify PNGs that won't use pdfTeX's compressed-data copy path. Reading the

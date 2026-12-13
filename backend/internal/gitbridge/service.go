@@ -24,15 +24,19 @@ const (
 	gitRequestTimeout = 2 * time.Minute
 )
 
+type repoLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // Service authenticates and serves private repositories. The object directory
 // must persist with the application database: the latter stores the tip hash.
 type Service struct {
 	root    string
 	auth    Authenticate
 	backend Backend
-	// Multiple requests for one repository can arrive at once. A bounded
-	// striped lock avoids keeping state for every project ever fetched.
-	locks [256]sync.Mutex
+	locksMu sync.Mutex
+	locks   map[string]*repoLock
 }
 
 func New(root string, auth Authenticate, backend Backend) (*Service, error) {
@@ -46,7 +50,39 @@ func New(root string, auth Authenticate, backend Backend) (*Service, error) {
 	if err := os.MkdirAll(absolute, 0700); err != nil {
 		return nil, fmt.Errorf("create Git object directory: %w", err)
 	}
-	return &Service{root: absolute, auth: auth, backend: backend}, nil
+	if entries, err := os.ReadDir(absolute); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() && strings.HasPrefix(entry.Name(), ".incoming-") {
+				_ = os.RemoveAll(filepath.Join(absolute, entry.Name()))
+			}
+		}
+	}
+	return &Service{root: absolute, auth: auth, backend: backend, locks: make(map[string]*repoLock)}, nil
+}
+
+func (s *Service) lockProject(projectID string) func() {
+	s.locksMu.Lock()
+	if s.locks == nil {
+		s.locks = make(map[string]*repoLock)
+	}
+	entry := s.locks[projectID]
+	if entry == nil {
+		entry = &repoLock{}
+		s.locks[projectID] = entry
+	}
+	entry.refs++
+	s.locksMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		s.locksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(s.locks, projectID)
+		}
+		s.locksMu.Unlock()
+	}
 }
 
 func (s *Service) Register(mux *http.ServeMux) {
@@ -148,9 +184,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	lock := &s.locks[projectLock(req.projectID)]
-	lock.Lock()
-	defer lock.Unlock()
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(gitRequestTimeout))
+	unlock := s.lockProject(req.projectID)
+	defer unlock()
 	if ctx.Err() != nil {
 		return
 	}
@@ -205,14 +241,6 @@ func writeBackendError(w http.ResponseWriter, err error) {
 	default:
 		http.Error(w, "Git service unavailable", http.StatusServiceUnavailable)
 	}
-}
-
-func projectLock(id string) byte {
-	var n byte
-	for _, c := range []byte(id) {
-		n = n*31 + c
-	}
-	return n
 }
 
 type protocolWriter struct {

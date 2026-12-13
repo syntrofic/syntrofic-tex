@@ -21,7 +21,7 @@ const (
 var (
 	profileName = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]*:[a-z0-9][a-z0-9_.-]*$`)
 	imageRef    = regexp.MustCompile(`^(?:[a-z0-9][a-z0-9._:/-]*@)?sha256:[0-9a-f]{64}$`)
-	imageUser   = regexp.MustCompile(`^(?:[1-9][0-9]*|[a-z_][a-z0-9_-]*)(?::[a-z0-9_][a-z0-9_-]*)?$`)
+	imageUser   = regexp.MustCompile(`^(?:[1-9][0-9]*|[a-z_][a-z0-9_-]*)(?::(?:[1-9][0-9]*|[a-z_][a-z0-9_-]*))?$`)
 	builtin     = Profile{Name: DefaultName, Image: DefaultImage, Description: "TeX Live 2026", User: "tex"}
 )
 
@@ -98,7 +98,8 @@ func Parse(raw, defaultName, pngImage, pngMinBytes string) (Catalog, error) {
 			if profile.User == "" {
 				profile.User = "tex"
 			}
-			if !imageUser.MatchString(profile.User) || strings.Split(profile.User, ":")[0] == "root" {
+			uid, gid, hasGroup := strings.Cut(profile.User, ":")
+			if !imageUser.MatchString(profile.User) || uid == "root" || (hasGroup && gid == "root") {
 				return Catalog{}, fmt.Errorf("TeX Live profile %q requires an unprivileged user", profile.Name)
 			}
 			if strings.TrimSpace(profile.Description) == "" {

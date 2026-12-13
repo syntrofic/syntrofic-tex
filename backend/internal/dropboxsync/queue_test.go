@@ -4,8 +4,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 )
 
@@ -18,8 +20,13 @@ func TestClassifySyncError(t *testing.T) {
 		{"nil", nil, false, false, false},
 		{"conflict stops retrying", errFilesConflict, false, true, false},
 		{"invalid path stops retrying", projects.ErrInvalid, false, true, false},
+		{"project entry limit stops retrying", projects.ErrLimit, false, true, false},
+		{"upload too large stops retrying", projects.ErrUploadTooLarge, false, true, false},
+		{"gitbridge invalid stops retrying", gitbridge.ErrInvalid, false, true, false},
 		{"size limit stops retrying", errLimit, false, true, false},
 		{"unlinked is terminal", errUnlinked, false, false, false},
+		{"feature forbidden is terminal", projects.ErrForbidden, false, false, false},
+		{"gitbridge concurrent conflict retries transiently", gitbridge.ErrConflict, true, false, false},
 		{"revoked sentinel", errAuthRevoked, false, false, true},
 		{"401 remote error", &remoteError{status: http.StatusUnauthorized}, false, false, true},
 		{"invalid_grant 400", &remoteError{status: http.StatusBadRequest, tag: "invalid_grant"}, false, false, true},
@@ -47,5 +54,25 @@ func TestProviderRefreshDetectsRevokedGrant(t *testing.T) {
 	_, err := p.refresh(t.Context(), "revoked-refresh-token")
 	if !errors.Is(err, errAuthRevoked) {
 		t.Fatalf("got %v, want errAuthRevoked", err)
+	}
+}
+
+func TestVerifyWebhookValidatesPrintableASCIIChallenge(t *testing.T) {
+	for _, bad := range []string{"", "line1\r\nline2", "bad\x00nul", strings.Repeat("a", 4097)} {
+		req := httptest.NewRequest(http.MethodGet, "/dropbox/webhook", nil)
+		q := req.URL.Query()
+		q.Set("challenge", bad)
+		req.URL.RawQuery = q.Encode()
+		rec := httptest.NewRecorder()
+		verifyWebhook(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("challenge %q returned %d, want 400", bad, rec.Code)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/dropbox/webhook?challenge=Abc-123_xyz", nil)
+	rec := httptest.NewRecorder()
+	verifyWebhook(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "Abc-123_xyz" {
+		t.Fatalf("valid challenge returned (%d, %q)", rec.Code, rec.Body.String())
 	}
 }

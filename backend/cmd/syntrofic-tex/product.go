@@ -205,7 +205,7 @@ func (a *productApp) initIntegrations() error {
 			}
 			return user, err
 		}
-		bridge, err := gitbridge.New(os.Getenv("SYNTROFIC_TEX_GIT_BRIDGE_DIR"), authenticate, a.projectGit)
+		bridge, err := gitbridge.New(os.Getenv("SYNTROFIC_TEX_GIT_BRIDGE_DIR"), authenticate, a.projectService.GitBridgeBackend(a.documents.ReplaceGitDocumentInTx))
 		if err != nil {
 			return fmt.Errorf("configure Git bridge: %w", err)
 		}

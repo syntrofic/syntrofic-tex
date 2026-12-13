@@ -10,11 +10,54 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/projects"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/remotefiles"
 )
+
+func providerFeatureAllowed(eff accountfeatures.Effective, name string) bool {
+	switch name {
+	case Zotero:
+		return eff.Zotero
+	case Mendeley:
+		return eff.Mendeley
+	default:
+		return true
+	}
+}
+
+func (s *Service) requireProviderUser(ctx context.Context, name, user string) error {
+	if name != Zotero && name != Mendeley {
+		return nil
+	}
+	eff, err := accountfeatures.ForUser(ctx, s.db, user, accountfeatures.DefaultCompileTimeout)
+	if err != nil {
+		return err
+	}
+	if !providerFeatureAllowed(eff, name) {
+		return projects.ErrForbidden
+	}
+	return nil
+}
+
+func (s *Service) requireProviderProject(ctx context.Context, name, projectID, user string) error {
+	if name != Zotero && name != Mendeley {
+		return nil
+	}
+	if err := s.requireProviderUser(ctx, name, user); err != nil {
+		return err
+	}
+	eff, err := accountfeatures.ForProject(ctx, s.db, projectID, accountfeatures.DefaultCompileTimeout)
+	if err != nil {
+		return err
+	}
+	if !providerFeatureAllowed(eff, name) {
+		return projects.ErrForbidden
+	}
+	return nil
+}
 
 var projectID = regexp.MustCompile(`^[a-f0-9]{24}$`)
 
@@ -69,6 +112,10 @@ func resolveOAuth(w http.ResponseWriter, r *http.Request, name string, success b
 }
 
 func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request, name, user string) {
+	if err := s.requireProviderUser(r.Context(), name, user); err != nil {
+		resolveOAuth(w, r, name, false)
+		return
+	}
 	session := auth.CSRFToken(r.Context())
 	if session == "" {
 		resolveOAuth(w, r, name, false)
@@ -86,6 +133,10 @@ func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request, name, user s
 }
 
 func (s *Service) completeHTTP(w http.ResponseWriter, r *http.Request, name, user string) {
+	if err := s.requireProviderUser(r.Context(), name, user); err != nil {
+		resolveOAuth(w, r, name, false)
+		return
+	}
 	values, err := url.ParseQuery(r.URL.RawQuery)
 	stateParam, verifierParam := "state", "code"
 	if name == Zotero {
@@ -116,6 +167,14 @@ func (s *Service) completeHTTP(w http.ResponseWriter, r *http.Request, name, use
 func (s *Service) groupsHTTP(w http.ResponseWriter, r *http.Request, name, user string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
+	if err := s.requireProviderUser(ctx, name, user); err != nil {
+		if errors.Is(err, projects.ErrForbidden) {
+			responseJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden", "message": name + "_groups_relink"})
+			return
+		}
+		responseJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal", "message": name + "_groups_loading_error"})
+		return
+	}
 	credentials, err := s.account(ctx, name, user)
 	if err == nil {
 		var groups []group
@@ -233,7 +292,7 @@ func (s *Service) indexHTTP(w http.ResponseWriter, r *http.Request) {
 		writeLinkedError(w, err)
 		return
 	}
-	if err := s.allowLinkedOperation(r.Context(), project, "index"); err != nil {
+	if err := s.allowLinkedOperation(r.Context(), user, project, "index"); err != nil {
 		writeLinkedError(w, err)
 		return
 	}
@@ -254,11 +313,14 @@ func validSource(provider, group, format string) bool {
 }
 
 func (s *Service) importFile(ctx context.Context, user, project, parent, name, previous string, source projects.LinkedReference) (projects.File, error) {
+	if err := s.requireProviderProject(ctx, source.Provider, project, user); err != nil {
+		return projects.File{}, err
+	}
 	action := "create"
 	if previous != "" {
 		action = "refresh"
 	}
-	if err := s.allowLinkedOperation(ctx, project, action); err != nil {
+	if err := s.allowLinkedOperation(ctx, user, project, action); err != nil {
 		return projects.File{}, err
 	}
 	if s.LinkedFileEnabled(source.Provider) {

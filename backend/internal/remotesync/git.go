@@ -25,10 +25,56 @@ import (
 	"github.com/syntrofic/syntrofic-tex/backend/internal/gitbridge"
 )
 
+const maxRemoteGitTransferBytes = 256 << 20
+
+type boundedBody struct {
+	io.ReadCloser
+	remaining int64
+}
+
+func (b *boundedBody) Read(p []byte) (int, error) {
+	if b.remaining <= 0 {
+		var probe [1]byte
+		n, err := b.ReadCloser.Read(probe[:])
+		if n > 0 {
+			return 0, errors.New("remote Git stream exceeded size limit")
+		}
+		return 0, err
+	}
+	if int64(len(p)) > b.remaining {
+		p = p[:b.remaining]
+	}
+	n, err := b.ReadCloser.Read(p)
+	b.remaining -= int64(n)
+	return n, err
+}
+
+type boundedTransport struct {
+	base http.RoundTripper
+}
+
+func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt := t.base
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	resp, err := rt.RoundTrip(req)
+	if err != nil || resp == nil || resp.Body == nil {
+		return resp, err
+	}
+	if resp.ContentLength > maxRemoteGitTransferBytes {
+		_ = resp.Body.Close()
+		return nil, errors.New("remote Git response too large")
+	}
+	resp.Body = &boundedBody{ReadCloser: resp.Body, remaining: maxRemoteGitTransferBytes}
+	return resp, nil
+}
+
 type remoteGit struct {
 	repo   *git.Repository
 	remote *git.Remote
 	opts   []client.Option
+	path   string
 }
 
 func (s *Service) openRepo(ctx context.Context, p *provider, creds credential, repo string) (*remoteGit, func(), error) {
@@ -42,6 +88,7 @@ func (s *Service) openRepo(ctx context.Context, p *provider, creds credential, r
 	}
 	digest := sha256.Sum256([]byte(location))
 	path := filepath.Join(s.cache, p.name, hex.EncodeToString(digest[:]))
+	_, existedBefore := os.Stat(path)
 	if err := os.MkdirAll(path, 0700); err != nil {
 		unlock()
 		return nil, nil, err
@@ -51,6 +98,9 @@ func (s *Service) openRepo(ctx context.Context, p *provider, creds credential, r
 		local, err = git.PlainInit(path, true)
 	}
 	if err != nil {
+		if errors.Is(existedBefore, os.ErrNotExist) {
+			_ = os.RemoveAll(path)
+		}
 		unlock()
 		return nil, nil, err
 	}
@@ -61,12 +111,21 @@ func (s *Service) openRepo(ctx context.Context, p *provider, creds credential, r
 	case GitLab:
 		login = "oauth2"
 	}
-	transportClient := &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	if p.httpClient != nil && p.httpClient.Transport != nil {
-		transportClient.Transport = p.httpClient.Transport
+	var baseTransport http.RoundTripper
+	if baseClient := s.client(p); baseClient != nil {
+		baseTransport = baseClient.Transport
 	}
-	result := &remoteGit{repo: local, remote: git.NewRemote(local.Storer, &gitconfig.RemoteConfig{Name: "origin", URLs: []string{location}}),
-		opts: []client.Option{client.WithHTTPClient(transportClient), client.WithHTTPAuth(&githttp.BasicAuth{Username: login, Password: creds.Token.AccessToken})}}
+	transportClient := &http.Client{
+		Timeout:       90 * time.Second,
+		Transport:     boundedTransport{base: baseTransport},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	result := &remoteGit{
+		repo:   local,
+		remote: git.NewRemote(local.Storer, &gitconfig.RemoteConfig{Name: "origin", URLs: []string{location}}),
+		opts:   []client.Option{client.WithHTTPClient(transportClient), client.WithHTTPAuth(&githttp.BasicAuth{Username: login, Password: creds.Token.AccessToken})},
+		path:   path,
+	}
 	return result, func() {
 		if closer, ok := local.Storer.(interface{ Close() error }); ok {
 			_ = closer.Close()

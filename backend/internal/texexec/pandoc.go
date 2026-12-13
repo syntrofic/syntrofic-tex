@@ -25,7 +25,7 @@ var pandocScript string
 func (e *Executor) CheckPandoc(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if _, err := e.docker(ctx, "image", "inspect", "--format", "{{.ID}}", PandocImage); err != nil {
+	if _, err := e.docker(ctx, "image", "inspect", "--format", "{{.ID}}", "--", PandocImage); err != nil {
 		return fmt.Errorf("pinned Pandoc image must be present locally: %w", err)
 	}
 	return nil

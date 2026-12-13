@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/syntrofic/syntrofic-tex/backend/internal/accountfeatures"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/auth"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/httpapp"
 	"github.com/syntrofic/syntrofic-tex/backend/internal/postgres"
@@ -75,7 +76,21 @@ func (s *Service) session(handle func(http.ResponseWriter, *http.Request, string
 	}
 }
 
+func (s *Service) requireDropboxFeature(r *http.Request, userID string) error {
+	eff, err := accountfeatures.ForUser(r.Context(), s.db, userID, accountfeatures.DefaultCompileTimeout)
+	if err != nil {
+		return err
+	}
+	if !eff.Dropbox {
+		return projects.ErrForbidden
+	}
+	return nil
+}
+
 func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
+	if err := s.requireDropboxFeature(r, userID); err != nil {
+		return err
+	}
 	ctx := r.Context()
 	linked, err := s.Linked(ctx, userID)
 	if err != nil {
@@ -100,6 +115,9 @@ func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request, userID strin
 }
 
 func (s *Service) callbackHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
+	if err := s.requireDropboxFeature(r, userID); err != nil {
+		return err
+	}
 	ctx := r.Context()
 	query := r.URL.Query()
 	verifier, err := s.consumeFlow(ctx, userID, auth.CSRFToken(ctx), query.Get("state"))
@@ -165,6 +183,9 @@ func (s *Service) folderHTTP(w http.ResponseWriter, r *http.Request, userID stri
 }
 
 func (s *Service) syncHTTP(w http.ResponseWriter, r *http.Request, userID string) error {
+	if err := s.requireDropboxFeature(r, userID); err != nil {
+		return err
+	}
 	projectID, ctx := r.PathValue("projectID"), r.Context()
 	if _, err := s.project(ctx, userID, projectID); err != nil {
 		return err
@@ -227,9 +248,15 @@ func (s *Service) queuesHTTP(w http.ResponseWriter, r *http.Request, userID stri
 
 func verifyWebhook(w http.ResponseWriter, r *http.Request) {
 	challenge := r.URL.Query().Get("challenge")
-	if len(challenge) > 4096 {
+	if challenge == "" || len(challenge) > 4096 {
 		http.Error(w, "Invalid challenge", http.StatusBadRequest)
 		return
+	}
+	for i := 0; i < len(challenge); i++ {
+		if challenge[i] < 0x20 || challenge[i] > 0x7e {
+			http.Error(w, "Invalid challenge", http.StatusBadRequest)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

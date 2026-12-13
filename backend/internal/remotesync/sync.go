@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
 
 	"github.com/go-git/go-git/v6/plumbing"
@@ -38,7 +39,21 @@ func (s *Service) importProject(ctx context.Context, p *provider, user string, i
 	if err != nil {
 		return "", err
 	}
-	defer closeRepo()
+	imported := false
+	defer func() {
+		cachePath := remote.path
+		closeRepo()
+		if !imported && cachePath != "" {
+			if unlock, lockErr := s.lock(ctx, p.name, repo.FullName); lockErr == nil {
+				var inUse bool
+				_ = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM syntrofic_tex.remote_git_projects WHERE provider=$1 AND repository=$2)`, p.name, repo.FullName).Scan(&inUse)
+				if !inUse {
+					_ = os.RemoveAll(cachePath)
+				}
+				unlock()
+			}
+		}
+	}()
 	head, err := remote.fetch(ctx, repo.DefaultBranchName)
 	if err != nil {
 		return "", err
@@ -51,9 +66,13 @@ func (s *Service) importProject(ctx context.Context, p *provider, user string, i
 	if err != nil {
 		return "", err
 	}
-	return s.projects.ImportRemoteZIP(ctx, user, input.Name, archive, size, func(tx *sql.Tx, id string, revision int64) error {
+	projectID, err := s.projects.ImportRemoteZIP(ctx, user, input.Name, archive, size, func(tx *sql.Tx, id string, revision int64) error {
 		return saveLink(ctx, tx, p.name, id, linkState{Repository: repo.FullName, Branch: repo.DefaultBranchName, Commit: head.String(), Revision: revision, Status: "clean"}, true)
 	})
+	if err == nil {
+		imported = true
+	}
+	return projectID, err
 }
 
 func (s *Service) permitted(ctx context.Context, p *provider, creds credential, repo string, allowEmpty bool) (bool, error) {
@@ -412,6 +431,15 @@ func (s *Service) merge(ctx context.Context, p *provider, project, user, message
 }
 
 func (s *Service) finish(ctx context.Context, p *provider, project, user string, revision int64, files []gitbridge.File, state linkState) error {
+	if files == nil {
+		if _, _, err := s.projects.RemoteSyncOwner(ctx, project, user); err != nil {
+			return err
+		}
+		if state.Status == "clean" {
+			state.Revision = revision
+		}
+		return saveLink(ctx, s.db, p.name, project, state, false)
+	}
 	return s.projects.SyncTree(ctx, project, user, revision, files, p.name+"-sync", func(tx *sql.Tx, newRevision int64) error {
 		if state.Status == "clean" {
 			state.Revision = newRevision
